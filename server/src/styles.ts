@@ -7,6 +7,8 @@ import { Scanner } from "@tailwindcss/oxide";
 
 export type StyleAsk = { id: number; file: string; output: string; fresh: boolean; classes: string[]; sources: string[] };
 export type StyleAnswer = { id: number; error: string } | { id: number; imports: string[]; files: string[]; folders: string[] };
+/** The Tailwind process is kept this long after the last question. */
+const QUIET_MS = 20_000;
 type Sheet = { output: string; classes: Set<string>; imports: Set<string>; files: Set<string>; folders: string[]; version: number };
 
 /**
@@ -21,6 +23,7 @@ export class Styles {
   readonly #asked = new Map<number, { resolve(answer: StyleAnswer): void; reject(error: Error): void }>();
   #worker: ChildProcess | null = null;
   #count = 0;
+  #quiet: NodeJS.Timeout | undefined;
 
   /** `sources` are folders whose classes go into `sheet`, on top of those it names itself. */
   constructor(folder: string, sheet: string, sources: string[]) {
@@ -71,6 +74,7 @@ export class Styles {
 
   close() {
     this.#worker?.kill();
+    this.#worker = null;
   }
 
   #sheet(file: string): Promise<Sheet> {
@@ -92,6 +96,7 @@ export class Styles {
 
   #ask(ask: Omit<StyleAsk, "id" | "sources">): Promise<StyleAnswer> {
     const id = ++this.#count;
+    clearTimeout(this.#quiet);
     if (!this.#worker?.connected) {
       const worker = fork(path.join(import.meta.dirname, "build-styles.ts"), { stdio: ["ignore", "ignore", "inherit", "ipc"], execArgv: [] });
       worker.on("message", (answer: StyleAnswer) => {
@@ -99,9 +104,10 @@ export class Styles {
         this.#asked.delete(answer.id);
         if ("error" in answer) asked?.reject(new Error(answer.error));
         else asked?.resolve(answer);
+        if (this.#asked.size === 0) this.#quiet = setTimeout(() => this.close(), QUIET_MS).unref();
       });
       worker.on("exit", () => {
-        if (this.#worker !== worker) return;
+        if (this.#worker && this.#worker !== worker) return;
         this.#worker = null;
         for (const { reject } of this.#asked.values()) reject(new Error("The style compiler stopped"));
         this.#asked.clear();

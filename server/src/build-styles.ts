@@ -5,26 +5,17 @@ import { Scanner } from "@tailwindcss/oxide";
 import type { StyleAnswer, StyleAsk } from "./styles.ts";
 
 /**
- * Tailwind, in a process of its own. It keeps what it learned while edits are coming and exits when they stop,
- * because its memory is most of what a dev server uses.
+ * Tailwind, in a process of its own, because its memory is most of what a dev server uses.
+ * The server starts it, and stops it when it has had nothing to ask for a while.
  */
-const QUIET_MS = 20_000;
 type Compiler = Awaited<ReturnType<typeof compile>>;
 type Sheet = { compiler: Compiler; classes: Set<string>; imports: string[]; scanner: Scanner };
 
 const sheets = new Map<string, Promise<Sheet>>();
-let quiet = setTimeout(stop, QUIET_MS);
 
 process.on("message", async (ask: StyleAsk) => {
-  clearTimeout(quiet);
   process.send?.(await answer(ask).catch((error: unknown): StyleAnswer => ({ id: ask.id, error: error instanceof Error ? error.message : String(error) })));
-  clearTimeout(quiet);
-  quiet = setTimeout(stop, QUIET_MS);
 });
-
-function stop() {
-  process.disconnect();
-}
 
 async function answer({ id, file, output, fresh, classes, sources }: StyleAsk): Promise<StyleAnswer> {
   if (fresh) sheets.delete(file);
