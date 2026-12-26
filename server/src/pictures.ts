@@ -16,7 +16,7 @@ const TOGETHER = 16;
 const AT_ONCE = 2;
 
 type Wanted = { project: Project; frame: string; settings: Frame };
-type Job = { id: string; startedAt: number; wanted: Wanted[]; png: boolean; broken: Results };
+type Job = { id: string; startedAt: number; wanted: Wanted[]; png: boolean; broken: Results; /** The picture page it was sent to. */ page: number };
 export type Result = { height: number } | { error: string };
 type Results = Record<string, Result>;
 type Taken = (project: Project, frame: string, result: Result, png: boolean) => void;
@@ -35,6 +35,8 @@ export class Pictures {
   /** Frames the person is looking at, nearest first, by project. Replaced whenever they move. */
   readonly #seen = new Map<string, { project: Project; frames: string[]; png: boolean }>();
   #running: Job[] = [];
+  /** Counts the picture pages that connected. The newest one gets the work. */
+  #page = 0;
   /** Frames whose batch never came back. Each is drawn by itself, to find the one that is to blame. */
   readonly #suspects = new Set<string>();
 
@@ -105,22 +107,27 @@ export class Pictures {
   }
 
   /** The renderer went away: nothing will answer what is waiting. */
-  stopped() {
-    if (this.#hub.has(RENDERER)) return;
+  stopped(page: number) {
     // The page was restarted because it hung, or the app closed. Either way what it was drawing did not finish.
-    const running = this.#running.splice(0);
-    for (const job of running) this.#lost(job);
+    // A new page is often there before the old one's end is noticed, so what counts is whose work it was.
+    const lost = this.#running.filter((job) => job.page === page);
+    this.#running = this.#running.filter((job) => job.page !== page);
+    for (const job of lost) this.#lost(job);
+    if (this.#hub.has(RENDERER)) return this.#next();
     // What was asked for and what the person is looking at stays, for when it is back.
     for (const { finish } of this.#asked.splice(0)) finish("The Easel app closed before it took this picture");
+  }
+
+  /** A picture page connected. Returns its number, for when it goes. */
+  started(): number {
+    this.#page++;
+    this.#next();
+    return this.#page;
   }
 
   #lost(job: Job) {
     this.#running.push(job);
     this.#fail(job, NEVER_CAME_BACK);
-  }
-
-  started() {
-    this.#next();
   }
 
   #next() {
@@ -132,7 +139,7 @@ export class Pictures {
     const wanted = asked ?? seen?.wanted;
     if (!wanted) return;
     // Agents look at the PNG. For the canvas the smaller ones do, and they are four times quicker to write.
-    const job: Job = { id: randomUUID(), startedAt: Date.now(), wanted, png: seen?.png ?? true, broken: {} };
+    const job: Job = { id: randomUUID(), startedAt: Date.now(), wanted, png: seen?.png ?? true, broken: {}, page: this.#page };
     this.#running.push(job);
     this.#start(job).catch((error: unknown) => this.#fail(job, error instanceof Error ? error.message : String(error)));
     this.#next();

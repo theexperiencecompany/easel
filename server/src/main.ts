@@ -383,8 +383,8 @@ function file(res: ServerResponse, name: string, forever = false) {
 
 hub.attach(http, (topic) => {
   if (topic === RENDERER) {
-    pictures.started();
-    return () => pictures.stopped();
+    const page = pictures.started();
+    return () => pictures.stopped(page);
   }
   if (topic.startsWith("code-")) return () => {};
   try {
