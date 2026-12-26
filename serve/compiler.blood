@@ -11,6 +11,8 @@ enum AskFor {
     Items { job: str }
     /// The files a job's pictures are made of.
     Parts { job: str }
+    /// Has the compiler take in what was saved while it rested.
+    Wake { root: str }
     /// The source line a comment is about.
     Source { client: u64, id: str, comment: str, component: Option<str> }
 }
@@ -32,8 +34,10 @@ struct Compiler {
     /// How long it may be idle.
     rest_ms: u64
     phase: Phase = .Asleep
-    /// Goes up each time it starts. Pages made by an earlier run cannot be patched by this one.
-    run: u64 = 0
+    /// When this run was started. Pages made by an earlier one can only be patched if this one goes on where it stopped.
+    run: i64 = 0
+    /// The run that is starting.
+    next: i64 = 0
     since: u64 = 0
     queue: Vec<Pending> = []
     questions: Vec<Question> = []
@@ -68,11 +72,12 @@ fn Server.need_compiler(mut s: Server, move wanted: Pending) needs { std.sys.Clo
 }
 
 priv fn Server.start_compiler(mut s: Server) needs { std.sys.Clock, std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    s.compiler.next = std.num.max(now_ms(), s.compiler.run + 1)
     // One that an earlier run left behind.
     if std.sys.Fs.exists(s.compiler.socket)? { std.sys.Fs.remove(s.compiler.socket)? }
     // A shell in between, so the system looks after the process and not this one.
     let cmd = std.sys.command("/bin/sh")
-    for a in ["-c", "EASEL_COMPILE_SOCKET=\"$$1\" \"$$0\" \"$$2\" >>\"$$3\" 2>&1 </dev/null &", easel.core.node(s.state), s.compiler.socket.clone(), "${s.home}/server/src/compile-service.ts", "${s.state}/server.log"] { std.sys.arg(mut cmd, a) }
+    for a in ["-c", "EASEL_COMPILE_RUN=${s.compiler.next} EASEL_COMPILE_SOCKET=\"$$1\" \"$$0\" \"$$2\" >>\"$$3\" 2>&1 </dev/null &", easel.core.node(s.state), s.compiler.socket.clone(), "${s.home}/server/src/compile-service.ts", "${s.state}/server.log"] { std.sys.arg(mut cmd, a) }
     let _ = std.sys.Process.run(cmd) catch { std.sys.Nonzero { .. } => fail std.sys.io(.Invalid, "/bin/sh"), _ => ? }
     s.compiler.phase = .Starting
     s.compiler.since = std.sys.Clock.now()
@@ -91,7 +96,7 @@ fn Server.knock(mut s: Server) needs { std.sys.Clock, std.sys.Unix, std.sys.Poll
     let at = s.adopt(move fd, .News) ?? return
     s.net.list[at].out.push_str("GET /internal/news HTTP/1.0\r\n\r\n")
     s.compiler.phase = .Awake
-    s.compiler.run += 1
+    s.compiler.run = s.compiler.next
     std.sys.Stdio.eprintln("Compiler up in ${(std.sys.Clock.now() - s.compiler.since) / MILLI} ms")
     for wanted in move std.mem.take(mut s.compiler.queue) { if !s.connect_compiler(wanted) { s.compiler_failed(wanted, "The compiler does not answer") } }
 }
@@ -175,6 +180,11 @@ fn Server.use_replies(mut s: Server) needs { std.sys.Fs, std.sys.Clock, std.sys.
                 // One component that is gone must not take the others with it.
                 if found.broken.len() == s.pictures.jobs[i].wanted.len() { s.finish_job(job, Map.new()) } else { s.send_job(job, found.items, found.needs) }
             }
+            .Wake { root } => {
+                if answer is .Err(why) { std.sys.Stdio.eprintln(why) }
+                // Those the compiler could not go on with start again.
+                s.restart_pages(root, "", s.compiler.run)
+            }
             .Parts { job } => {
                 let parts: Map<str, Vec<str>> = Map.new()
                 if answer is .Ok(text) { if (try std.json.decode<Parts>(text)) is .Ok(found) { parts = found.parts.clone() } }
@@ -254,6 +264,7 @@ struct Told {
     data: Option<std.json.Value>
     root: Option<str>
     watching: Option<bool>
+    resumed: Option<i64>
     saved: Option<Vec<str>>
     missing: Option<str>
     project: Option<str>
@@ -261,12 +272,16 @@ struct Told {
 }
 
 /// Takes in what the compiler told, line by line.
-fn Server.hear_compiler(mut s: Server, i: u64) needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
+fn Server.hear_compiler(mut s: Server, i: u64) needs { std.sys.Fs, std.sys.Clock, std.sys.Unix, std.sys.Poll, std.sys.Net, std.sys.Process, std.sys.Stdio } {
     for line in s.net.lines(i) {
         // The answer's own head comes first.
         if !line.starts_with("{") { continue }
         let told = std.json.decode<Told>(line) catch { std.json.Bad { .. } => { std.sys.Stdio.eprintln("The compiler told something odd: $line"); continue } }
-        if told.watching.is_some() && told.root is .Some(root) { s.compiler.watching.push(root.clone()) }
+        if told.watching.is_some() && told.root is .Some(root) {
+            s.compiler.watching.push(root.clone())
+            let topic = "code-${key_of(root)}"
+            for k in 0..s.net.list.len() { if s.net.list[k].topic == topic && s.net.list[k].run == (told.resumed ?? 0) && s.net.list[k].run != 0 { s.net.list[k].run = s.compiler.run } }
+        }
         if told.topic is .Some(topic) && told.data is .Some(data) { s.code_changed(topic, data.encode()) }
         if told.saved is .Some(files) && told.root is .Some(root) { s.reached(root, files, true) }
         if told.missing is .Some(call) && told.project is .Some(id) && told.frame is .Some(name) { s.missed(id, name, call) }
@@ -288,7 +303,7 @@ const STILL: str = "-still"
 
 /// Files were saved, or use one that was. Tells the canvases which of their pictures are old now,
 /// and has pages start again that the compiler cannot patch. They ask for the pictures in view.
-fn Server.reached(mut s: Server, root: str, files: Vec<str>, compiled: bool) needs { std.sys.Fs, std.sys.Clock } {
+fn Server.reached(mut s: Server, root: str, files: Vec<str>, compiled: bool) needs { std.sys.Fs, std.sys.Clock, std.sys.Unix, std.sys.Poll, std.sys.Net, std.sys.Process, std.sys.Stdio } {
     for i in 0..s.open.len() {
         if s.open[i].project.root != root || !s.net.has(s.open[i].project.id) { continue }
         s.read_canvas(i) catch { Refused { .. } => continue }
@@ -297,19 +312,26 @@ fn Server.reached(mut s: Server, root: str, files: Vec<str>, compiled: bool) nee
         if !frames.is_empty() { s.net.tell(s.open[i].project.id.clone(), "{\"type\":\"stale\",\"frames\":${std.json.encode(frames)}}") }
     }
     if !s.is_shown(root, files) { return }
-    let key = key_of(root)
+    s.restart_pages(root, STILL, if compiled { s.compiler.run } else { 0 })
+    let topic = "code-${key_of(root)}"
+    let last = s.compiler.run
+    if !compiled && s.net.list.any({ c => c.role is .Page && c.topic == topic && c.run == last && last != 0 }) {
+        // Made by the last run, so the next one can go on with them.
+        s.ask(.Wake(root.clone()), "wake", "{\"root\":${std.json.encode(root)}}")
+    } else { s.restart_pages(root, "", if compiled { last } else { 0 }) }
+}
+
+/// Has the pages of a worktree start again, but not those `run` made. `kind` is empty or `STILL`.
+priv fn Server.restart_pages(mut s: Server, root: str, kind: str, run: i64) needs { std.sys.Clock } {
+    let key = "${key_of(root)}$kind"
     let told = false
     for i in 0..s.net.list.len() {
-        let page = s.net.list[i].role is .Page && (s.net.list[i].topic == "code-$key" || s.net.list[i].topic == "code-$key$STILL")
-        if !page || compiled && s.net.list[i].run == s.compiler.run { continue }
+        if !(s.net.list[i].role is .Page) || s.net.list[i].topic != "code-$key" || run != 0 && s.net.list[i].run == run { continue }
         s.net.say(i, RELOAD, "message")
         told = true
     }
     // A page that is loading right now is not listening yet, and asks for this once it is.
-    if !compiled || told {
-        s.changed.insert(key.clone(), now_ms())
-        s.changed.insert("$key$STILL", now_ms())
-    }
+    if told || run == 0 { s.changed.insert(key, now_ms()) }
 }
 
 /// Whether a page that was opened may be made of one of these files. A page that starts again

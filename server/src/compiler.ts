@@ -1,4 +1,4 @@
-import { existsSync, statSync, watch } from "node:fs";
+import { existsSync, readdirSync, statSync, watch } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { builtinModules } from "node:module";
 import path from "node:path";
@@ -11,7 +11,7 @@ import { isPackage, readClause } from "./imports.ts";
 import { Libraries } from "./libraries.ts";
 import { HOME } from "./paths.ts";
 import { UserError } from "./projects.ts";
-import { Styles } from "./styles.ts";
+import { type SheetMemory, Styles } from "./styles.ts";
 
 const RUNTIME = path.join(HOME, "server/runtime");
 /** Stands in for the `events` package Node has built in. */
@@ -27,6 +27,8 @@ const KEEP_CODE_MS = 8000;
 
 /** What the server remembers about a file. Its code only for a moment: compiling again takes a millisecond. */
 type Module = { version: number; importers: Set<string>; imports: Set<string>; /** Addresses of everything it imports, packages included. */ needs: string[]; boundary: boolean };
+/** What the server knows of a worktree's files, to go on where an earlier run stopped. */
+export type Memory = { at: number; packages: string; changedAt: number; modules: [file: string, version: number, boundary: boolean, imports: string[], needs: string[]][]; sheets: SheetMemory[] };
 export type Update = { type: "reload" } | { type: "update"; urls: string[] };
 
 /**
@@ -52,6 +54,7 @@ export class Compiler {
   readonly #modules = new Map<string, Module>();
   readonly #code = new Map<string, { tag: string; code: Promise<string> }>();
   #forget: NodeJS.Timeout | undefined;
+  readonly #folders: string[];
   readonly #watchers: { close(): void }[];
   readonly #onUpdate: (update: Update) => void;
   readonly #onReached: (files: string[]) => void;
@@ -88,7 +91,39 @@ export class Compiler {
       this.#code.clear();
       this.#onUpdate({ type: "reload" });
     });
-    this.#watchers = [...sources, designs].filter((folder) => existsSync(folder)).map((folder) => this.#watch(folder));
+    this.#folders = [...sources, designs].filter((folder) => existsSync(folder));
+    this.#watchers = this.#folders.map((folder) => this.#watch(folder));
+  }
+
+  async remember(): Promise<Memory> {
+    return {
+      // A save that was not taken in yet is taken in again.
+      at: Date.now() - 1000, packages: this.#packages, changedAt: this.changedAt, sheets: await this.styles.remember(),
+      modules: [...this.#modules].map(([file, { version, boundary, imports, needs }]) => [file, version, boundary, [...imports], needs]),
+    };
+  }
+
+  /** Goes on where an earlier run stopped, so its open pages can be patched and need not start again. False when they must. */
+  restore({ packages, changedAt, modules, sheets }: Memory): boolean {
+    // Two builds of React in one page break it.
+    if (packages !== this.#packages) return false;
+    this.changedAt = changedAt;
+    for (const [file, version, boundary, imports, needs] of modules) Object.assign(this.#module(file), { version, boundary, imports: new Set(imports), needs });
+    for (const [file, , , imports] of modules) for (const imported of imports) this.#module(imported).importers.add(file);
+    this.styles.restore(sheets);
+    return true;
+  }
+
+  /** Takes in what was saved since `at`, while nobody watched. */
+  async catchUp(at: number) {
+    const files = this.#folders.flatMap((folder) => readdirSync(folder, { recursive: true, encoding: "utf8" }).filter((name) => (SCRIPT.test(name) || name.endsWith(".css") || name.endsWith(".json")) && !name.includes("node_modules/")).map((name) => path.join(folder, name)));
+    const saved = files.filter((file) => (statSync(file, { throwIfNoEntry: false })?.mtimeMs ?? 0) >= at);
+    if (saved.length > 0) await this.#saved(saved);
+  }
+
+  /** Changes when the packages are built anew. */
+  get #packages(): string {
+    return this.#libraries.url(this.base, { file: "", names: [], whole: false, commonjs: false });
   }
 
   close() {

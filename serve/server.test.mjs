@@ -540,7 +540,7 @@ test("a save reaches an open page as an address to load again, and old pictures 
   for (const each of [canvas, live, gallery, app]) await each.close();
 });
 
-testBlood("after the compiler rested, pages still hear of saves, and new ones are patched again", async () => {
+testBlood("a rest loses nothing: a page made before it is patched after it, and the next one too", async () => {
   const app = await renderer();
   await post(api("/shot"), {});
   const canvas = await page(id);
@@ -548,28 +548,34 @@ testBlood("after the compiler rested, pages still hear of saves, and new ones ar
   await ask(url(`/w/${key}/f${dir}/design.tsx`));
   await ask(url(`/w/${key}/f${root}/apps/web/src/Card.tsx`));
   const old = await page(`code-${key}`);
+  const gallery = await page(`code-${key}-still`);
   await sleep(REST_MS + 800);
   assert.match(readFileSync(join(tmp, "server.log"), "utf8").trim().split("\n").at(-1), /Compiler rests/);
+  old.heard.length = canvas.heard.length = gallery.heard.length = 0;
   const at = performance.now();
   edit("Card.tsx", "export function Card({ title }: { title: string }) { return <u>{title}</u>; }\n");
-  const reload = await old.next("reload");
-  console.log(`save to page while the compiler rests: ${(reload.at - at).toFixed(1)} ms`);
+  const update = await old.next("update");
+  console.log(`save to page while the compiler rests: ${(update.at - at).toFixed(1)} ms`);
+  assert.match(update.urls[0], /Card\.tsx\?t=\d+$/);
+  assert.match((await ask(url(update.urls[0]))).body, /"u"/);
+  await gallery.next("reload");
   assert.ok((await canvas.next("stale")).frames.includes("card-0"));
   assert.ok(Number((await ask(url(`/w/${key}/changed/`))).body) > Date.now() - 5000);
-  // The page starts again, which wakes the compiler.
-  const woke = performance.now();
-  assert.match((await ask(url(`/w/${key}/f${root}/apps/web/src/Card.tsx`))).body, /"u"/);
-  console.log(`first file after it rested: ${(performance.now() - woke).toFixed(0)} ms`);
   const fresh = await page(`code-${key}`);
   await sleep(300);
   edit("Card.tsx", "export function Card({ title }: { title: string }) { return <s>{title}</s>; }\n");
   await fresh.next("update");
-  // One from before cannot be patched by this compiler, so it starts again.
+  await old.next("update");
+  assert.deepEqual([...old.heard, ...fresh.heard].filter(({ type }) => type === "reload"), []);
+  // What the compiler knew is gone, so nothing is left but to start again.
+  await sleep(REST_MS + 800);
+  rmSync(join(state, "cache", key, "memory.json"));
+  edit("Card.tsx", "export function Card({ title }: { title: string }) { return <p>{title}</p>; }\n");
   await old.next("reload");
-  for (const each of [canvas, old, fresh, app]) await each.close();
+  for (const each of [canvas, old, fresh, gallery, app]) await each.close();
 });
 
-testBlood("while the compiler rests, a page starts again only for a file it can be made of", async () => {
+testBlood("while the compiler rests, only a save of a file a page can be made of wakes it", async () => {
   await stop();
   await start();
   await ask(url(`/frame/${id}/tall?theme=dark`));
@@ -585,7 +591,7 @@ testBlood("while the compiler rests, a page starts again only for a file it can 
   await sleep(500);
   assert.deepEqual(live.heard, []);
   put(join(dir, "tall.tsx"), "export default function Tall() { return <p>Taller</p>; }\n");
-  await live.next("reload");
+  await live.next("update");
 });
 
 testBlood("a compiler that dies is replaced", async () => {

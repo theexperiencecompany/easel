@@ -58,7 +58,7 @@ Optional fields:
 
 `http://127.0.0.1:4777` (`EASEL_PORT` overrides). Started with `<home>/build/easel serve`, detached, by whichever of the CLI or app needs it first. It ends after ten minutes without a page or a request.
 
-It has two halves. `serve/` is always on and does everything that is not compiling, in a few MB. The compiler (`server/src/compile-service.ts`, Node) is started on a unix socket in `$TMPDIR` when a page needs code, a catalog or a picture of a component, and ended after 60 s without a request (`EASEL_REST_MS`). `/w`, `/frame`, `/data`, `why` and `catalog` are passed on to it as they are. While it rests `serve/` hears of saves itself: old pictures are named as always, and pages that show the saved code start again. A page made by an earlier run of the compiler starts again on the next save too, since only the run that made it can patch it.
+It has two halves. `serve/` is always on and does everything that is not compiling, in a few MB. The compiler (`server/src/compile-service.ts`, Node) is started on a unix socket in `$TMPDIR` when a page needs code, a catalog or a picture of a component, and ended after 60 s without a request (`EASEL_REST_MS`). `/w`, `/frame`, `/data`, `why` and `catalog` are passed on to it as they are. While it rests `serve/` hears of saves itself, names the old pictures, and wakes it only when an open page may show the saved code. It keeps what it knew in `~/.easel/cache/<key>/memory.json` and takes in what was saved meanwhile, so a page made before the rest is patched in place and what the person clicked stays. Only when that file is gone, or the packages were built anew, does the page start again.
 
 | Call | Answer |
 |---|---|

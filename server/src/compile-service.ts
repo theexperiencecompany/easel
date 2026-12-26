@@ -1,4 +1,4 @@
-import { createReadStream, existsSync, realpathSync } from "node:fs";
+import { createReadStream, existsSync, mkdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from "node:fs";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import path from "node:path";
 import { Readable } from "node:stream";
@@ -7,9 +7,10 @@ import type { ReadableStream as WebStream } from "node:stream/web";
 import { setFlagsFromString } from "node:v8";
 import { runInNewContext } from "node:vm";
 import { makeCatalog } from "./catalog.ts";
+import type { Memory } from "./compiler.ts";
 import { Hub } from "./events.ts";
 import { Libraries } from "./libraries.ts";
-import { HOME, ORIGIN } from "./paths.ts";
+import { HOME, ORIGIN, STATE } from "./paths.ts";
 import { type ComponentSource, getProject, type Project, pictureFile, readCanvas, sourceFile, UserError } from "./projects.ts";
 import { sampleAnswer } from "./sample.ts";
 import { type Compiled, originalSource } from "./source.ts";
@@ -26,12 +27,20 @@ setFlagsFromString("--expose-gc");
 const collectGarbage = runInNewContext("gc") as () => void;
 
 const QUIET_MS = 3000;
+/** Names this run. Pages know which one made them. */
+const RUN = Number(process.env.EASEL_COMPILE_RUN ?? 0);
 const SOCKET = process.env.EASEL_COMPILE_SOCKET ?? "";
 const TYPES: Record<string, string> = { ".js": "text/javascript", ".css": "text/css", ".png": "image/png", ".jpg": "image/jpeg", ".woff2": "font/woff2", ".svg": "image/svg+xml", ".webp": "image/webp", ".avif": "image/avif", ".gif": "image/gif", ".jpeg": "image/jpeg", ".mp3": "audio/mpeg", ".mp4": "video/mp4" };
 
 /** `easel serve`, which passes on what its pages should hear. One JSON value on each line. */
 let listener: ServerResponse | null = null;
-const tell = (news: object) => void listener?.write(`${JSON.stringify(news)}\n`);
+/** Told before it listened. */
+const untold: string[] = [];
+function tell(news: object) {
+  const line = `${JSON.stringify(news)}\n`;
+  if (listener) listener.write(line);
+  else untold.push(line);
+}
 
 class Relay extends Hub {
   override send(topic: string, data: unknown) {
@@ -45,15 +54,38 @@ class Relay extends Hub {
 }
 
 const workspaces = new Workspaces(new Relay(), (root, files) => tell({ root, saved: files }));
-const opened = new Set<string>();
+/** Open worktrees, and whether each has taken in what was saved while nobody watched. */
+const opened = new Map<string, Promise<void>>();
 let quiet: NodeJS.Timeout | undefined;
 
-function open(root: string): Workspace {
+const memoryFile = ({ key }: Workspace) => path.join(STATE, "cache", key, "memory.json");
+
+/** The worktree, going on where the run before this one stopped. */
+async function open(root: string): Promise<Workspace> {
   const workspace = workspaces.open(root);
-  // From now on this process watches the worktree's files itself.
-  if (!opened.has(root)) tell({ root, watching: true });
-  opened.add(root);
+  let ready = opened.get(root);
+  if (!ready) {
+    const file = memoryFile(workspace);
+    const saved = existsSync(file) ? (JSON.parse(readFileSync(file, "utf8")) as { run: number; memory: Memory }) : null;
+    const resumed = saved && workspace.compiler.restore(saved.memory) ? saved : null;
+    // From now on this process watches the worktree's files itself.
+    tell({ root, watching: true, resumed: resumed?.run ?? 0 });
+    ready = resumed ? workspace.compiler.catchUp(resumed.memory.at).catch((error: unknown) => console.error("Saved meanwhile:", error)) : Promise.resolve();
+    opened.set(root, ready);
+  }
+  await ready;
   return workspace;
+}
+
+/** Keeps what is known for the next run, and ends. */
+async function rest() {
+  for (const root of opened.keys()) {
+    const workspace = workspaces.open(root);
+    const file = memoryFile(workspace);
+    mkdirSync(path.dirname(file), { recursive: true });
+    writeFileSync(`${file}.tmp`, JSON.stringify({ run: RUN, memory: await workspace.compiler.remember() }));
+    renameSync(`${file}.tmp`, file);
+  }
 }
 
 const http = createServer((req, res) => {
@@ -73,7 +105,7 @@ async function handle(req: IncomingMessage, res: ServerResponse) {
   switch (area) {
     case "w": {
       const root = req.headers["x-easel-root"];
-      if (typeof root === "string") open(root);
+      if (typeof root === "string") await open(root);
       return code(req, res, url, id);
     }
     case "frame": return frame(res, getProject(id), rest[0] ?? "", url.searchParams.get("theme") === "light" ? "light" : "dark", url.searchParams.has("still"));
@@ -85,10 +117,10 @@ async function handle(req: IncomingMessage, res: ServerResponse) {
 }
 
 async function api(req: IncomingMessage, res: ServerResponse, project: Project, [action = "", name = ""]: string[]) {
-  if (action === "why") return json(res, 200, { error: await open(project.root).compiler.problem(sourceFile(project, name, readCanvas(project).frames[name])) });
+  if (action === "why") return json(res, 200, { error: await (await open(project.root)).compiler.problem(sourceFile(project, name, readCanvas(project).frames[name])) });
   if (action !== "catalog") throw new UserError(404, "Not found");
   const { folder = ".", variations = 4 } = (await body(req)) as { folder?: string; variations?: number };
-  return json(res, 200, await makeCatalog(open(project.root), folder, variations));
+  return json(res, 200, await makeCatalog(await open(project.root), folder, variations));
 }
 
 /** What only `easel serve` asks. */
@@ -97,14 +129,19 @@ async function internal(req: IncomingMessage, res: ServerResponse, action: strin
     listener = res;
     res.writeHead(200, { "content-type": "application/x-ndjson" });
     res.flushHeaders();
+    for (const line of untold.splice(0)) res.write(line);
     // Nobody is left to work for.
-    req.socket.on("close", () => process.exit(0));
+    req.socket.on("close", () => void rest().catch((error: unknown) => console.error("At rest:", error)).finally(() => process.exit(0)));
     return;
   }
-  const asked = (await body(req)) as { project: string; frames?: string[]; wanted?: { frame: string; component: ComponentSource }[]; compiled?: Compiled };
+  const asked = (await body(req)) as { project: string; root?: string; frames?: string[]; wanted?: { frame: string; component: ComponentSource }[]; compiled?: Compiled };
   if (action === "origin") return json(res, 200, { source: asked.compiled ? await originalSource(workspaces, asked.compiled) : null });
+  if (action === "wake") {
+    await open(asked.root ?? "");
+    return json(res, 200, { ok: true });
+  }
   const project = getProject(asked.project);
-  const workspace = open(project.root);
+  const workspace = await open(project.root);
   if (action === "items") {
     const wanted = asked.wanted ?? [];
     const drawn = await galleryItems(workspace, wanted);
@@ -123,7 +160,7 @@ async function internal(req: IncomingMessage, res: ServerResponse, action: strin
 
 async function frame(res: ServerResponse, project: Project, name: string, theme: string, still: boolean) {
   if (name !== GALLERY && !existsSync(sourceFile(project, name, readCanvas(project).frames[name]))) throw new UserError(404, `No design ${name}.tsx in ${project.dir}`);
-  send(res, 200, { "content-type": "text/html", "cache-control": "no-store" }, await framePage(open(project.root), project, name, theme, still));
+  send(res, 200, { "content-type": "text/html", "cache-control": "no-store" }, await framePage(await open(project.root), project, name, theme, still));
 }
 
 /** Everything a design's page loads: `f` is a file as code, `a` a file as it is, `lib` a package, `public` the app's public folder. */
@@ -167,7 +204,7 @@ function allowed({ root }: Workspace, name: string): string {
 }
 
 async function data(req: IncomingMessage, res: ServerResponse, project: Project, url: URL) {
-  const { adapter, answers } = open(project.root);
+  const { adapter, answers } = await open(project.root);
   const { api: source, frames } = readCanvas(project);
   const method = req.method ?? "GET";
   const inner = new URL(url.pathname.slice(`/data/${project.id}`.length) + url.search, ORIGIN);

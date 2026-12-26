@@ -1,6 +1,6 @@
 import { type ChildProcess, fork } from "node:child_process";
 import { createHash } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { Scanner } from "@tailwindcss/oxide";
@@ -9,6 +9,8 @@ export type StyleAsk = { id: number; file: string; output: string; fresh: boolea
 export type StyleAnswer = { id: number; error: string } | { id: number; imports: string[]; files: string[]; folders: string[] };
 /** The Tailwind process is kept this long after the last question. */
 const QUIET_MS = 20_000;
+/** What is known of a sheet besides its classes, which are on disk beside it. */
+export type SheetMemory = { name: string; output: string; version: number; imports: string[]; files: string[]; folders: string[] };
 type Sheet = { output: string; classes: Set<string>; imports: Set<string>; files: Set<string>; folders: string[]; version: number };
 
 /**
@@ -70,6 +72,19 @@ export class Styles {
       changed.push(name);
     }
     return changed;
+  }
+
+  /** What `restore` needs to go on without compiling the sheets again. */
+  async remember(): Promise<SheetMemory[]> {
+    const known = await Promise.all([...this.#sheets].map(async ([name, opening]) => ({ name, sheet: await opening.catch(() => null) })));
+    return known.flatMap(({ name, sheet }) => (sheet ? [{ name, output: sheet.output, version: sheet.version, imports: [...sheet.imports], files: [...sheet.files], folders: sheet.folders }] : []));
+  }
+
+  restore(sheets: SheetMemory[]) {
+    for (const { name, output, version, imports, files, folders } of sheets) {
+      if (!existsSync(output) || !existsSync(`${output}.classes`)) continue;
+      this.#sheets.set(name, Promise.resolve({ output, version, classes: new Set(readFileSync(`${output}.classes`, "utf8").split("\n")), imports: new Set(imports), files: new Set(files), folders }));
+    }
   }
 
   close() {

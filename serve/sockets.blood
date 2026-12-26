@@ -35,7 +35,7 @@ struct Socket {
     topic: str = ""
     peer: u64 = 0
     /// Which run of the compiler the page behind this was made by.
-    run: u64 = 0
+    run: i64 = 0
     /// A request is being answered, so the next one waits.
     busy: bool = false
     /// Close once everything is written.
