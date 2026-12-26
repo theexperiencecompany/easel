@@ -125,7 +125,9 @@ export class Pictures {
 
   #next() {
     if (this.#running.length >= AT_ONCE || !this.#hub.has(RENDERER)) return;
-    const asked = together(this.#asked.filter((each) => !this.#isRunning(each.project, each.frame)));
+    const waiting = this.#asked.filter((each) => !this.#isRunning(each.project, each.frame));
+    const suspect = waiting.find((each) => this.#suspects.has(`${each.project.id}/${each.frame}`));
+    const asked = suspect ? [suspect] : together(waiting);
     const seen = asked ? null : this.#nextSeen();
     const wanted = asked ?? seen?.wanted;
     if (!wanted) return;

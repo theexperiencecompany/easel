@@ -84,6 +84,8 @@ export class Compiler {
     }, path.join(root, "pnpm-lock.yaml"), [CLIENT, path.join(RUNTIME, "mount.tsx"), ...Object.values(this.standIns), adapter.providers], () => {
       // Two builds of React in one page break it, so every page starts again on the new one.
       this.#modules.clear();
+      // Kept code would be handed out without its file being known again.
+      this.#code.clear();
       this.#onUpdate({ type: "reload" });
     });
     this.#watchers = [...sources, designs].filter((folder) => existsSync(folder)).map((folder) => this.#watch(folder));
