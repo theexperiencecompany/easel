@@ -8,7 +8,6 @@ import { setFlagsFromString } from "node:v8";
 import { runInNewContext } from "node:vm";
 import { makeCatalog } from "./catalog.ts";
 import type { Memory } from "./compiler.ts";
-import { Hub } from "./events.ts";
 import { Libraries } from "./libraries.ts";
 import { HOME, ORIGIN, STATE } from "./paths.ts";
 import { type ComponentSource, getProject, type Project, pictureFile, readCanvas, sourceFile, UserError } from "./projects.ts";
@@ -42,18 +41,7 @@ function tell(news: object) {
   else untold.push(line);
 }
 
-class Relay extends Hub {
-  override send(topic: string, data: unknown) {
-    tell({ topic, data });
-  }
-
-  /** Worktrees stay open for as long as this process lives, which is short. */
-  override has(): boolean {
-    return true;
-  }
-}
-
-const workspaces = new Workspaces(new Relay(), (root, files) => tell({ root, saved: files }));
+const workspaces = new Workspaces((topic, data) => tell({ topic, data }), (root, files) => tell({ root, saved: files }));
 /** Open worktrees, and whether each has taken in what was saved while nobody watched. */
 const opened = new Map<string, Promise<void>>();
 let quiet: NodeJS.Timeout | undefined;

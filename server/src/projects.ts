@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, statSync, watch } from "node:fs";
+import { existsSync, readFileSync, statSync } from "node:fs";
 import path from "node:path";
 import { STATE } from "./paths.ts";
 
@@ -59,16 +59,4 @@ export function pictureFile(project: Project, frame: string): string {
 /** When the file last changed, or 0 when there is none. */
 export function changedAt(file: string): number {
   return statSync(file, { throwIfNoEntry: false })?.mtimeMs ?? 0;
-}
-
-/** Calls back with the changed file's name, once per burst. canvas.json is replaced by rename, so the folder is watched. */
-export function watchProject(project: Project, onChange: (file: string) => void): () => void {
-  const timers = new Map<string, NodeJS.Timeout>();
-  const watcher = watch(project.dir, (_event, file) => {
-    if (!file) return;
-    clearTimeout(timers.get(file));
-    timers.set(file, setTimeout(() => { timers.delete(file); onChange(file); }, 40));
-  });
-  watcher.on("error", () => watcher.close());
-  return () => { watcher.close(); timers.forEach(clearTimeout); };
 }

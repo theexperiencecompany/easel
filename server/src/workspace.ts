@@ -4,7 +4,6 @@ import path from "node:path";
 import { gaia } from "../adapters/gaia/adapter.ts";
 import type { Adapter } from "./adapter.ts";
 import { Compiler } from "./compiler.ts";
-import type { Hub } from "./events.ts";
 import { HOME, STATE } from "./paths.ts";
 import { Answers } from "./answers.ts";
 import { propsOf } from "./catalog.ts";
@@ -14,30 +13,28 @@ const ADAPTERS: Adapter[] = [gaia];
 const RUNTIME = path.join(HOME, "server/runtime");
 const GROUND = `<style>${readFileSync(path.join(RUNTIME, "ground.css"), "utf8")}html.dark,html.dark body{background:var(--ground)!important}</style>`;
 const BOOT = readFileSync(path.join(RUNTIME, "boot.js"), "utf8");
-const IDLE_MS = 5 * 60_000;
 /** Marks addresses of the compiler for pictures. */
 const STILL_KEY = "-still";
 
-/** One worktree, open while something looks at its designs. */
-export type Workspace = { key: string; root: string; app: string; adapter: Adapter; compiler: Compiler; still: Compiler; answers: Answers | null; sheets: string[]; usedAt: number };
+/** One worktree, open for as long as the compiler runs. */
+export type Workspace = { key: string; root: string; app: string; adapter: Adapter; compiler: Compiler; still: Compiler; answers: Answers | null; sheets: string[] };
+
+/** Tells the pages of one topic something. */
+type Tell = (topic: string, data: unknown) => void;
 
 export class Workspaces {
   readonly #open = new Map<string, Workspace>();
-  readonly #hub: Hub;
+  readonly #tell: Tell;
   readonly #onReached: (root: string, files: string[]) => void;
 
-  constructor(hub: Hub, onReached: (root: string, files: string[]) => void) {
-    this.#hub = hub;
+  constructor(tell: Tell, onReached: (root: string, files: string[]) => void) {
+    this.#tell = tell;
     this.#onReached = onReached;
-    setInterval(() => this.#closeIdle(), 60_000).unref();
   }
 
   open(root: string): Workspace {
     const known = this.#open.get(root);
-    if (known) {
-      known.usedAt = Date.now();
-      return known;
-    }
+    if (known) return known;
     const found = ADAPTERS.map((adapter) => ({ adapter, app: adapter.findApp(root) })).find(({ app }) => app);
     if (!found?.app) throw new UserError(400, `Easel has no adapter for ${root}. Add one in ${HOME}/server/adapters`);
     const { adapter, app } = found;
@@ -45,17 +42,17 @@ export class Workspaces {
     const key = createHash("sha256").update(root).digest("hex").slice(0, 8);
     const compiler = new Compiler({
       root, app, adapter, designs: path.join(root, ".easel"), base: `/w/${key}/`, cache: path.join(STATE, "cache", key),
-      onUpdate: (update) => this.#hub.send(`code-${key}`, update),
+      onUpdate: (update) => this.#tell(`code-${key}`, update),
       onReached: (files) => this.#onReached(root, files),
     });
     // For components' pictures. Its pages start over on a save, so it has no use for updates in place.
     const still = new Compiler({
       still: { styles: compiler.styles }, root, app, adapter, designs: path.join(root, ".easel"), base: `/w/${key}${STILL_KEY}/`, cache: path.join(STATE, "cache", key),
-      onUpdate: () => this.#hub.send(`code-${key}${STILL_KEY}`, { type: "reload" }), onReached: () => {},
+      onUpdate: () => this.#tell(`code-${key}${STILL_KEY}`, { type: "reload" }), onReached: () => {},
     });
     const openapi = adapter.openapi(root);
     const answers = openapi && existsSync(openapi) ? new Answers(openapi, adapter.apiPrefix) : null;
-    const workspace: Workspace = { key, root, app, adapter, compiler, still, answers, sheets: adapter.styles(app).sheets, usedAt: Date.now() };
+    const workspace: Workspace = { key, root, app, adapter, compiler, still, answers, sheets: adapter.styles(app).sheets };
     this.#open.set(root, workspace);
     return workspace;
   }
@@ -65,19 +62,9 @@ export class Workspaces {
     for (const workspace of this.#open.values()) {
       const isStill = key === workspace.key + STILL_KEY;
       if (workspace.key !== key && !isStill) continue;
-      workspace.usedAt = Date.now();
       return { workspace, compiler: isStill ? workspace.still : workspace.compiler };
     }
     return null;
-  }
-
-  #closeIdle() {
-    for (const [root, workspace] of this.#open) {
-      if (this.#hub.has(`code-${workspace.key}`) || this.#hub.has(`code-${workspace.key}${STILL_KEY}`) || Date.now() - workspace.usedAt < IDLE_MS) continue;
-      workspace.compiler.close();
-      workspace.still.close();
-      this.#open.delete(root);
-    }
   }
 }
 

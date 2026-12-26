@@ -55,7 +55,6 @@ export class Compiler {
   readonly #code = new Map<string, { tag: string; code: Promise<string> }>();
   #forget: NodeJS.Timeout | undefined;
   readonly #folders: string[];
-  readonly #watchers: { close(): void }[];
   readonly #onUpdate: (update: Update) => void;
   readonly #onReached: (files: string[]) => void;
   /** Tells pages apart from an earlier run of the server, whose versions started over. */
@@ -92,7 +91,7 @@ export class Compiler {
       this.#onUpdate({ type: "reload" });
     });
     this.#folders = [...sources, designs].filter((folder) => existsSync(folder));
-    this.#watchers = this.#folders.map((folder) => this.#watch(folder));
+    for (const folder of this.#folders) this.#watch(folder);
   }
 
   async remember(): Promise<Memory> {
@@ -124,11 +123,6 @@ export class Compiler {
   /** Changes when the packages are built anew. */
   get #packages(): string {
     return this.#libraries.url(this.base, { file: "", names: [], whole: false, commonjs: false });
-  }
-
-  close() {
-    for (const watcher of this.#watchers) watcher.close();
-    if (!this.#still) this.styles.close();
   }
 
   url(file: string): string {
@@ -327,7 +321,7 @@ export class Compiler {
   #watch(folder: string) {
     const pending = new Set<string>();
     let timer: NodeJS.Timeout | undefined;
-    const watcher = watch(folder, { recursive: true }, (_event, name) => {
+    watch(folder, { recursive: true }, (_event, name) => {
       if (!name || !(SCRIPT.test(name) || name.endsWith(".css") || name.endsWith(".json"))) return;
       pending.add(path.join(folder, name));
       clearTimeout(timer);
@@ -337,7 +331,6 @@ export class Compiler {
         this.#saved(files).catch((error: unknown) => console.error("After a save:", error));
       }, WATCH_MS);
     });
-    return watcher;
   }
 
   async #saved(files: string[]) {

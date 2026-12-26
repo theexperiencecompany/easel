@@ -1,7 +1,6 @@
 // What a page, an agent and the app's renderer see of the server, over HTTP and WebSocket, in a
-// small made-up worktree. Runs against either server, so the two can be compared:
-//   EASEL_SERVER=node node --test serve/server.test.mjs
-//   EASEL_SERVER=blood node --test serve/server.test.mjs   (needs build/easel)
+// small made-up worktree. Needs build/easel:
+//   blood build easel.cli.main -o build/easel && node --test serve/server.test.mjs
 // The renderer is a stand-in that takes no pictures. Pages are stand-ins that load no code by themselves.
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
@@ -16,9 +15,8 @@ import { fileURLToPath } from "node:url";
 import { WebSocket } from "ws";
 
 const home = join(dirname(fileURLToPath(import.meta.url)), "..");
-const kind = process.env.EASEL_SERVER ?? "blood";
 const bin = process.env.EASEL_BIN ?? join(home, "build/easel");
-const tmp = join(home, ".tmp/server-test", `${kind}-${process.pid}`);
+const tmp = join(home, ".tmp/server-test", String(process.pid));
 const state = join(tmp, "state");
 const root = join(tmp, "root");
 const id = "p-aaaaaa";
@@ -26,7 +24,6 @@ const dir = join(root, ".easel/p");
 const key = createHash("sha256").update(root).digest("hex").slice(0, 8);
 const REST_MS = 2500;
 const test = (name, run) => nodeTest(name, { timeout: 90_000 }, run);
-const testBlood = (name, run) => nodeTest(name, { timeout: 90_000, skip: kind === "node" && "Node stays up" }, run);
 let port;
 let server;
 /** Closed after each test, so one that fails does not disturb the next. */
@@ -40,8 +37,7 @@ const writeCanvas = (more = {}) => put(canvasFile, `${JSON.stringify({ title: "P
 
 async function start() {
   const log = openSync(join(tmp, "server.log"), "a");
-  const [command, args] = kind === "node" ? [process.execPath, [join(home, "server/src/main.ts")]] : [bin, ["serve"]];
-  server = spawn(command, args, { cwd: tmp, env: { ...process.env, EASEL_DIR: state, EASEL_PORT: String(port), EASEL_REST_MS: String(REST_MS) }, stdio: ["ignore", log, log] });
+  server = spawn(bin, ["serve"], { cwd: tmp, env: { ...process.env, EASEL_DIR: state, EASEL_PORT: String(port), EASEL_REST_MS: String(REST_MS) }, stdio: ["ignore", log, log] });
   for (let i = 0; i < 200; i++) {
     if (await fetch(url("/api/health")).then((r) => r.ok, () => false)) return;
     await sleep(25);
@@ -540,7 +536,7 @@ test("a save reaches an open page as an address to load again, and old pictures 
   for (const each of [canvas, live, gallery, app]) await each.close();
 });
 
-testBlood("a rest loses nothing: a page made before it is patched after it, and the next one too", async () => {
+test("a rest loses nothing: a page made before it is patched after it, and the next one too", async () => {
   const app = await renderer();
   await post(api("/shot"), {});
   const canvas = await page(id);
@@ -575,7 +571,7 @@ testBlood("a rest loses nothing: a page made before it is patched after it, and 
   for (const each of [canvas, old, fresh, gallery, app]) await each.close();
 });
 
-testBlood("while the compiler rests, only a save of a file a page can be made of wakes it", async () => {
+test("while the compiler rests, only a save of a file a page can be made of wakes it", async () => {
   await stop();
   await start();
   await ask(url(`/frame/${id}/tall?theme=dark`));
@@ -594,7 +590,7 @@ testBlood("while the compiler rests, only a save of a file a page can be made of
   await live.next("update");
 });
 
-testBlood("a compiler that dies is replaced", async () => {
+test("a compiler that dies is replaced", async () => {
   await ask(url(`/w/${key}/f${root}/apps/web/src/label.ts`));
   const { execFileSync } = await import("node:child_process");
   const pids = execFileSync("ps", ["axo", "pid,ppid,command"], { encoding: "utf8" }).split("\n").filter((line) => line.includes("compile-service.ts"));
