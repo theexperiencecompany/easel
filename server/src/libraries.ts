@@ -78,7 +78,12 @@ export class Libraries {
     return this.#index.libraries[name] ?? null;
   }
 
-  url = (base: string, library: Library) => `${base}lib/${this.#lock}/${path.basename(this.#folder)}/${library.file}`;
+  /** Names this build of the packages. */
+  get build(): string {
+    return `${this.#lock}/${path.basename(this.#folder)}`;
+  }
+
+  url = (base: string, library: Library) => `${base}lib/${this.build}/${library.file}`;
 
   /** A library's code for one worktree. The address names the build, so a page can keep it forever. */
   static async read(base: string, standIns: Record<string, string>, address: string): Promise<string | null> {

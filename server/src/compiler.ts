@@ -122,7 +122,7 @@ export class Compiler {
 
   /** Changes when the packages are built anew. */
   get #packages(): string {
-    return this.#libraries.url(this.base, { file: "", names: [], whole: false, commonjs: false });
+    return this.#libraries.build;
   }
 
   url(file: string): string {
@@ -133,7 +133,8 @@ export class Compiler {
   /** Changes whenever what the browser would get for this file changes. */
   async tag(file: string): Promise<string> {
     const version = file.endsWith(".css") ? await this.styles.version(file) : (this.#modules.get(file)?.version ?? 0);
-    return `"${this.#run}-${statSync(file).mtimeMs.toString(36)}-${version}"`;
+    // The addresses of the packages are in the code, so it is another one once they are built anew.
+    return `"${this.#run}-${this.#libraries.build}-${statSync(file).mtimeMs.toString(36)}-${version}"`;
   }
 
   /** A file as the browser should run it. */

@@ -314,6 +314,27 @@ test("compiled files: right code, 304 the second time, and nothing outside the w
   assert.equal((await ask(api("/why/tall"))).status, 200);
 });
 
+test("code made before the packages were built anew is not used again: its React would be a second one", async () => {
+  for (const name of ["first", "second"]) {
+    put(join(root, `apps/web/node_modules/${name}/package.json`), JSON.stringify({ name, version: "1.0.0", type: "module", main: "index.js" }));
+    put(join(root, `apps/web/node_modules/${name}/index.js`), `export const ${name} = "${name}";\n`);
+  }
+  const use = (name) => put(join(root, `apps/web/src/${name}.ts`), `import { ${name} } from "${name}";\nexport const text = ${name};\n`);
+  use("first");
+  await ask(url(`/frame/${id}/design?theme=light`));
+  const file = (name) => `/w/${key}/f${root}/apps/web/src/${name}.ts`;
+  const build = (code) => /\/lib\/(\w+\/\w+)\//.exec(code.body)?.[1];
+  const before = await ask(url(file("first")));
+  // The first build has all that was imported by then.
+  use("second");
+  const other = await ask(url(file("second")));
+  assert.ok(build(before) && build(other), JSON.stringify([before.body, other.body]));
+  assert.notEqual(build(other), build(before), "the second package was not in the first build");
+  assert.equal(await raw(file("first"), { "if-none-match": before.headers.get("etag") }), 200);
+  const again = await ask(url(file("first")));
+  assert.equal(build(again), build(other));
+});
+
 test("many requests on one connection, some passed on and some not, stay in order", async () => {
   const answers = await Promise.all(Array.from({ length: 60 }, (_, i) => ask(url(i % 3 === 0 ? `/w/${key}/f${root}/apps/web/src/label.ts` : i % 3 === 1 ? "/api/health" : `/shots/${id}/design.png`))));
   for (const [i, { status, body }] of answers.entries()) {
