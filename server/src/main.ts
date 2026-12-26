@@ -65,6 +65,7 @@ async function handle(req: IncomingMessage, res: ServerResponse) {
   switch (area) {
     case "w": return code(req, res, url, id);
     case "canvas": case "render": return file(res, path.join(PAGES, "index.html"));
+    case "sample.svg": return file(res, path.join(HOME, "server/runtime/sample.svg"));
     case "assets": return file(res, path.join(PAGES, "assets", path.basename(url.pathname)), true);
     case "shots": return file(res, path.join(path.dirname(pictureFile(getProject(id), "")), path.basename(rest[0] ?? "")), true);
     case "frame": return frame(res, getProject(id), rest[0] ?? "", url.searchParams.get("theme") === "light" ? "light" : "dark", url.searchParams.has("still"));
@@ -82,7 +83,7 @@ async function api(req: IncomingMessage, res: ServerResponse, method: string, ar
     return json(res, 200, { ok: true });
   }
   if (area === "log" && method === "POST") {
-    console.error("page", ((await body(req)) as { text: string }).text);
+    console.log("page", ((await body(req)) as { text: string }).text);
     return json(res, 200, { ok: true });
   }
   if (area !== "projects") throw new UserError(404, "Not found");

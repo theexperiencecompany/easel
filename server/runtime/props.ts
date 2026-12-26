@@ -30,7 +30,8 @@ const SENTENCES = [
   "Send the signed copy back before Friday.", "The supplier moved the delivery to next week.", "Two people have not answered yet.",
   "Compare the three quotes and pick one.", "Everything is booked, only the seats are left.", "The first draft is ready to read.",
 ];
-const PICTURE = `data:image/svg+xml,${encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 80 80"><rect width="80" height="80" fill="#5b7fff"/><circle cx="40" cy="32" r="14" fill="#fff" opacity=".9"/><path d="M12 80a28 28 0 0 1 56 0" fill="#fff" opacity=".9"/></svg>')}`;
+/** Served by Easel. Short, because some components show the address itself. */
+const PICTURE = "/sample.svg";
 /** Made-up dates sit around this one, so the same seed always draws the same thing. */
 const NOW = Date.UTC(2026, 11, 27, 9, 30);
 const HOUR = 3_600_000;

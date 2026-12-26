@@ -106,8 +106,10 @@ async function internal(req: IncomingMessage, res: ServerResponse, action: strin
   const project = getProject(asked.project);
   const workspace = open(project.root);
   if (action === "items") {
-    const drawn = await galleryItems(workspace, asked.wanted ?? []);
+    const wanted = asked.wanted ?? [];
+    const drawn = await galleryItems(workspace, wanted);
     return json(res, 200, {
+      needs: await workspace.still.needs(wanted.map(({ component }) => path.join(project.root, component.file))),
       items: drawn.flatMap((item) => ("error" in item ? [] : [{ ...item, path: pictureFile(project, item.frame) }])),
       broken: Object.fromEntries(drawn.flatMap((item) => ("error" in item ? [[item.frame, item.error ?? ""]] : []))),
     });

@@ -12,6 +12,8 @@ type Results = Record<string, { height: number } | { error: string }>;
 const VIEW_HEIGHT = 900;
 const FIRST_HEIGHT = 400;
 const MAX_HEIGHT = 8000;
+/** Components together are cut here each, so one endless list does not cost the others their place. */
+const COMPONENT_MOST = 1600;
 /** A gallery page is replaced after this many components, so what they leave behind cannot pile up. */
 const GALLERY_USES = 400;
 
@@ -63,7 +65,7 @@ async function drawTogether(pages: Pages, { job, url, width, height, png, needs 
     for (const [name, error] of Object.entries(failed)) results[name] = { error };
     const paths = new Map(batch.map((item) => [item.frame, item.path]));
     if (pieces.length > 0) {
-      const cut = pieces.map(({ frame: name, y, height: piece }) => ({ y, height: height ?? Math.max(1, Math.min(piece, tall - y)), path: paths.get(name) ?? "" }));
+      const cut = pieces.map(({ frame: name, y, height: piece }) => ({ y, height: height ?? Math.max(1, Math.min(piece, tall - y, COMPONENT_MOST)), path: paths.get(name) ?? "" }));
       const error = await snapPieces(`${job}/${queue.length}`, width, tall, cut, png);
       for (const [index, { frame: name }] of pieces.entries()) results[name] = error ? { error } : { height: cut[index]?.height ?? 1 };
     }

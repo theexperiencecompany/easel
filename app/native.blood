@@ -16,6 +16,8 @@ pub extern service Native {
     /// Opens the window, with the list of projects and that of sections open or not.
     fn window(sidebar: u32, sections: u32) = "easel_window"
     fn quit() = "easel_quit"
+    /// Writes a picture of the window, as it is on screen, to a PNG file.
+    fn look(path: [u8]) = "easel_look"
     /// Why the server did not start, or nothing once it runs.
     fn server_problem(text: [u8]) = "easel_server_problem"
     /// Opens the hidden page that draws designs for pictures.

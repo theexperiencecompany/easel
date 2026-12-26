@@ -5,10 +5,10 @@ const RADIUS = 12;
 const BOX_RADIUS = 28;
 /** Text is this share of the room the layout keeps for it, up to a full size, so it can never run into anything. */
 const FONT = {
-  label: { room: LABEL, share: 0.5, most: 13, weight: 400 },
-  title: { room: BOX_TITLE, share: 0.36, most: 15, weight: 600 },
+  label: { room: LABEL, share: 0.62, most: 13, weight: 400 },
+  title: { room: BOX_TITLE, share: 0.56, most: 15, weight: 600 },
   link: { room: 30, share: 0.46, most: 13, weight: 500 },
-  group: { room: GROUP_TITLE, share: 0.36, most: 26, weight: 700 },
+  group: { room: GROUP_TITLE, share: 0.45, most: 26, weight: 700 },
 } as const;
 const ARROW_WIDTH = 3;
 const ARROW_HEAD = 18;

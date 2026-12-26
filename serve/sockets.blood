@@ -184,3 +184,14 @@ fn Sockets.tell(mut n: Sockets, topic: str, data: [u8], event: str = "message") 
         if n.list[i].role is .Page | .Stream && n.list[i].topic == topic { n.say(i, data, event) }
     }
 }
+
+/// The whole lines that have come in.
+fn Sockets.lines(mut n: Sockets, i: u64) -> Vec<str> {
+    let out: Vec<str> = []
+    let end = n.list[i].got.len()
+    while end > 0 && n.list[i].got[end - 1] != '\n' { end -= 1 }
+    if end == 0 { return out }
+    for line in std.text.from_utf8_lossy(n.list[i].got.view_range(0, end)).lines() { out.push(line.trim()) }
+    n.list[i].got.consume(end)
+    out
+}

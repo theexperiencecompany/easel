@@ -48,6 +48,7 @@ priv fn app() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Clock, Native } {
                 refresh(mut s, dir)
                 let _ = s.show(asked_for(dir))
                 show_tabs(s)
+                look(dir)
             }
             .Tabs => show_tabs(s)
             .Reveal { dir } => Native.reveal(dir)
@@ -86,6 +87,14 @@ priv fn asked_for(dir: str) -> str needs { std.sys.Fs } {
     // Taken, so that asking for the same project again is news again.
     if !id.is_empty() { let _ = try std.sys.Fs.remove("$dir/open") }
     id
+}
+
+/// Lets an agent see the window: `look` names the PNG to write, and is gone once that is there.
+priv fn look(dir: str) needs { std.sys.Fs, Native } {
+    let path = (std.sys.Fs.read_text("$dir/look") ?? "").trim()
+    if path.is_empty() { return }
+    Native.look(path)
+    let _ = try std.sys.Fs.remove("$dir/look")
 }
 
 /// Reads the projects again and shows them.

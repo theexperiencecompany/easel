@@ -1,4 +1,5 @@
 import { useEffect, useRef } from "react";
+import { log } from "./log.ts";
 
 const BARS = 90;
 const BAR_WIDTH = 2;
@@ -7,6 +8,8 @@ const HEIGHT = 20;
 const TALLEST_MS = 33;
 const REST_MS = 250;
 const SMOOTH_MS = 12;
+const WORTH_LOGGING = 30;
+const WORTH_SHOWING = 10;
 
 type Report = { fps: number; worst: number; over12ms: number; frames: number };
 declare global {
@@ -59,9 +62,13 @@ export function FrameMeter() {
         // The frames after the last movement say nothing about it.
         let resting = REST_MS;
         while (resting > 0 && times.length > 1) resting -= times.pop() ?? 0;
+        // A single jump is not a movement.
+        if (times.length < WORTH_SHOWING) return;
+        const { fps, worst, over12ms, frames } = report();
+        if (frames >= WORTH_LOGGING) log(`moved at ${fps} fps, slowest frame ${worst} ms, ${over12ms} of ${frames} frames over ${SMOOTH_MS} ms`);
         return show();
       }
-      if (times.length % 12 === 0) show();
+      if (times.length >= WORTH_SHOWING && times.length % 12 === 0) show();
       running = requestAnimationFrame(tick);
     };
     wake = () => {

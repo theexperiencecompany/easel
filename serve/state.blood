@@ -1,0 +1,217 @@
+/// Everything the server keeps while it runs.
+namespace easel.serve
+
+/// A request that is refused, with a reason that is safe and useful to show to an agent.
+struct Refused {
+    status: u16
+    message: str
+}
+
+fn refused(status: u16, message: str) -> Refused { Refused { status, message: message.clone() } }
+
+struct Canvas {
+    at: i64
+    text: str
+    layout: easel.core.Layout
+}
+
+/// News of pictures, gathered so that one message is one redraw.
+struct News {
+    pictures: Map<str, Picture> = Map.new()
+    failed: Map<str, str> = Map.new()
+}
+
+/// A project someone looks at or works on. What it holds is read again when it is needed.
+struct Open {
+    project: easel.core.Project
+    used: u64 = 0
+    comments: Option<Comments> = .None
+    canvas: Option<Canvas> = .None
+    fresh: Option<Freshness> = .None
+    /// Calls a design made that its sample data does not answer, by frame.
+    missing: Map<str, Vec<str>> = Map.new()
+    news: Option<News> = .None
+}
+
+/// Something to do at a time.
+@derive(Eq)
+enum Due {
+    /// Take the home page's picture of a project.
+    Cover { id: str }
+    /// Tell the canvas whether an agent is waiting.
+    Waiting { id: str }
+    /// A waiting agent has to ask again.
+    WaitOver { client: u64 }
+    /// The renderer took too long.
+    Late { job: str }
+    KeepTaken { id: str }
+    /// A file in the project's folder was saved.
+    File { id: str, name: str }
+    /// Files of the worktree were saved, and the compiler is not there to say what that means.
+    Saved { root: str }
+    /// See whether the compiler listens yet.
+    Knock
+    /// End the compiler if nobody needed it for a while.
+    Sleep
+    /// Keep event streams open.
+    Ping
+    /// Give back what is not used, and end when nobody is left.
+    Tidy
+}
+
+struct Timer { at: u64, due: Due }
+
+/// An agent waiting for comments.
+struct Waiter { client: u64, id: str }
+
+struct Server {
+    net: Sockets
+    state: str
+    home: str
+    origin: str
+    /// Milliseconds since 1970.
+    started: i64
+    last_request: u64
+    open: Vec<Open> = []
+    waiters: Vec<Waiter> = []
+    timers: Vec<Timer> = []
+    pictures: Pictures = Pictures {}
+    compiler: Compiler
+    /// Answers of the compiler that were not used yet: the body, or why there is none.
+    replies: Vec<(AskFor, Result<str, str>)> = []
+    /// Worktrees to start watching, and the sockets their news comes from.
+    to_watch: Vec<str> = []
+    watched: Map<str, u64> = Map.new()
+    /// Saved files by worktree, until the burst is over.
+    saved: Map<str, Vec<str>> = Map.new()
+    /// Worktrees by the key in the addresses of their code.
+    keys: Map<str, str> = Map.new()
+    /// When pages of a key were last told to load something again.
+    changed: Map<str, i64> = Map.new()
+}
+
+const MILLI: u64 = 1_000_000
+
+/// Runs `due` in `ms`, instead of when it was planned before.
+fn Server.after(mut s: Server, ms: u64, due: Due) needs { std.sys.Clock } {
+    s.timers.retain { t => t.due != due }
+    s.timers.push(Timer { at: std.sys.Clock.now() + ms * MILLI, due: due.clone() })
+}
+
+fn Server.is_due(s: Server, due: Due) -> bool {
+    for t in s.timers { if t.due == due { return true } }
+    false
+}
+
+fn now_ms() -> i64 needs { std.sys.Clock } { std.sys.Clock.wall().ns / MS }
+
+@derive(std.Json)
+struct Registered { root: str, slug: str }
+
+/// The project with this id, as a place in `s.open`.
+fn Server.project(mut s: Server, id: str) -> u64 needs { std.sys.Fs, std.sys.Clock } fails { Refused } {
+    if !easel.core.is_name(id) { fail refused(404, "No project $id. Run: easel ls") }
+    let text = std.sys.Fs.read_text("${s.state}/projects/$id.json") catch { _ => fail refused(404, "No project $id. Run: easel ls") }
+    let known = std.json.decode<Registered>(text) catch { std.json.Bad { .. } => fail refused(500, "${s.state}/projects/$id.json is not valid") }
+    let p = easel.core.Project { id: id.clone(), root: known.root, slug: known.slug }
+    if changed_at(p.canvas()) == 0 { fail refused(404, "Project $id no longer has a canvas.json in ${p.dir()}") }
+    let now = std.sys.Clock.now()
+    for i in 0..s.open.len() {
+        if s.open[i].project.id == id {
+            s.open[i].used = now
+            return i
+        }
+    }
+    s.keys.insert(key_of(p.root), p.root.clone())
+    s.open.push(Open { project: p, used: now })
+    s.open.len() - 1
+}
+
+/// The part of code addresses that names a worktree.
+fn key_of(root: str) -> str {
+    let hash = std.crypto.sha256(root)
+    let out = ""
+    for i in 0u64..4 { std.text.push_hex_u64(mut out, hash[i].to_u64(), 2) }
+    out
+}
+
+fn unreadable(file: str) -> Refused { refused(500, "$file cannot be read") }
+
+/// Has the layout at hand, read again only after it changed: a big one is hundreds of KB.
+fn Server.read_canvas(mut s: Server, i: u64) needs { std.sys.Fs } fails { Refused } {
+    let file = s.open[i].project.canvas()
+    let at = changed_at(file)
+    if s.open[i].canvas is .Some(known) && known.at == at { return }
+    let text = std.sys.Fs.read_text(file) catch { _ => fail unreadable(file) }
+    let layout = easel.core.Layout.decode(text) catch { std.json.Bad { .. } => fail refused(500, "$file is not valid") }
+    s.open[i].canvas = .Some(Canvas { at, text, layout })
+}
+
+fn Server.frame(mut s: Server, i: u64, name: str) -> Option<easel.core.Frame> needs { std.sys.Fs } fails { Refused } {
+    s.read_canvas(i)?
+    if s.open[i].canvas is .Some(c) { c.layout.frames.lookup(name) } else { .None }
+}
+
+fn Server.names(mut s: Server, i: u64) -> Vec<str> needs { std.sys.Fs } fails { Refused } {
+    s.read_canvas(i)?
+    let out: Vec<str> = []
+    if s.open[i].canvas is .Some(c) { for name in c.layout.frames.keys_view() { out.push(name.clone()) } }
+    out
+}
+
+fn Server.shots(s: Server, i: u64) -> str { "${s.state}/shots/${s.open[i].project.id}" }
+
+fn Server.read_fresh(mut s: Server, i: u64) needs { std.sys.Fs } {
+    if s.open[i].fresh.is_none() { s.open[i].fresh = .Some(Freshness.open(s.shots(i))) }
+}
+
+/// Those of `names` that need a picture.
+fn Server.stale(mut s: Server, i: u64, names: [str]) -> Vec<str> needs { std.sys.Fs } fails { Refused } {
+    s.read_canvas(i)?
+    s.read_fresh(i)
+    if s.open[i].canvas is .Some(c) { if s.open[i].fresh is .Some(f) { return f.stale(s.open[i].project, c.layout.frames, names) } }
+    []
+}
+
+fn Server.comments(mut s: Server, i: u64) needs { std.sys.Fs, std.sys.Random } fails { Refused } {
+    if s.open[i].comments.is_some() { return }
+    s.open[i].comments = .Some(Comments.open(s.open[i].project) catch { _ => fail unreadable("${s.open[i].project.dir()}/comments.json") })
+}
+
+fn Server.is_waiting(s: Server, i: u64) -> bool {
+    for w in s.waiters { if w.id == s.open[i].project.id { return true } }
+    false
+}
+
+/// Everything a canvas page needs to draw, as JSON: the layout, and what the server knows of its frames.
+fn Server.canvas_state(mut s: Server, i: u64) -> std.bytes.Bytes needs { std.sys.Fs, std.sys.Random } fails { Refused } {
+    let names = s.names(i)?
+    let stale = s.stale(i, names)?
+    s.comments(i)?
+    let out = std.bytes.Bytes.with_capacity(65_536)
+    out.push_str("{\"id\":${std.json.encode(s.open[i].project.id)},")
+    if s.open[i].canvas is .Some(c) {
+        // The layout goes out as it was written, fields this version does not know included.
+        let start = (c.text.find("{") ?? 0) + 1
+        let end = c.text.trim_end().len() - 1
+        let inner: view str = c.text[start..end]
+        out.push_str(inner)
+    }
+    out.push_str(",\"pictures\":{")
+    if s.open[i].fresh is .Some(f) {
+        let first = true
+        for name in names {
+            if f.picture(name) is .Some(p) {
+                if !first { out.push_str(",") }
+                first = false
+                std.json.push_str(mut out, name)
+                out.push_str(":${std.json.encode(p)}")
+            }
+        }
+        out.push_str("},\"failed\":${std.json.encode(f.taken.failed)}")
+    }
+    out.push_str(",\"stale\":${std.json.encode(stale)},\"waiting\":${s.is_waiting(i)},\"missing\":${std.json.encode(s.open[i].missing)}")
+    if s.open[i].comments is .Some(c) { out.push_str(",\"comments\":${std.json.encode(c.list())}") }
+    out.push_str("}")
+    out
+}

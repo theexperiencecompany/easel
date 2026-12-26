@@ -1,0 +1,306 @@
+/// The queue of pictures. Asks the app's hidden page for them, a few jobs at a time so the Mac
+/// stays responsive.
+namespace easel.serve
+
+const RENDERER: str = "renderer"
+const COVER: str = "cover"
+const TIMEOUT_MS: u64 = 40_000
+const COVER_DELAY_MS: u64 = 1_500
+const KEEP_MS: u64 = 500
+/// Components drawn at once. More gain little: by then most of the time is drawing them.
+const TOGETHER: u64 = 16
+/// One job is drawn while the next one loads.
+const AT_ONCE: u64 = 2
+/// How far ahead to look for components that can share a page.
+const AHEAD: u64 = 96
+/// The gallery's name in addresses. No frame can have it: frame names are lower case.
+const GALLERY: str = "GALLERY"
+
+struct Wanted {
+    id: str
+    frame: str
+    settings: easel.core.Frame
+}
+
+/// `error` when it did not draw, else its height.
+@derive(std.Json)
+struct Result {
+    height: Option<f64>
+    error: Option<str>
+}
+
+struct Job {
+    name: str
+    started: i64
+    wanted: Vec<Wanted>
+    png: bool
+    /// What failed before the renderer was asked.
+    broken: Map<str, str> = Map.new()
+    /// The renderer is through, and the compiler is being asked what the pictures are made of.
+    done: bool = false
+    results: Map<str, Result> = Map.new()
+}
+
+/// Frames the person is looking at, nearest first. Replaced whenever they move.
+struct Seen { id: str, frames: Vec<str>, png: bool }
+
+/// An agent's call for pictures, answered once all are there.
+struct Call {
+    client: u64
+    id: str
+    frames: Vec<str>
+    answers: Map<str, Option<str>> = Map.new()
+}
+
+struct Pictures {
+    /// Pictures an agent is waiting for. They go first.
+    asked: Vec<Wanted> = []
+    seen: Vec<Seen> = []
+    jobs: Vec<Job> = []
+    calls: Vec<Call> = []
+    count: u64 = 0
+    /// Something changed, so see what can start.
+    look: bool = false
+}
+
+/// The first, and those after it that can be drawn in the same page.
+fn together(from: Vec<Wanted>, most: u64) -> Vec<Wanted> {
+    let found: Vec<Wanted> = []
+    if from.is_empty() { return found }
+    let first = from[0].clone()
+    // A design has a page of its own, and a fixed height is a window of its own.
+    if first.settings.component.is_none() || first.settings.height.is_some() { return [first] }
+    let names: Set<str> = Set.new()
+    for each in from {
+        if found.len() == most { break }
+        let same = each.id == first.id && each.settings.width == first.settings.width && each.settings.height == first.settings.height && each.settings.theme == first.settings.theme
+        if each.settings.component.is_none() || !same || !names.insert(each.frame.clone()) { continue }
+        found.push(each.clone())
+    }
+    found
+}
+
+fn Pictures.is_running(q: Pictures, id: str, frame: str) -> bool {
+    for job in q.jobs { for w in job.wanted { if w.id == id && w.frame == frame { return true } } }
+    false
+}
+
+fn Pictures.busy(q: Pictures) -> u64 {
+    let n: u64 = 0
+    for job in q.jobs { if !job.done { n += 1 } }
+    n
+}
+
+fn Pictures.job(q: Pictures, name: str) -> Option<u64> {
+    for i in 0..q.jobs.len() { if q.jobs[i].name == name { return .Some(i) } }
+    .None
+}
+
+/// What the person sees without a good picture. `png` when they are close enough to need the sharpest one.
+fn Pictures.want(mut q: Pictures, id: str, frames: Vec<str>, png: bool) {
+    q.look = true
+    for i in 0..q.seen.len() {
+        if q.seen[i].id == id {
+            if frames.is_empty() { let _ = q.seen.try_remove(i) } else { q.seen[i] = Seen { id: id.clone(), frames: frames.clone(), png } }
+            return
+        }
+    }
+    if !frames.is_empty() { q.seen.push(Seen { id: id.clone(), frames: frames.clone(), png }) }
+}
+
+/// Starts what can be started.
+fn Server.start_pictures(mut s: Server) needs { std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Unix, std.sys.Poll, std.sys.Net, std.sys.Process, std.sys.Stdio, std.sys.Random } {
+    s.pictures.look = false
+    while s.pictures.busy() < AT_ONCE && s.net.has(RENDERER) {
+        let asked: Vec<Wanted> = [w.clone() for w in s.pictures.asked if !s.pictures.is_running(w.id, w.frame)]
+        let wanted = together(asked, TOGETHER)
+        // Agents look at the PNG. For the canvas the smaller ones do, and they are four times quicker to write.
+        let png = true
+        if wanted.is_empty() {
+            let (found, sharp) = s.next_seen()
+            wanted = found
+            png = sharp
+        }
+        if wanted.is_empty() { return }
+        s.pictures.count += 1
+        let name = "${s.started}-${s.pictures.count}"
+        s.pictures.jobs.push(Job { name: name.clone(), started: now_ms(), wanted, png })
+        s.start_job(name)
+    }
+}
+
+/// The next frames the person looks at that need a picture.
+priv fn Server.next_seen(mut s: Server) -> (Vec<Wanted>, bool) needs { std.sys.Fs, std.sys.Clock } {
+    let at: u64 = 0
+    while at < s.pictures.seen.len() {
+        let id = s.pictures.seen[at].id.clone()
+        let png = s.pictures.seen[at].png
+        let i = s.project(id) catch { Refused { .. } => { let _ = s.pictures.seen.try_remove(at); continue } }
+        let frames = s.pictures.seen[at].frames.clone()
+        let ahead: Vec<Wanted> = []
+        for k in 0..std.num.min(frames.len(), AHEAD) {
+            if (s.frame(i, frames[k]) ?? .None) is .Some(settings) { ahead.push(Wanted { id: id.clone(), frame: frames[k].clone(), settings }) }
+        }
+        let mates = together(ahead, std.u64.MAX)
+        let names: Vec<str> = [w.frame.clone() for w in mates]
+        let old: Set<str> = Set.new()
+        for name in s.old(i, names, png) { let _ = old.insert(name) }
+        let wanted: Vec<Wanted> = []
+        for w in mates { if wanted.len() < TOGETHER && !s.pictures.is_running(id, w.frame) && old.contains(w.frame) { wanted.push(w.clone()) } }
+        let considered: Set<str> = Set.new()
+        for w in (if wanted.is_empty() { mates } else { wanted.clone() }) { let _ = considered.insert(w.frame.clone()) }
+        let left: Vec<str> = []
+        for name in frames { if !considered.contains(name) && (s.frame(i, name) ?? .None).is_some() { left.push(name.clone()) } }
+        let through = left.is_empty()
+        s.pictures.seen[at].frames = move left
+        if !wanted.is_empty() { return (wanted, png) }
+        if !through { continue }
+        // Still in the list until the last job is back, which is when the page hears about it.
+        if s.pictures.jobs.is_empty() {
+            let _ = s.pictures.seen.try_remove(at)
+            s.tell_through(i)
+        } else { at += 1 }
+    }
+    ([], false)
+}
+
+/// The page asked for pictures, and has them all now.
+priv fn Server.tell_through(mut s: Server, i: u64) needs { std.sys.Fs } {
+    let stale = s.stale(i, s.names(i) ?? []) ?? []
+    s.net.tell(s.open[i].project.id.clone(), "{\"type\":\"through\",\"stale\":${std.json.encode(stale)}}")
+}
+
+/// Those that still need a picture. A page may ask for one that was taken while it asked. A design
+/// that failed is not tried again until something it is made of was saved.
+priv fn Server.old(mut s: Server, i: u64, names: Vec<str>, png: bool) -> Vec<str> needs { std.sys.Fs } {
+    let out = s.stale(i, names) ?? []
+    if png {
+        if s.open[i].fresh is .Some(f) {
+            for name in names { if f.picture(name) is .Some(p) && !p.sharp && !out.contains(name) { out.push(name.clone()) } }
+        }
+    }
+    out
+}
+
+priv fn Server.start_job(mut s: Server, name: str) needs { std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Unix, std.sys.Poll, std.sys.Net, std.sys.Process, std.sys.Stdio, std.sys.Random } {
+    let .Some(at) = s.pictures.job(name) else { return }
+    let first = s.pictures.jobs[at].wanted[0].clone()
+    std.sys.Fs.make_dir_all("${s.state}/shots/${first.id}") catch {
+        std.sys.IoError { path, kind } => {
+            s.fail_job(name, "$path: ${std.sys.IoKind.message(kind)}")
+            return
+        }
+    }
+    if first.settings.component.is_none() {
+        s.send_job(name, "null", "[]")
+        return
+    }
+    let wanted: Vec<str> = []
+    for w in s.pictures.jobs[at].wanted { wanted.push("{\"frame\":${std.json.encode(w.frame)},\"component\":${w.settings.component_json()}}") }
+    s.ask(.Items { job: name.clone() }, "items", "{\"project\":${std.json.encode(first.id)},\"wanted\":[${std.text.join(wanted, ",")}]}")
+}
+
+/// Hands the job to the renderer. `items` and `needs` are JSON, as the compiler wrote them.
+fn Server.send_job(mut s: Server, name: str, items: str, needs_json: str) needs { std.sys.Clock } {
+    let .Some(at) = s.pictures.job(name) else { return }
+    let first = s.pictures.jobs[at].wanted[0].clone()
+    let f = first.settings.clone()
+    // The run makes the renderer leave a page whose code comes from an earlier compiler.
+    let url = if first.frame == COVER { "/canvas/${first.id}?cover" } else { "/frame/${first.id}/${if f.component.is_some() { GALLERY } else { first.frame.clone() }}?theme=${easel.core.theme_name(f.theme)}&still&run=${s.compiler.run}" }
+    let height = if f.height is .Some(h) { "$h" } else { "null" }
+    let path = "${s.state}/shots/${first.id}/${first.frame}.png"
+    s.net.tell(RENDERER, "{\"job\":${std.json.encode(name)},\"url\":${std.json.encode(url)},\"frame\":${std.json.encode(first.frame)},\"width\":${f.width},\"height\":$height,\"path\":${std.json.encode(path)},\"items\":$items,\"needs\":$needs_json,\"png\":${s.pictures.jobs[at].png}}")
+    s.after(TIMEOUT_MS, .Late(name.clone()))
+}
+
+fn Server.fail_job(mut s: Server, name: str, why: str) needs { std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Unix, std.sys.Poll, std.sys.Net, std.sys.Process, std.sys.Stdio, std.sys.Random } {
+    let .Some(at) = s.pictures.job(name) else { return }
+    let results: Map<str, Result> = Map.new()
+    for w in s.pictures.jobs[at].wanted { results.insert(w.frame.clone(), Result { height: .None, error: .Some(why.clone()) }) }
+    s.finish_job(name, results)
+}
+
+/// The renderer is through with a job.
+fn Server.finish_job(mut s: Server, name: str, results: Map<str, Result>) needs { std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Unix, std.sys.Poll, std.sys.Net, std.sys.Process, std.sys.Stdio, std.sys.Random } {
+    let .Some(at) = s.pictures.job(name) else { return }
+    if s.pictures.jobs[at].done { return }
+    s.timers.retain { t => t.due != .Late(name.clone()) }
+    s.pictures.look = true
+    s.pictures.jobs[at].done = true
+    let failed: u64 = 0
+    let all: Map<str, Result> = Map.new()
+    let frames: Vec<str> = []
+    for w in s.pictures.jobs[at].wanted {
+        let result = results.lookup(w.frame) ?? Result { height: .None, error: .Some("The renderer did not answer for this one") }
+        if s.pictures.jobs[at].broken.lookup(w.frame) is .Some(why) { result = Result { height: .None, error: .Some(why) } }
+        if result.error.is_some() { failed += 1 }
+        all.insert(w.frame.clone(), move result)
+        frames.push(w.frame.clone())
+    }
+    s.pictures.jobs[at].results = move all
+    let first = s.pictures.jobs[at].wanted[0].clone()
+    let slug = first.id[..std.num.max(first.id.len(), 7) - 7].clone()
+    let bad = if failed > 0 { ", $failed failed" } else { "" }
+    std.sys.Stdio.eprintln("$slug/${first.frame}: ${frames.len()} in ${now_ms() - s.pictures.jobs[at].started} ms$bad")
+    if first.frame == COVER { s.settle_job(name, Map.new()) } else {
+        s.ask(.Parts { job: name.clone() }, "parts", "{\"project\":${std.json.encode(first.id)},\"frames\":${std.json.encode(frames)}}")
+    }
+}
+
+/// Records the pictures and tells who waits for them. `parts` are the files each frame is made of.
+fn Server.settle_job(mut s: Server, name: str, parts: Map<str, Vec<str>>) needs { std.sys.Fs, std.sys.Clock } {
+    let .Some(at) = s.pictures.job(name) else { return }
+    let job = s.pictures.jobs[at].clone()
+    let _ = s.pictures.jobs.try_remove(at)
+    s.pictures.look = true
+    let now = now_ms()
+    for w in job.wanted {
+        let result = job.results.lookup(w.frame) ?? Result { height: .None, error: .None }
+        for call in mut s.pictures.calls { if call.id == w.id && call.frames.contains(w.frame) && !call.answers.contains(w.frame) { call.answers.insert(w.frame.clone(), result.error.clone()) } }
+        s.pictures.asked.retain { a => a.id != w.id || a.frame != w.frame }
+        if w.frame == COVER { continue }
+        let i = s.project(w.id) catch { Refused { .. } => continue }
+        let .Some(settings) = s.frame(i, w.frame) ?? .None else { continue }
+        s.read_fresh(i)
+        let source = source_of(s.open[i].project, w.frame, settings)
+        let ratio: Option<f64> = if result.height is .Some(h) { .Some(h / settings.width.to_f64()) } else { .None }
+        let files = parts.lookup(w.frame) ?? [source.clone()]
+        let news = s.open[i].news.clone() ?? News {}
+        if s.open[i].fresh is .Some(f) {
+            // What was drawn is what was asked for, which may have changed since.
+            f.took(w.frame, w.settings.look(), source, files, ratio, result.error, job.png, now)
+            if result.error is .Some(why) { news.failed.insert(w.frame.clone(), why.clone()) } else if f.picture(w.frame) is .Some(p) { news.pictures.insert(w.frame.clone(), p) }
+        }
+        s.open[i].news = .Some(news)
+        s.after(KEEP_MS, .KeepTaken(w.id.clone()))
+    }
+    for i in 0..s.pictures.seen.len() {
+        if s.pictures.seen[i].id == job.wanted[0].id && s.pictures.seen[i].frames.is_empty() && s.pictures.jobs.is_empty() {
+            let _ = s.pictures.seen.try_remove(i)
+            s.tell_news()
+            if s.project(job.wanted[0].id) is .Ok(k) { s.tell_through(k) }
+            return
+        }
+    }
+}
+
+/// Sends the news of pictures that were taken since the last time.
+fn Server.tell_news(mut s: Server) needs { std.sys.Clock } {
+    for i in 0..s.open.len() {
+        let .Some(news) = s.open[i].news.clone() else { continue }
+        s.open[i].news = .None
+        let id = s.open[i].project.id.clone()
+        s.net.tell(id, "{\"type\":\"taken\",\"pictures\":${std.json.encode(news.pictures)},\"failed\":${std.json.encode(news.failed)}}")
+        s.after(COVER_DELAY_MS, .Cover(id))
+    }
+}
+
+/// The renderer went away: nothing will answer what is waiting.
+fn Server.renderer_gone(mut s: Server) {
+    if s.net.has(RENDERER) { return }
+    for call in mut s.pictures.calls { for f in call.frames { if !call.answers.contains(f) { call.answers.insert(f.clone(), .Some("The Easel app closed before it took this picture")) } } }
+    // What the person is looking at stays, for when it is back.
+    s.pictures.asked = []
+    s.pictures.jobs = []
+    s.timers.retain { t => !(t.due is .Late(_)) }
+}

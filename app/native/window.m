@@ -1,5 +1,7 @@
 // The one window: sidebar, toolbar, and Home or the canvas beside them.
 #import "easel.h"
+#import <QuartzCore/QuartzCore.h>
+#include <dlfcn.h>
 
 static NSToolbarItemIdentifier const kSidebarItem = @"sidebar", kHomeItem = @"home", kTabsItem = @"tabs", kFinderItem = @"finder", kSectionsItem = @"sections";
 
@@ -194,4 +196,18 @@ void easel_window(uint32_t sidebar, uint32_t sections) {
     g_window = [[EaselWindow alloc] initWithSidebar:sidebar != 0 sections:sections != 0];
     [g_window refresh];
     [g_window.window makeKeyAndOrderFront:nil];
+}
+
+// An app may always see its own windows. The call that does it is out of the SDK but not out of
+// macOS, and what replaced it asks the person for leave to record the whole screen.
+void easel_look(const uint8_t *path, size_t len) {
+    NSString *to = text_of(path, len);
+    [g_window.window.contentView layoutSubtreeIfNeeded];
+    [CATransaction flush];
+    CGImageRef (*see)(CGRect, CGWindowListOption, CGWindowID, CGWindowImageOption) = dlsym(RTLD_DEFAULT, "CGWindowListCreateImage");
+    CGImageRef image = see ? see(CGRectNull, kCGWindowListOptionIncludingWindow, (CGWindowID)g_window.window.windowNumber,
+                                 kCGWindowImageBoundsIgnoreFraming | kCGWindowImageBestResolution) : NULL;
+    NSData *png = image ? [[[NSBitmapImageRep alloc] initWithCGImage:image] representationUsingType:NSBitmapImageFileTypePNG properties:@{}] : nil;
+    CGImageRelease(image);
+    if (![png writeToFile:to atomically:YES]) note([@"could not write a picture of the window to " stringByAppendingString:to]);
 }

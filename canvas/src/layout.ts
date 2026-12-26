@@ -35,6 +35,8 @@ const BOX_GAP = 64;
 export const GROUP_TITLE = 140;
 const GROUP_GAP = 240;
 const UNMEASURED_HEIGHT = 320;
+/** A component from the catalogue is cut off here. One endless list would push everything else out of sight. */
+const COMPONENT_MOST = 1200;
 /** Rows wrap so a canvas stays about this much wider than tall, which is how windows are. */
 const SHAPE = 1.6;
 
@@ -102,9 +104,10 @@ function runs(sections: Section[]): { group?: string; sections: Section[] }[] {
 }
 
 function arrange({ columns }: Section, canvas: Pick<Canvas, "frames" | "links" | "pictures">, measured: Record<string, number>): Block & { frames: [string, Rect][]; arrows: Arrow[] } {
-  const heightOf = (name: string, { width, height }: Frame) => {
+  const heightOf = (name: string, { width, height, made }: Frame) => {
     const picture = canvas.pictures[name];
-    return height ?? measured[name] ?? (picture ? Math.round(width * picture.ratio) : UNMEASURED_HEIGHT);
+    const own = height ?? measured[name] ?? (picture ? Math.round(width * picture.ratio) : UNMEASURED_HEIGHT);
+    return made ? Math.min(own, COMPONENT_MOST) : own;
   };
   const names = columns.flat().filter((name) => canvas.frames[name]);
   const links = (canvas.links ?? []).filter(({ from, to }) => from !== to && names.includes(from) && names.includes(to));

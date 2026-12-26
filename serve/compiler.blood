@@ -1,0 +1,321 @@
+/// The compiler: a Node process that turns the codebase into files a page can load. It is started
+/// when something needs it and ended after a minute without work, since it is most of the memory.
+namespace easel.serve
+
+enum Phase { Asleep, Starting, Awake }
+
+/// What to do with the answer to a question of our own.
+enum AskFor {
+    /// What a gallery page needs to draw a job.
+    Items { job: str }
+    /// The files a job's pictures are made of.
+    Parts { job: str }
+    /// The source line a comment is about.
+    Source { client: u64, id: str, comment: str, component: Option<str> }
+}
+
+struct Question {
+    number: u64
+    about: AskFor
+}
+
+/// A request that waits for the compiler. `ask` is 0 for one that is passed on for `client`.
+struct Pending {
+    client: u64
+    ask: u64
+    request: std.bytes.Bytes
+}
+
+struct Compiler {
+    socket: str
+    /// How long it may be idle.
+    rest_ms: u64
+    phase: Phase = .Asleep
+    /// Goes up each time it starts. Pages made by an earlier run cannot be patched by this one.
+    run: u64 = 0
+    since: u64 = 0
+    queue: Vec<Pending> = []
+    questions: Vec<Question> = []
+    count: u64 = 0
+    /// Worktrees whose files it watches itself.
+    watching: Vec<str> = []
+}
+
+const KNOCK_MS: u64 = 5
+const START_MS: u64 = 30_000
+
+/// Asks the compiler something for the server itself.
+fn Server.ask(mut s: Server, about: AskFor, what: str, body: str) needs { std.sys.Clock, std.sys.Fs, std.sys.Unix, std.sys.Poll, std.sys.Net, std.sys.Process, std.sys.Stdio } {
+    s.compiler.count += 1
+    let number = s.compiler.count
+    s.compiler.questions.push(Question { number, about: about.clone() })
+    // HTTP/1.0, so the answer ends where the connection does.
+    s.need_compiler(Pending { client: 0, ask: number, request: std.bytes.Bytes.from_vec(std.bytes.of_str("POST /internal/$what HTTP/1.0\r\ncontent-type: application/json\r\ncontent-length: ${body.len()}\r\n\r\n$body")) })
+}
+
+/// Sends a request to the compiler, starting it first if it sleeps.
+fn Server.need_compiler(mut s: Server, move wanted: Pending) needs { std.sys.Clock, std.sys.Fs, std.sys.Unix, std.sys.Poll, std.sys.Net, std.sys.Process, std.sys.Stdio } {
+    s.after(s.compiler.rest_ms, .Sleep)
+    match s.compiler.phase {
+        .Awake => { if !s.connect_compiler(wanted) { s.compiler_failed(wanted, "The compiler does not answer") } }
+        .Starting => s.compiler.queue.push(move wanted)
+        .Asleep => {
+            s.compiler.queue.push(move wanted)
+            s.start_compiler() catch { e => s.compiler_gone("The compiler did not start: ${std.sys.IoKind.message(e.kind)}") }
+        }
+    }
+}
+
+priv fn Server.start_compiler(mut s: Server) needs { std.sys.Clock, std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    let _ = try std.sys.Fs.remove(s.compiler.socket)
+    // A shell in between, so the system looks after the process and not this one.
+    let cmd = std.sys.command("/bin/sh")
+    for a in ["-c", "EASEL_COMPILE_SOCKET=\"$$1\" \"$$0\" \"$$2\" >>\"$$3\" 2>&1 </dev/null &", easel.core.node(s.state), s.compiler.socket.clone(), "${s.home}/server/src/compile-service.ts", "${s.state}/server.log"] { std.sys.arg(mut cmd, a) }
+    let _ = std.sys.Process.run(cmd) catch { std.sys.Nonzero { .. } => fail std.sys.io(.Invalid, "/bin/sh"), _ => ? }
+    s.compiler.phase = .Starting
+    s.compiler.since = std.sys.Clock.now()
+    s.after(KNOCK_MS, .Knock)
+}
+
+/// Sees whether the compiler listens yet, and then sends what waited for it.
+fn Server.knock(mut s: Server) needs { std.sys.Clock, std.sys.Fs, std.sys.Unix, std.sys.Poll, std.sys.Net, std.sys.Stdio } {
+    if !(s.compiler.phase is .Starting) { return }
+    let fd = std.sys.Unix.connect(s.compiler.socket) catch {
+        _ => {
+            if std.sys.Clock.now() - s.compiler.since > START_MS * MILLI { s.compiler_gone("The compiler did not start. Read why in ${s.state}/server.log") } else { s.after(KNOCK_MS, .Knock) }
+            return
+        }
+    }
+    let at = s.adopt(move fd, .News) ?? return
+    s.net.list[at].out.push_str("GET /internal/news HTTP/1.0\r\n\r\n")
+    s.compiler.phase = .Awake
+    s.compiler.run += 1
+    std.sys.Stdio.eprintln("Compiler up in ${(std.sys.Clock.now() - s.compiler.since) / MILLI} ms")
+    for wanted in move std.mem.take(mut s.compiler.queue) { if !s.connect_compiler(wanted) { s.compiler_failed(wanted, "The compiler does not answer") } }
+}
+
+fn Server.adopt(mut s: Server, move fd: std.os.Fd, role: Role) -> Option<u64> needs { std.sys.Poll, std.sys.Net, std.sys.Stdio } {
+    std.sys.Net.set_nonblocking(fd, true) ?? ()
+    let added = try s.net.add(move fd, role)
+    if added is .Ok(at) { return .Some(at) }
+    std.sys.Stdio.eprintln("Cannot listen to a connection")
+    .None
+}
+
+priv fn Server.connect_compiler(mut s: Server, wanted: Pending) -> bool needs { std.sys.Unix, std.sys.Poll, std.sys.Net, std.sys.Stdio } {
+    if wanted.ask == 0 && s.net.find(wanted.client).is_none() { return true }
+    let fd = std.sys.Unix.connect(s.compiler.socket) catch { _ => return false }
+    let at = s.adopt(move fd, if wanted.ask == 0 { .Upstream } else { .Ask }) ?? return false
+    s.net.list[at].peer = if wanted.ask == 0 { wanted.client } else { wanted.ask }
+    s.net.list[at].out.push_bytes(wanted.request)
+    true
+}
+
+priv fn Server.compiler_failed(mut s: Server, wanted: Pending, why: str) needs { std.sys.Clock } {
+    if wanted.ask == 0 {
+        if s.net.find(wanted.client) is .Some(i) { s.refuse(i, refused(502, why)) }
+        return
+    }
+    s.answered(wanted.ask, .Err(why.clone()))
+}
+
+/// The compiler ended without being asked to, or never came.
+fn Server.compiler_gone(mut s: Server, why: str) needs { std.sys.Clock } {
+    s.compiler.phase = .Asleep
+    s.compiler.watching = []
+    for wanted in move std.mem.take(mut s.compiler.queue) { s.compiler_failed(wanted, why) }
+}
+
+/// Ends the compiler if nobody uses it. It goes when its news connection does.
+fn Server.rest_compiler(mut s: Server) needs { std.sys.Clock, std.sys.Poll, std.sys.Net, std.sys.Stdio } {
+    if !(s.compiler.phase is .Awake) { return }
+    for c in s.net.list { if c.role is .Upstream | .Ask { s.after(s.compiler.rest_ms, .Sleep); return } }
+    for i in 0..s.net.list.len() { if s.net.list[i].role is .News { s.net.close(i) } }
+    s.compiler.phase = .Asleep
+    s.compiler.watching = []
+    std.sys.Stdio.eprintln("Compiler rests")
+}
+
+@derive(std.Json)
+struct Items {
+    @std.Json(raw: true) items: str
+    @std.Json(raw: true) needs: str
+    broken: Map<str, str> = Map.new()
+}
+@derive(std.Json)
+struct Parts { parts: Map<str, Vec<str>> }
+@derive(std.Json)
+struct Source { source: Option<str> }
+@derive(std.Json)
+struct Failure { error: str }
+
+/// The answer to one of our questions: the body, or why there is none.
+fn Server.answered(mut s: Server, number: u64, answer: Result<str, str>) needs { std.sys.Clock } {
+    let at = s.compiler.questions.find_index({ q => q.number == number }) ?? return
+    let about = s.compiler.questions[at].about.clone()
+    let _ = s.compiler.questions.try_remove(at)
+    s.replies.push((about, answer.clone()))
+}
+
+/// Uses the answers that came in. Apart from `answered`, since using one can ask the next.
+fn Server.use_replies(mut s: Server) needs { std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Unix, std.sys.Poll, std.sys.Net, std.sys.Process, std.sys.Stdio, std.sys.Random } {
+    for (about, answer) in move std.mem.take(mut s.replies) {
+        match about {
+            .Items { job } => {
+                let why = if answer is .Err(e) { e.clone() } else { "The compiler did not say how to draw this" }
+                let items = if answer is .Ok(text) { try std.json.decode<Items>(text) } else { try std.json.decode<Items>("") }
+                let .Ok(found) = items else {
+                    s.fail_job(job, why)
+                    continue
+                }
+                let .Some(i) = s.pictures.job(job) else { continue }
+                s.pictures.jobs[i].broken = found.broken.clone()
+                // One component that is gone must not take the others with it.
+                if found.broken.len() == s.pictures.jobs[i].wanted.len() { s.finish_job(job, Map.new()) } else { s.send_job(job, found.items, found.needs) }
+            }
+            .Parts { job } => {
+                let parts: Map<str, Vec<str>> = Map.new()
+                if answer is .Ok(text) { if (try std.json.decode<Parts>(text)) is .Ok(found) { parts = found.parts.clone() } }
+                s.settle_job(job, parts)
+            }
+            .Source { client, id, comment, component } => {
+                let source: Option<str> = .None
+                if answer is .Ok(text) { if (try std.json.decode<Source>(text)) is .Ok(found) { source = found.source.clone() } }
+                s.keep_origin(id, comment, Origin { component: component.clone(), source })
+                if s.net.find(client) is .Some(i) { s.reply(i, "{\"ok\":true}") }
+            }
+        }
+    }
+}
+
+/// The end of one of our questions: everything the compiler wrote is there.
+fn Server.end_ask(mut s: Server, i: u64) needs { std.sys.Clock } {
+    let number = s.net.list[i].peer
+    let text = std.text.from_utf8_lossy(s.net.list[i].got)
+    let head = text.find("\r\n\r\n") ?? { s.answered(number, .Err("The compiler broke off")); return }
+    let body = text[head + 4..].clone()
+    if text.starts_with("HTTP/1.1 200") { s.answered(number, .Ok(body)) } else {
+        let said = try std.json.decode<Failure>(body)
+        s.answered(number, .Err(if said is .Ok(f) { f.error.clone() } else { "The compiler failed" }))
+    }
+}
+
+/// Passes on what the compiler answers to a page, as it comes.
+fn Server.pass_on(mut s: Server, i: u64) needs { std.sys.Clock } {
+    let .Some(client) = s.net.find(s.net.list[i].peer) else {
+        s.net.list[i].closing = true
+        return
+    }
+    if !s.net.list[i].headed {
+        let end = std.bytes.find(s.net.list[i].got, b"\r\n\r\n") ?? return
+        let head = std.text.from_utf8_lossy(s.net.list[i].got.view_range(0, end))
+        for line in head.split("\r\n") {
+            let name = std.text.ascii_lower_str(line[..line.find(":") ?? line.len()].clone()).clone()
+            if name == "connection" || name == "keep-alive" { continue }
+            if name == "content-length" { s.net.list[i].length = .Some(std.num.parse_u64(line[15..].trim()) ?? 0) }
+            s.net.list[client].out.push_str(line)
+            s.net.list[client].out.push_str("\r\n")
+        }
+        if head.starts_with("HTTP/1.1 304") || head.starts_with("HTTP/1.1 204") { s.net.list[i].length = .Some(0) }
+        s.net.list[client].out.push_str(if s.net.list[client].last { "connection: close\r\n\r\n" } else { "connection: keep-alive\r\n\r\n" })
+        s.net.list[i].got.consume(end + 4)
+        s.net.list[i].headed = true
+    }
+    let count = s.net.list[i].got.len()
+    if count > 0 {
+        let part = std.mem.replace(mut s.net.list[i].got, std.bytes.Bytes.new())
+        s.net.list[client].out.push_bytes(part)
+        s.net.list[i].passed += count
+        // How a body of unknown length ends tells whether all of it came.
+        s.net.list[i].tail = "${s.net.list[i].tail}${std.text.from_utf8_lossy(part.view_range(count - std.num.min(count, 5), count))}"
+        let long = s.net.list[i].tail.len()
+        if long > 5 && s.net.list[i].tail.is_char_boundary(long - 5) { s.net.list[i].tail = s.net.list[i].tail[long - 5..].clone() }
+    }
+    s.net.list[i].held = s.net.waiting(client) > FULL
+    if s.net.list[i].length is .Some(length) && s.net.list[i].passed >= length {
+        s.net.list[i].peer = 0
+        s.net.list[i].closing = true
+        s.finish(client)
+    }
+}
+
+/// The compiler closed a connection that carried an answer to a page.
+fn Server.end_pass(mut s: Server, i: u64) needs { std.sys.Clock } {
+    let .Some(client) = s.net.find(s.net.list[i].peer) else { return }
+    if !s.net.list[i].headed { s.refuse(client, refused(502, "The compiler stopped. Reload the page")) } else if s.net.list[i].length.is_none() && s.net.list[i].tail == "0\r\n\r\n" { s.finish(client) } else { s.net.list[client].closing = true }
+}
+
+@derive(std.Json)
+struct Told {
+    topic: Option<str>
+    data: Option<std.json.Value>
+    root: Option<str>
+    watching: Option<bool>
+    saved: Option<Vec<str>>
+    missing: Option<str>
+    project: Option<str>
+    frame: Option<str>
+}
+
+/// Takes in what the compiler told, line by line.
+fn Server.hear_compiler(mut s: Server, i: u64) needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
+    for line in s.net.lines(i) {
+        // The answer's own head comes first.
+        if !line.starts_with("{") { continue }
+        let told = std.json.decode<Told>(line) catch { std.json.Bad { .. } => { std.sys.Stdio.eprintln("The compiler told something odd: $line"); continue } }
+        if told.watching.is_some() && told.root is .Some(root) { s.compiler.watching.push(root.clone()) }
+        if told.topic is .Some(topic) && told.data is .Some(data) { s.code_changed(topic, data.encode()) }
+        if told.saved is .Some(files) && told.root is .Some(root) { s.reached(root, files, true) }
+        if told.missing is .Some(call) && told.project is .Some(id) && told.frame is .Some(name) { s.missed(id, name, call) }
+    }
+}
+
+/// The compiler gave files new addresses. Pages it made itself can load those, others start again.
+priv fn Server.code_changed(mut s: Server, topic: str, data: str) needs { std.sys.Clock } {
+    s.changed.insert(topic.replace("code-", ""), now_ms())
+    for i in 0..s.net.list.len() {
+        if !(s.net.list[i].role is .Page) || s.net.list[i].topic != topic { continue }
+        s.net.say(i, if s.net.list[i].run == s.compiler.run { data } else { RELOAD }, "message")
+    }
+}
+
+const RELOAD: str = "{\"type\":\"reload\"}"
+/// Marks addresses of the compiler for pictures.
+const STILL: str = "-still"
+
+/// Files were saved, or use one that was. Tells the canvases which of their pictures are old now,
+/// and has pages start again that the compiler cannot patch. They ask for the pictures in view.
+fn Server.reached(mut s: Server, root: str, files: Vec<str>, compiled: bool) needs { std.sys.Fs, std.sys.Clock } {
+    // A stylesheet can be in any page, and so can a file no picture was taken of yet.
+    let known = !files.any({ f => f.ends_with(".css") })
+    let hit = false
+    for i in 0..s.open.len() {
+        if s.open[i].project.root != root || !s.net.has(s.open[i].project.id) { continue }
+        s.read_canvas(i) catch { Refused { .. } => continue }
+        s.read_fresh(i)
+        let frames: Vec<str> = []
+        if s.open[i].canvas is .Some(c) {
+            if s.open[i].fresh is .Some(f) {
+                frames = f.reached(s.open[i].project, c.layout.frames, files)
+                if known { c.layout.frames.for_each { name, frame => if !f.taken.uses.contains(source_of(s.open[i].project, name, frame)) { known = false } } }
+            }
+        }
+        if frames.is_empty() { continue }
+        hit = true
+        s.net.tell(s.open[i].project.id.clone(), "{\"type\":\"stale\",\"frames\":${std.json.encode(frames)}}")
+    }
+    if known && !hit { return }
+    let key = key_of(root)
+    let told = false
+    for i in 0..s.net.list.len() {
+        let page = s.net.list[i].role is .Page && (s.net.list[i].topic == "code-$key" || s.net.list[i].topic == "code-$key$STILL")
+        if !page || compiled && s.net.list[i].run == s.compiler.run { continue }
+        s.net.say(i, RELOAD, "message")
+        told = true
+    }
+    // A page that is loading right now is not listening yet, and asks for this once it is.
+    if !compiled || told {
+        s.changed.insert(key.clone(), now_ms())
+        s.changed.insert("$key$STILL", now_ms())
+    }
+}

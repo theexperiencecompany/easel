@@ -80,4 +80,4 @@ Both pages call `window.webkit.messageHandlers.easel.postMessage(...)`:
 
 On `/canvas/...` the app runs `window.easelShow("<id>")` to switch project without a page load, and `window.easelGo("<section title>")` to pan to a section. The page lies under the app's glass: `--covered-left`, `--covered-top` and `--covered-right` on the root element say how many points of it are covered, before the page's own code runs and whenever that changes.
 
-The app keeps its open tabs in `~/.easel/app.json`, and removes `~/.easel/open` once it has read it.
+The app keeps its open tabs in `~/.easel/app.json`, and removes `~/.easel/open` once it has read it. To see the window, write the path of a PNG to `~/.easel/look`: the app writes a picture of its window there and then removes `look`. It needs no permission and works while other windows cover it. What goes wrong is in `~/.easel/app.log`.
