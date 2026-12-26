@@ -193,6 +193,8 @@ export class TypeReader {
       case "PropsWithChildren": return { kind: "object", fields: { ...this.#fields(inner(given[0], 0)), children: { schema: { kind: "node" }, optional: false } } };
       case "ComponentProps": case "ComponentPropsWithoutRef": case "ComponentPropsWithRef": return this.#propsOf(file, given[0]);
     }
+    // z.infer<typeof schema>: the schema is written out in code, so it can be read like a type.
+    if ((full === "z.infer" || full === "z.output" || full === "z.input" || name === "infer") && given[0]?.type === "TSTypeQuery") return this.#zod(file, given[0].exprName, 0);
     if (/EventHandler$/.test(name)) return { kind: "function", returns: NOTHING };
     return REACT[name] ?? NOTHING;
   }
@@ -256,6 +258,46 @@ export class TypeReader {
   #record(keys: Schema, of: Schema): Schema {
     const names = literals(keys);
     return names.length > 0 ? { kind: "object", fields: Object.fromEntries(names.map((name) => [String(name), { schema: of, optional: false }])) } : { kind: "record", of };
+  }
+
+  /** The type a zod schema describes: `z.object({ name: z.string().optional() })`. */
+  #zod(file: File, node: Node, depth: number): Schema {
+    if (!node || depth > DEEPEST) return NOTHING;
+    if (node.type === "Identifier") {
+      const value = this.#findValue(file, node.name);
+      return value ? this.#zod(value.file, value.node.init ?? value.node, depth + 1) : NOTHING;
+    }
+    if (node.type === "TSAsExpression" || node.type === "TSSatisfiesExpression") return this.#zod(file, node.expression, depth);
+    if (node.type !== "CallExpression" || node.callee.type !== "MemberExpression") return NOTHING;
+    const { object, property } = node.callee;
+    const [first, second] = node.arguments;
+    const inner = (next: Node) => this.#zod(file, next, depth + 1);
+    if (object.type !== "Identifier" || object.name !== "z") {
+      if (property.name === "nullable" || property.name === "nullish") return union([inner(object), { kind: "literal", values: [null] }]);
+      if (property.name === "array") return arrayOf(inner(object));
+      // describe, min, optional and the rest do not change the shape. Whether it is optional is asked by the object around it.
+      return this.#zod(file, object, depth);
+    }
+    switch (property.name) {
+      case "string": case "url": case "email": return { kind: "string" };
+      case "number": case "int": return { kind: "number" };
+      case "boolean": return { kind: "boolean" };
+      case "date": return { kind: "date" };
+      case "literal": case "enum": return shapeOf(first);
+      case "array": return arrayOf(inner(first));
+      case "union": return union((first?.elements ?? []).map(inner));
+      case "discriminatedUnion": return union((second?.elements ?? []).map(inner));
+      case "record": return { kind: "record", of: inner(second ?? first) };
+      case "tuple": return { kind: "tuple", items: (first?.elements ?? []).map(inner) };
+      case "lazy": return inner(first?.body);
+      case "object": case "strictObject": case "looseObject":
+        return { kind: "object", fields: Object.fromEntries((first?.properties ?? []).filter((each: Node) => each.type === "Property").flatMap((each: Node) => {
+          const schema = inner(each.value);
+          const optional = /\.(optional|nullish|default)\(/.test(file.source.slice(each.value.start, each.value.end).replace(/\{[\s\S]*\}/, ""));
+          return schema.kind === "nothing" ? [] : [[each.key.name ?? each.key.value, { schema, optional }]];
+        })) };
+      default: return NOTHING;
+    }
   }
 
   /** The shape of a constant, for `typeof OPTIONS`. */

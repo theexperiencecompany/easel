@@ -6,9 +6,10 @@ import { type Frame, type Project, pictureFile, readCanvas, UserError } from "./
 import { GALLERY, galleryItems, type Workspaces } from "./workspace.ts";
 
 export const RENDERER = "renderer";
+const NEVER_CAME_BACK = "It never finished drawing";
 export const COVER = "cover";
 const COVER_FRAME: Frame = { width: 1280, height: 800, theme: "dark" };
-const TIMEOUT_MS = 40_000;
+const TIMEOUT_MS = 15_000;
 /** Components drawn at once. More gain little: by then most of the time is drawing them. */
 const TOGETHER = 16;
 /** One job is drawn while the next one loads. */
@@ -34,6 +35,8 @@ export class Pictures {
   /** Frames the person is looking at, nearest first, by project. Replaced whenever they move. */
   readonly #seen = new Map<string, { project: Project; frames: string[]; png: boolean }>();
   #running: Job[] = [];
+  /** Frames whose batch never came back. Each is drawn by itself, to find the one that is to blame. */
+  readonly #suspects = new Set<string>();
 
   constructor(hub: Hub, workspaces: Workspaces, isOld: IsOld, onTaken: Taken, onThrough: (project: Project) => void) {
     this.#onThrough = onThrough;
@@ -66,9 +69,11 @@ export class Pictures {
     const job = this.#running.find((candidate) => candidate.id === id);
     if (!job) return;
     this.#running = this.#running.filter((other) => other !== job);
+    if (this.#retryAlone(job, results)) return this.#next();
     const failed = job.wanted.filter(({ frame }) => "error" in (results[frame] ?? { error: "" })).length;
     console.log(`${job.wanted[0]?.project.slug}/${job.wanted[0]?.frame}: ${job.wanted.length} in ${Date.now() - job.startedAt} ms${failed ? `, ${failed} failed` : ""}`);
     for (const { project, frame } of job.wanted) {
+      this.#suspects.delete(`${project.id}/${frame}`);
       const result = results[frame] ?? { error: "The renderer did not answer for this one" };
       const error = "error" in result ? result.error : null;
       try {
@@ -88,12 +93,30 @@ export class Pictures {
     this.#next();
   }
 
+  /** A component can loop for ever and take its whole batch with it. True when the batch is drawn again, one by one. */
+  #retryAlone(job: Job, results: Results): boolean {
+    const lost = job.wanted.length > 1 && job.wanted.every(({ frame }) => { const result = results[frame]; return result && "error" in result && result.error.startsWith(NEVER_CAME_BACK); });
+    if (!lost) return false;
+    for (const { project, frame } of job.wanted) this.#suspects.add(`${project.id}/${frame}`);
+    const seen = job.wanted[0] && this.#seen.get(job.wanted[0].project.id);
+    seen?.frames.unshift(...job.wanted.map(({ frame }) => frame));
+    console.log(`${job.wanted[0]?.project.slug}/${job.wanted[0]?.frame}: ${job.wanted.length} never came back, drawing each alone`);
+    return true;
+  }
+
   /** The renderer went away: nothing will answer what is waiting. */
   stopped() {
     if (this.#hub.has(RENDERER)) return;
+    // The page was restarted because it hung, or the app closed. Either way what it was drawing did not finish.
+    const running = this.#running.splice(0);
+    for (const job of running) this.#lost(job);
+    // What was asked for and what the person is looking at stays, for when it is back.
     for (const { finish } of this.#asked.splice(0)) finish("The Easel app closed before it took this picture");
-    // What the person is looking at stays, for when it is back.
-    this.#running = [];
+  }
+
+  #lost(job: Job) {
+    this.#running.push(job);
+    this.#fail(job, NEVER_CAME_BACK);
   }
 
   started() {
@@ -126,7 +149,8 @@ export class Pictures {
         const settings = frames[frame];
         return settings ? [{ project: seen.project, frame, settings }] : [];
       });
-      for (const each of together(ahead, Number.POSITIVE_INFINITY) ?? []) if (wanted.length < TOGETHER && !this.#isRunning(seen.project, each.frame) && this.#isOld(seen.project, each.frame, seen.png)) wanted.push(each);
+      const alone = (frame: string) => this.#suspects.has(`${seen.project.id}/${frame}`);
+      for (const each of together(ahead, Number.POSITIVE_INFINITY) ?? []) if (wanted.length < (wanted[0] && alone(wanted[0].frame) ? 1 : TOGETHER) && !(wanted.length > 0 && alone(each.frame)) && !this.#isRunning(seen.project, each.frame) && this.#isOld(seen.project, each.frame, seen.png)) wanted.push(each);
       const considered = new Set(wanted.length > 0 ? wanted.map(({ frame }) => frame) : (together(ahead, Number.POSITIVE_INFINITY) ?? ahead).map(({ frame }) => frame));
       seen.frames = seen.frames.filter((frame) => !considered.has(frame) && frames[frame]);
       if (wanted.length > 0) return { wanted, png: seen.png };
@@ -156,7 +180,7 @@ export class Pictures {
     const needs = await workspace.still.needs(job.wanted.flatMap(({ settings: { component } }) => (component ? [path.join(project.root, component.file)] : [])));
     const url = frame === COVER ? `/canvas/${project.id}?cover` : `/frame/${project.id}/${settings.component ? GALLERY : frame}?theme=${settings.theme}&still`;
     this.#hub.send(RENDERER, { job: job.id, url, frame, width: settings.width, height: settings.height, path: file, items: settings.component ? items : null, needs, png: job.png });
-    setTimeout(() => this.#fail(job, `No picture after ${TIMEOUT_MS / 1000} s`), TIMEOUT_MS).unref();
+    setTimeout(() => this.#fail(job, `${NEVER_CAME_BACK}, after ${TIMEOUT_MS / 1000} s`), TIMEOUT_MS).unref();
   }
 
   /** The renderer's answer, with what was never sent added. */

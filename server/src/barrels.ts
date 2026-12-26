@@ -5,6 +5,7 @@ import path from "node:path";
 export type Barrel = { name: string; index: string };
 
 const STATEMENT = /\b(import|export)\s*\{([^}]*)\}\s*from\s*(["'])([^"']+)\3/g;
+const COMMENT = /\/\/.*|\/\*[\s\S]*?\*\//g;
 
 /**
  * Points `import { A } from "@icons"` straight at A's own file.
@@ -25,7 +26,7 @@ export class Barrels {
       if (!exports) return statement;
       // Same line count, so errors and comments still point at the right line.
       const lines = "\n".repeat(statement.split("\n").length - 1);
-      const parts = names.split(",").map((name) => name.trim()).filter((name) => name && !name.startsWith("type "));
+      const parts = names.replace(COMMENT, "").split(",").map((name) => name.trim()).filter((name) => name && !name.startsWith("type "));
       return parts.map((part) => {
         const [name = "", alias = name] = part.split(/\s+as\s+/);
         const file = exports.get(name);
@@ -46,7 +47,7 @@ export class Barrels {
 function readIndex(index: string): Map<string, string> {
   const found = new Map<string, string>();
   for (const [, , names = "", , from = ""] of readFileSync(index, "utf8").matchAll(STATEMENT)) {
-    for (const name of names.split(",")) {
+    for (const name of names.replace(COMMENT, "").split(",")) {
       const alias = name.trim().split(/\s+as\s+/).pop();
       if (alias) found.set(alias, path.resolve(path.dirname(index), from));
     }

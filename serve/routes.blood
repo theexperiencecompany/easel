@@ -1,0 +1,533 @@
+/// What each address answers. The addresses are in CONTRACT.md.
+namespace easel.serve
+
+const JSON: str = "application/json"
+const FOREVER: str = "cache-control: max-age=31536000, immutable\r\n"
+const NO_CACHE: str = "cache-control: no-cache\r\n"
+const WAIT_MS: u64 = 50_000
+/// The command calls again straight after a timeout, so only a real stop changes what the person sees.
+const SETTLE_MS: u64 = 1_000
+const FILE_MS: u64 = 40
+const PING_MS: u64 = 25_000
+
+struct Request {
+    method: str
+    /// As it was asked for, with what follows the `?`.
+    target: str
+    /// The parts of the path, decoded.
+    parts: Vec<str>
+    body: std.bytes.Bytes
+    /// Everything before the body, to pass it on.
+    head: str
+}
+
+priv fn Request.part(r: Request, i: u64) -> str { r.parts.get_cloned(i) ?? "" }
+
+/// Queues an answer and is ready for the next request.
+priv fn Server.answer(mut s: Server, i: u64, status: u64, kind: str, headers: str, body: [u8]) {
+    let how = if s.net.list[i].last { "close" } else { "keep-alive" }
+    let length = if status == 204 { "" } else { "content-length: ${body.len}\r\n" }
+    s.net.list[i].out.push_str("HTTP/1.1 $status ${reason(status)}\r\ncontent-type: $kind\r\n$headers${length}connection: $how\r\n\r\n")
+    s.net.list[i].out.push_bytes(body)
+    s.finish(i)
+}
+
+priv fn reason(status: u64) -> str {
+    match status {
+        200 => "OK"
+        201 => "Created"
+        204 => "No Content"
+        400 => "Bad Request"
+        403 => "Forbidden"
+        404 => "Not Found"
+        502 => "Bad Gateway"
+        503 => "Service Unavailable"
+        _ => "Error"
+    }
+}
+
+fn Server.reply(mut s: Server, i: u64, body: str) { s.answer(i, 200, JSON, "", body) }
+
+@derive(std.Json)
+struct Refusal { error: str }
+
+fn Server.refuse(mut s: Server, i: u64, why: Refused) { s.answer(i, why.status.to_u64(), JSON, "", std.json.encode(Refusal { error: why.message.clone() })) }
+
+/// The request is answered.
+fn Server.finish(mut s: Server, i: u64) {
+    s.net.list[i].busy = false
+    if s.net.list[i].last { s.net.list[i].closing = true }
+}
+
+const LARGEST_HEAD: u64 = 65_536
+const LARGEST_BODY: u64 = 67_108_864
+
+/// Answers the requests that have come in whole, one after the other.
+fn Server.read_requests(mut s: Server, i: u64) needs { std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Unix, std.sys.Poll, std.sys.Net, std.sys.Process, std.sys.Stdio, std.sys.Random } {
+    while s.net.list[i].role is .Http && !s.net.list[i].busy && !s.net.list[i].closing && s.net.list[i].got.len() > 0 {
+        let scanned = s.net.list[i].scanned
+        let step = http.next_head(s.net.list[i].got, mut scanned, http.ConnLimits { max_head: LARGEST_HEAD })
+        s.net.list[i].scanned = scanned
+        match step {
+            .More => return
+            .Refused { status, .. } => {
+                s.net.list[i].last = true
+                s.refuse(i, refused(status, "Easel cannot read this request"))
+                return
+            }
+            .Whole { head, end } => {
+                if head.chunked || head.content_length > LARGEST_BODY {
+                    s.net.list[i].last = true
+                    s.refuse(i, refused(400, "Send the body with a content-length of at most 64 MB"))
+                    return
+                }
+                let whole = end + head.content_length
+                if s.net.list[i].got.len() < whole {
+                    if head.expect_continue && s.net.list[i].got.len() == end { s.net.list[i].out.push_str("HTTP/1.1 100 Continue\r\n\r\n") }
+                    return
+                }
+                let got = s.net.list[i].got.view_range(0, end)
+                let own = is_own(text_of(got, head, "host"), text_of(got, head, "origin"))
+                let target = http.target(got, head)
+                let r = Request { method: std.text.show(head.method), target, parts: parts_of(http.path(got, head)), body: std.bytes.Bytes.from_vec(std.bytes.to_vec(s.net.list[i].got.view_range(end, whole))), head: std.text.from_utf8_lossy(got) }
+                let socket_key = if head.is_upgrade() { text_of(got, head, "sec-websocket-key") } else { "" }
+                s.net.list[i].got.consume(whole)
+                s.net.list[i].scanned = 0
+                s.net.list[i].last = !head.keep_alive
+                s.net.list[i].busy = true
+                s.last_request = std.sys.Clock.now()
+                if !own {
+                    s.refuse(i, refused(403, "Easel only answers its own pages and commands on this Mac"))
+                    continue
+                }
+                if !socket_key.is_empty() {
+                    s.join(i, r, socket_key)
+                    return
+                }
+                s.route(i, r) catch { Refused { status, message } => s.refuse(i, refused(status, message)) }
+            }
+        }
+    }
+}
+
+priv fn text_of(got: [u8], head: http.RequestHead, name: str) -> str {
+    let span = http.header(got, head, name) catch { std.NotFound => return "" }
+    std.text.from_utf8_lossy(got[span.off.to_u64()..span.off.to_u64() + span.len.to_u64()])
+}
+
+priv fn is_local(host: str) -> bool {
+    let name = host[..host.find(":") ?? host.len()].clone()
+    let port = host[std.num.min(name.len() + 1, host.len())..].clone()
+    (name == "127.0.0.1" || name == "localhost") && (host.len() == name.len() || (try std.num.parse_u64(port)).is_ok())
+}
+
+/// Other sites can reach a server on this Mac too, so only requests from Easel's own pages and commands count.
+fn is_own(host: str, origin: str) -> bool { is_local(host) && (origin.is_empty() || is_local(if origin.starts_with("http://") { origin[7..].clone() } else { origin.clone() })) }
+
+priv fn parts_of(path: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for part in path.split("/") {
+        if part.is_empty() { continue }
+        let text = ""
+        std.url.decode_segment(part, mut text) catch { std.Malformed { .. } => { text = part.clone() } }
+        out.push(text)
+    }
+    out
+}
+
+priv fn Server.route(mut s: Server, i: u64, r: Request) needs { std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Unix, std.sys.Poll, std.sys.Net, std.sys.Process, std.sys.Stdio, std.sys.Random } fails { Refused } {
+    let pages = "${s.home}/canvas/dist"
+    match r.part(0) {
+        "canvas" | "render" => s.send_file(i, "$pages/index.html", NO_CACHE)?
+        "assets" => s.send_file(i, "$pages/assets/${last_part(r.part(r.parts.len() - 1))}", FOREVER)?
+        "shots" => {
+            let at = s.project(r.part(1))?
+            s.send_file(i, "${s.shots(at)}/${last_part(r.part(2))}", FOREVER)?
+        }
+        "w" => {
+            let key = r.part(1)
+            if r.part(2) == "changed" {
+                let at = std.num.max(s.changed.lookup(key) ?? 0, s.started)
+                s.answer(i, 200, "text/plain", "", "$at")
+                return
+            }
+            let .Some(root) = s.root_of(key.replace(STILL, "")) else { fail refused(404, "This page is from before Easel restarted. Reload it") }
+            s.pass(i, r, "x-easel-root: $root\r\n")
+        }
+        "frame" => {
+            let at = s.project(r.part(1))?
+            let _ = s.open[at].missing.remove(r.part(2))
+            s.pass(i, r, "")
+        }
+        "data" => {
+            let _ = s.project(r.part(1))?
+            s.pass(i, r, "")
+        }
+        "agentation" => {
+            let at = s.project(r.part(1))?
+            s.agentation(i, r, at)?
+        }
+        "api" => s.api(i, r)?
+        _ => fail refused(404, "Not found")
+    }
+}
+
+/// The last part of a path, so an address cannot lead out of a folder.
+priv fn last_part(name: str) -> str {
+    let parts = name.split("/")
+    let last = parts[parts.len() - 1].clone()
+    if last == ".." || last == "." { "" } else { last }
+}
+
+priv fn kind_of(file: str) -> str {
+    let dot = file.len()
+    while dot > 0 && file.byte(dot - 1) != '.' { dot -= 1 }
+    match file[dot..].clone() {
+        "html" => "text/html"
+        "js" => "text/javascript"
+        "css" => "text/css"
+        "png" => "image/png"
+        "jpg" | "jpeg" => "image/jpeg"
+        "woff2" => "font/woff2"
+        "svg" => "image/svg+xml"
+        "webp" => "image/webp"
+        _ => "application/octet-stream"
+    }
+}
+
+priv fn Server.send_file(mut s: Server, i: u64, file: str, headers: str) needs { std.sys.Fs } fails { Refused } {
+    let name = std.path.file_name(file) ?? file
+    let data = std.sys.Fs.read(file) catch { _ => fail refused(404, "No file $name") }
+    s.answer(i, 200, kind_of(file), headers, data)
+}
+
+/// Passes the request on to the compiler, whose answer goes to the page as it comes.
+priv fn Server.pass(mut s: Server, i: u64, r: Request, headers: str) needs { std.sys.Fs, std.sys.Clock, std.sys.Unix, std.sys.Poll, std.sys.Net, std.sys.Process, std.sys.Stdio } {
+    let out = std.bytes.Bytes.with_capacity(r.head.len() + r.body.len() + 256)
+    for line in r.head.split("\r\n") {
+        if line.is_empty() || std.text.ascii_lower_str(line[..std.num.min(line.len(), 11)].clone()) == "connection:" { continue }
+        out.push_str(line)
+        out.push_str("\r\n")
+    }
+    out.push_str("$headers")
+    out.push_str("connection: close\r\n\r\n")
+    out.push_bytes(r.body)
+    s.need_compiler(Pending { client: s.net.token(i), ask: 0, request: out })
+}
+
+/// The worktree whose code has this key in its addresses.
+fn Server.root_of(mut s: Server, key: str) -> Option<str> needs { std.sys.Fs } {
+    if s.keys.lookup(key) is .Some(root) { return .Some(root) }
+    for p in easel.core.registered(s.state) ?? [] { s.keys.insert(key_of(p.root), p.root.clone()) }
+    s.keys.lookup(key)
+}
+
+/// The body as `T`. An empty one is `{}`.
+priv fn read_body<T: std.Json>(r: Request) -> T fails { Refused } {
+    let text = if r.body.is_empty() { "{}" } else { std.text.from_utf8_lossy(r.body) }
+    std.json.decode<T>(text) catch { std.json.Bad { expected, .. } => fail refused(400, "The body is not what Easel expects: $expected") }
+}
+
+@derive(std.Json)
+struct Say { frame: str = "", text: str = "" }
+@derive(std.Json)
+struct Look { frames: Vec<str> = [], sharp: bool = false }
+@derive(std.Json)
+struct ShotAsk { frames: Vec<str> = [] }
+@derive(std.Json)
+struct Closing { note: Option<str>, text: Option<str> }
+@derive(std.Json)
+struct Done { results: Map<str, Result> = Map.new() }
+@derive(std.Json)
+struct Log { text: str = "" }
+@derive(std.Json)
+struct Found { component: Option<str>, compiled: Option<std.json.Value> }
+
+priv fn Server.api(mut s: Server, i: u64, r: Request) needs { std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Unix, std.sys.Poll, std.sys.Net, std.sys.Process, std.sys.Stdio, std.sys.Random } fails { Refused } {
+    let ok = "{\"ok\":true}"
+    let post = r.method == "POST"
+    match r.part(1) {
+        "health" => {
+            s.reply(i, ok)
+            return
+        }
+        "jobs" if post => {
+            let done = read_body<Done>(r)?
+            s.finish_job(r.part(2), done.results)
+            s.reply(i, ok)
+            return
+        }
+        "log" if post => {
+            let log = read_body<Log>(r)?
+            std.sys.Stdio.eprintln("page ${log.text}")
+            s.reply(i, ok)
+            return
+        }
+        "projects" => {}
+        _ => fail refused(404, "Not found")
+    }
+    let at = s.project(r.part(2))?
+    let id = s.open[at].project.id.clone()
+    match "${r.method} ${r.part(3)}" {
+        "GET canvas" => {
+            let state = s.canvas_state(at)?
+            s.answer(i, 200, JSON, "", state)
+        }
+        "GET why" | "POST catalog" => s.pass(i, r, "")
+        "GET comments" => {
+            s.comments(at)?
+            s.reply(i, s.comments_json(at))
+        }
+        "GET wait" => {
+            s.comments(at)?
+            let sent = false
+            if s.open[at].comments is .Some(c) { sent = c.has_sent() }
+            let client = s.net.token(i)
+            s.waiters.push(Waiter { client, id: id.clone() })
+            if sent { s.wake_agents(at)? } else { s.after(WAIT_MS, .WaitOver(client)) }
+            s.tell_waiting(at)
+        }
+        "POST say" => {
+            let said = read_body<Say>(r)?
+            if s.frame(at, said.frame)?.is_none() || said.text.trim().is_empty() { fail refused(400, "A comment needs a design and some text") }
+            s.comments(at)?
+            if s.open[at].comments is .Some(mut c) { c.say(said.frame, said.text.trim()) }
+            s.comments_changed(at)?
+            s.wake_agents(at)?
+            s.reply(i, ok)
+        }
+        "POST view" => {
+            let look = read_body<Look>(r)?
+            s.pictures.want(id, look.frames, look.sharp)
+            s.reply(i, ok)
+        }
+        "POST send" => {
+            s.comments(at)?
+            if s.open[at].comments is .Some(mut c) { c.send() }
+            s.comments_changed(at)?
+            s.wake_agents(at)?
+            s.reply(i, ok)
+        }
+        "POST origin" => {
+            let found = read_body<Found>(r)?
+            let compiled = found.compiled.clone() ?? .Null
+            if compiled.is_null() || !(s.compiler.phase is .Awake) && !compiled.is_object() {
+                s.keep_origin(id, r.part(4), Origin { component: found.component.clone() })
+                s.reply(i, ok)
+            } else { s.ask(.Source { client: s.net.token(i), id, comment: r.part(4), component: found.component.clone() }, "origin", "{\"compiled\":${compiled.encode()}}") }
+        }
+        "POST shot" => s.shoot(i, at, read_body<ShotAsk>(r)?.frames)?
+        "POST comments" => {
+            let n = std.num.parse_u64(r.part(4)) ?? 0
+            let closing = read_body<Closing>(r)?
+            s.comments(at)?
+            let .Some(c) = s.open[at].comments.clone() else { return }
+            let .Some(k) = c.find(n) else { fail refused(404, "No comment $n. Run: easel comments") }
+            let about = c.saved.entries[k].text.clone()
+            let said = ""
+            if r.part(5) == "done" {
+                c.saved.entries[k].state = "done"
+                if closing.note is .Some(note) && !note.is_empty() { c.reply(k, note) }
+                said = closing.note ?? "Done"
+                if !c.saved.entries[k].annotation.is_null() { s.net.tell("agentation/$id", "{\"type\":\"annotation.updated\",\"payload\":${c.saved.entries[k].resolved()}}", "annotation.updated") }
+            } else if r.part(5) == "reply" && !(closing.text ?? "").is_empty() {
+                said = closing.text ?? ""
+                c.reply(k, said)
+            } else { fail refused(404, "Not found") }
+            s.open[at].comments = .Some(c)
+            s.comments_changed(at)?
+            s.net.tell(id, "{\"type\":\"note\",\"about\":${std.json.encode(about)},\"text\":${std.json.encode(said)}}")
+            s.reply(i, ok)
+        }
+        _ => fail refused(404, "Not found")
+    }
+}
+
+priv fn Server.comments_json(s: Server, at: u64) -> str { if s.open[at].comments is .Some(c) { std.json.encode(c.list()) } else { "[]" } }
+
+/// Keeps the comments and tells the canvas.
+priv fn Server.comments_changed(mut s: Server, at: u64) needs { std.sys.Fs } fails { Refused } {
+    if s.open[at].comments is .Some(c) { c.save() catch { e => fail refused(500, "${e.path}: ${std.sys.IoKind.message(e.kind)}") } }
+    let list = s.comments_json(at)
+    s.net.tell(s.open[at].project.id.clone(), "{\"type\":\"comments\",\"comments\":$list}")
+}
+
+/// Where a comment came from, once the compiler said which source line that is.
+fn Server.keep_origin(mut s: Server, id: str, comment: str, origin: Origin) needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Random } {
+    let at = s.project(id) catch { Refused { .. } => return }
+    s.comments(at) catch { Refused { message, .. } => { std.sys.Stdio.eprintln(message); return } }
+    let there = false
+    if s.open[at].comments is .Some(mut c) { there = c.set_origin(comment, origin.clone()) }
+    if there { s.comments_changed(at) catch { Refused { message, .. } => std.sys.Stdio.eprintln(message) } }
+}
+
+fn Server.tell_waiting(mut s: Server, at: u64) { s.net.tell(s.open[at].project.id.clone(), "{\"type\":\"waiting\",\"waiting\":${s.is_waiting(at)}}") }
+
+/// Comments were sent. The first waiting agent gets them, and any others ask again.
+priv fn Server.wake_agents(mut s: Server, at: u64) needs { std.sys.Fs, std.sys.Clock } fails { Refused } {
+    let id = s.open[at].project.id.clone()
+    let clients: Vec<u64> = [w.client for w in s.waiters if w.id == id]
+    if clients.is_empty() { return }
+    s.waiters.retain { w => w.id != id }
+    s.after(SETTLE_MS, .Waiting(id))
+    let given = false
+    for client in clients {
+        let due: Due = .WaitOver(client)
+        s.timers.retain { t => t.due != due }
+        let .Some(i) = s.net.find(client) else { continue }
+        if given {
+            s.answer(i, 204, JSON, "", "")
+            continue
+        }
+        given = true
+        let sent = "[]"
+        if s.open[at].comments is .Some(mut c) { sent = std.json.encode(c.take()) }
+        s.comments_changed(at)?
+        s.reply(i, sent)
+    }
+}
+
+/// The agent has to ask again, or is gone.
+fn Server.stop_waiting(mut s: Server, client: u64) needs { std.sys.Clock } {
+    let at = s.waiters.find_index({ w => w.client == client }) ?? return
+    let id = s.waiters[at].id.clone()
+    let _ = s.waiters.try_remove(at)
+    let due: Due = .WaitOver(client)
+    s.timers.retain { t => t.due != due }
+    s.after(SETTLE_MS, .Waiting(id))
+    if s.net.find(client) is .Some(i) { s.answer(i, 204, JSON, "", "") }
+}
+
+priv fn Server.shoot(mut s: Server, i: u64, at: u64, asked: Vec<str>) needs { std.sys.Fs } fails { Refused } {
+    let known = s.names(at)?
+    for name in asked { if !known.contains(name) { fail refused(404, "No frame $name. Run: easel layout") } }
+    let names = if asked.is_empty() { known } else { asked.clone() }
+    if names.is_empty() {
+        s.reply(i, "[]")
+        return
+    }
+    if !s.net.has(RENDERER) { fail refused(503, "The Easel app is not running, and it takes the pictures") }
+    let id = s.open[at].project.id.clone()
+    for name in names { if s.frame(at, name)? is .Some(settings) { s.pictures.asked.push(Wanted { id: id.clone(), frame: name.clone(), settings }) } }
+    s.pictures.calls.push(Call { client: s.net.token(i), id, frames: names })
+    s.pictures.look = true
+}
+
+/// Answers the calls whose pictures are all there.
+fn Server.answer_calls(mut s: Server) {
+    let k: u64 = 0
+    while k < s.pictures.calls.len() {
+        let call = s.pictures.calls[k].clone()
+        if call.answers.len() < call.frames.len() && !call.frames.all({ f => call.answers.contains(f) }) {
+            k += 1
+            continue
+        }
+        let _ = s.pictures.calls.try_remove(k)
+        let .Some(i) = s.net.find(call.client) else { continue }
+        let shots: Vec<easel.core.Shot> = []
+        for name in call.frames {
+            let notes: Vec<str> = []
+            for o in s.open { if o.project.id == call.id { for missed in o.missing.lookup(name) ?? [] { notes.push("No sample data for $missed") } } }
+            shots.push(easel.core.Shot { frame: name.clone(), path: .Some("${s.state}/shots/${call.id}/$name.png"), error: call.answers.lookup(name) ?? .None, notes })
+        }
+        s.reply(i, std.json.encode(shots))
+    }
+}
+
+/// A design called something its sample data does not answer.
+fn Server.missed(mut s: Server, id: str, name: str, call: str) needs { std.sys.Fs, std.sys.Clock } {
+    let at = s.project(id) catch { Refused { .. } => return }
+    let calls = s.open[at].missing.lookup(name) ?? []
+    if !calls.contains(call) { calls.push(call.clone()) }
+    s.open[at].missing.insert(name.clone(), calls)
+    s.net.tell(id, "{\"type\":\"missing\",\"missing\":${std.json.encode(s.open[at].missing)}}")
+}
+
+/// The part of Agentation's sync protocol its toolbar uses. Every project is one session.
+priv fn Server.agentation(mut s: Server, i: u64, r: Request, at: u64) needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { Refused } {
+    s.comments(at)?
+    let id = s.open[at].project.id.clone()
+    let .Some(c) = s.open[at].comments.clone() else { return }
+    let session = "\"id\":${std.json.encode(c.saved.session)},\"url\":\"${s.origin}/canvas/$id\",\"status\":\"active\",\"createdAt\":\"1970-01-01T00:00:00.000Z\""
+    let action = if r.part(4).is_empty() { "" } else { "/${r.part(4)}" }
+    match "${r.method} ${r.part(2)}$action" {
+        "GET health" => s.reply(i, "{\"status\":\"ok\"}")
+        "GET sessions" => s.reply(i, if r.part(3).is_empty() { "[{$session}]" } else { "{$session,\"annotations\":${c.annotations()}}" })
+        "POST sessions" => s.answer(i, 201, JSON, "", "{$session}")
+        "GET sessions/events" => {
+            s.net.list[i].out.push_str("HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ncache-control: no-cache\r\nconnection: close\r\n\r\n: open\n\n")
+            s.net.list[i].role = .Stream
+            s.net.list[i].topic = "agentation/$id"
+            if !s.is_due(.Ping) { s.after(PING_MS, .Ping) }
+        }
+        "POST sessions/annotations" => {
+            let kept = c.put(read_body<std.json.Value>(r)?)
+            s.open[at].comments = .Some(c)
+            s.comments_changed(at)?
+            s.answer(i, 201, JSON, "", kept)
+        }
+        "PATCH annotations" => {
+            let kept = c.edit(r.part(3), read_body<std.json.Value>(r)?) ?? fail refused(404, "No comment ${r.part(3)}")
+            s.open[at].comments = .Some(c)
+            s.comments_changed(at)?
+            s.reply(i, kept)
+        }
+        "DELETE annotations" => {
+            c.remove(r.part(3))
+            s.open[at].comments = .Some(c)
+            s.comments_changed(at)?
+            s.reply(i, "{\"success\":true}")
+        }
+        _ => fail refused(404, "Not found")
+    }
+}
+
+/// A page connects to `/events/<topic>` to hear what changes.
+priv fn Server.join(mut s: Server, i: u64, r: Request, key: str) needs { std.sys.Fs, std.sys.Clock } {
+    let topic = r.part(1)
+    if r.part(0) != "events" || r.parts.len() != 2 || !easel.core.is_name(topic) {
+        s.net.list[i].last = true
+        s.refuse(i, refused(404, "Not found"))
+        return
+    }
+    s.net.list[i].out.push_str("HTTP/1.1 101 Switching Protocols\r\nupgrade: websocket\r\nconnection: Upgrade\r\nsec-websocket-accept: ${http.websocket_accept_key(key)}\r\n\r\n")
+    s.net.list[i].role = .Page
+    s.net.list[i].topic = topic.clone()
+    if topic == RENDERER {
+        s.pictures.look = true
+        return
+    }
+    if topic.starts_with("code-") {
+        let .Some(root) = s.root_of(topic[5..].replace(STILL, "")) else { return }
+        // The page was just made, by the compiler that runs now. One from before asks what it missed.
+        s.net.list[i].run = if s.compiler.watching.contains(root) { s.compiler.run } else { 0 }
+        s.watch(root)
+        return
+    }
+    let at = s.project(topic) catch { Refused { .. } => return }
+    s.watch(s.open[at].project.root.clone())
+    if changed_at("${s.shots(at)}/$COVER.png") < changed_at(s.open[at].project.canvas()) { s.after(COVER_DELAY_MS, .Cover(topic)) }
+}
+
+priv fn Server.watch(mut s: Server, root: str) { if !s.watched.contains(root) && !s.to_watch.contains(root) { s.to_watch.push(root.clone()) } }
+
+/// Hears what a page says: only that it leaves, or asks whether anyone is there.
+fn Server.hear_page(mut s: Server, i: u64) {
+    loop {
+        match http.ws_decode_frame(s.net.list[i].got, 65_536) {
+            .Incomplete => return
+            .Frame { frame, consumed } => {
+                s.net.list[i].got.consume(consumed)
+                if frame.opcode == http.WS_OPCODE_PING { http.ws_encode_frame_into(mut s.net.list[i].out, true, http.WS_OPCODE_PONG, frame.payload, .None) }
+                if frame.opcode != http.WS_OPCODE_CLOSE { continue }
+                http.ws_encode_frame_into(mut s.net.list[i].out, true, http.WS_OPCODE_CLOSE, frame.payload, .None)
+                s.net.list[i].closing = true
+                return
+            }
+            _ => {
+                s.net.list[i].closing = true
+                return
+            }
+        }
+    }
+}

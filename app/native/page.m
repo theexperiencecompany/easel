@@ -1,5 +1,6 @@
 // The web views: the canvas in a tab, and the hidden page that draws designs for pictures.
 #import "easel.h"
+#import <QuartzCore/QuartzCore.h>
 #include <malloc/malloc.h>
 
 static const NSTimeInterval kFirstRetry = 0.1, kLastRetry = 5;
@@ -10,6 +11,9 @@ static const NSTimeInterval kDropAfter = 30;
 static const NSTimeInterval kFreshAfter = 60;
 // How long after its last message the picture page may sleep again.
 static const NSTimeInterval kRestAfter = 5;
+// A design can loop for ever and take its page along. How often a page is asked whether it still
+// answers, and how long it may take before it is started over.
+static const NSTimeInterval kAskEvery = 2, kRenderPatience = 6, kCanvasPatience = 10;
 static const NSSize kRenderSize = {1440, 900};
 static const CGFloat kShotScale = 2;
 
@@ -59,6 +63,8 @@ static void draw_at_full_speed(WKPreferences *preferences) {
 @property (nonatomic) NSString *covered;  // Says how much of the page lies under the lists and the toolbar.
 @property (nonatomic) NSTimeInterval wait;
 @property (nonatomic) NSUInteger jobs;
+@property (nonatomic) NSTimer *asking;
+@property (nonatomic) NSTimeInterval asked;  // When the question that is still open was put, or 0.
 @property (nonatomic) id<NSObject> awake;  // Held while the picture page works, or macOS puts an app in the background to sleep.
 @end
 
@@ -75,6 +81,9 @@ static void draw_at_full_speed(WKPreferences *preferences) {
     _view = [[EaselWebView alloc] initWithFrame:(NSRect){NSZeroPoint, kRenderSize} configuration:conf];
     _view.navigationDelegate = self;
     _view.UIDelegate = self;
+    __weak EaselPage *page = self;
+    _asking = [NSTimer scheduledTimerWithTimeInterval:kAskEvery repeats:YES block:^(NSTimer *t) { [page ask]; }];
+    _asking.tolerance = kAskEvery / 4;
     // The page's own backing would flash white before it paints.
     [_view setValue:@NO forKey:@"drawsBackground"];
     return self;
@@ -98,6 +107,7 @@ static void draw_at_full_speed(WKPreferences *preferences) {
 
 - (void)drop {
     self.dropped = YES;
+    [self.asking invalidate];
     [self.view.configuration.userContentController removeScriptMessageHandlerForName:@"easel"];
     [self.view removeFromSuperview];
 }
@@ -145,12 +155,38 @@ static void draw_at_full_speed(WKPreferences *preferences) {
         malloc_zone_pressure_relief(NULL, 0);
     });
     later(kFreshAfter, ^{
-        if (now != self.jobs || ![self.view respondsToSelector:@selector(_killWebContentProcessAndResetState)]) return;
+        if (now != self.jobs) return;
         note(@"the picture page starts over to free its memory");
-        [self.view _killWebContentProcessAndResetState];
-        [self.hidden setContentSize:kRenderSize];
-        [self load];
+        [self startOver];
     });
+}
+
+// Whether the page has any reason not to answer: it is out of sight, or not there yet.
+- (bool)mayRest {
+    if (!self.loaded) return true;
+    return self.hidden ? self.awake == nil : (self.view.window.occlusionState & NSWindowOcclusionStateVisible) == 0;
+}
+
+- (void)ask {
+    if ([self mayRest]) {
+        self.asked = 0;
+        return;
+    }
+    NSTimeInterval now = CACurrentMediaTime(), patience = self.hidden ? kRenderPatience : kCanvasPatience;
+    if (self.asked == 0) {
+        self.asked = now;
+        [self.view evaluateJavaScript:@"1" completionHandler:^(id answer, NSError *error) { self.asked = 0; }];
+    } else if (now - self.asked >= patience) {
+        note([NSString stringWithFormat:@"%@ did not answer for %.0f s and starts over", self.url.path, now - self.asked]);
+        self.asked = 0;
+        [self startOver];
+    }
+}
+
+- (void)startOver {
+    if ([self.view respondsToSelector:@selector(_killWebContentProcessAndResetState)]) [self.view _killWebContentProcessAndResetState];
+    if (self.hidden) [self.hidden setContentSize:kRenderSize];
+    [self load];
 }
 
 // WebKit's own name for this, which unlike the public one says why: 0 too much memory, 1 too much

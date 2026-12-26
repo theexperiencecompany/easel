@@ -125,12 +125,14 @@ class Maker {
       case "date": return new Date(this.#time());
       case "ref": return { current: null };
       case "nothing": return undefined;
-      case "unknown": return this.#anything();
+      case "unknown": return this.#anything(name);
     }
   }
 
   /** Most often a translation function, so it can be called, and its methods too. */
-  #anything(): unknown {
+  #anything(name: string): unknown {
+    if (/^(href|to|url|link|src)$/i.test(name)) return "/sample";
+    if (/^(children|title|label|text|name|content|description)$/i.test(name)) return this.#text(name);
     const say = (key?: unknown) => (typeof key === "string" ? words(key) : this.#title());
     return Object.assign(say, { rich: say, markup: say, has: () => true, raw: () => [] });
   }
@@ -151,10 +153,15 @@ class Maker {
   }
 
   #number(name: string): number {
-    if (/percent|progress|ratio/i.test(name)) return Math.round(this.#random() * 100);
+    if (/timestamp|_ms$|At$|epoch/.test(name)) return this.#time();
+    if (/percent|progress/i.test(name)) return Math.round(this.#random() * 100);
+    if (/threshold|opacity|ratio|amount|volume|intensity|share|^(lat|lng|latitude|longitude)$/i.test(name)) return Math.round(this.#random() * 100) / 100;
+    if (/decimals|digits|precision|radius|gap|padding/i.test(name)) return Math.floor(this.#random() * 3);
+    if (/delay|duration|interval|timeout/i.test(name)) return /^(delay|duration)$/.test(name) ? 0.3 : 300;
     if (/(size|width|height)$/i.test(name)) return 24;
-    if (/timestamp|_ms$|At$/.test(name)) return this.#time();
-    return Math.floor(this.#random() * (this.#style === "long text" ? 20_000 : 40));
+    // How many of something to draw. A big one would draw for ever.
+    if (/count|length|rows|columns|cols|items|lines|steps|limit|depth|level|index|page|max|min|^n$/i.test(name)) return Math.floor(this.#random() * 6) + 1;
+    return Math.floor(this.#random() * (this.#style === "long text" ? 9_000 : 40));
   }
 
   #time(): number {
@@ -162,12 +169,16 @@ class Maker {
   }
 
   #text(name: string, format?: string): string {
-    if (format === "date" || format === "date-time" || /(_at|At|date|Date|_time|timestamp|deadline)$/.test(name)) {
+    if (format === "date" || format === "date-time" || /(_at|At|date|Date|_time|timestamp|deadline)$|^(time|when|day|start|end|since|until|created|updated|published|modified|expires|due|joined)$|(last|next)_?(run|seen|used|active|sync)/i.test(name)) {
       const text = new Date(this.#time()).toISOString();
       return format === "date" ? text.slice(0, 10) : text;
     }
     if (/^(id|key|uuid|slug)$|(_id|Id|_key|Key)$/.test(name)) return Math.floor(this.#random() * 0xffffffffff).toString(16).padStart(12, "0");
     if (/class(name)?$/i.test(name)) return "";
+    if (/currency/i.test(name)) return "USD";
+    if (/^(language|lang)$/i.test(name)) return "typescript";
+    if (/locale/i.test(name)) return "en";
+    if (/margin|padding|radius|(width|height|size)$/i.test(name)) return "16px";
     if (/colou?r$/i.test(name)) return this.#pick(["#5b7fff", "#f0a04b", "#5fd27f", "#e4678b"]);
     if (/email/i.test(name)) return `${this.#pick(PEOPLE).toLowerCase().replace(" ", ".")}@example.com`;
     if (/(image|avatar|picture|photo|thumbnail|icon|logo|favicon|src)(_?ur[il])?$/i.test(name)) return PICTURE;
