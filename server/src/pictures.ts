@@ -37,6 +37,8 @@ export class Pictures {
   #running: Job[] = [];
   /** Counts the picture pages that connected. The newest one gets the work. */
   #page = 0;
+  /** The page is about to start over, and takes no new work. */
+  #isLeaving = false;
   /** Frames whose batch never came back. Each is drawn by itself, to find the one that is to blame. */
   readonly #suspects = new Set<string>();
 
@@ -118,9 +120,15 @@ export class Pictures {
     for (const { finish } of this.#asked.splice(0)) finish("The Easel app closed before it took this picture");
   }
 
+  /** The page has drawn enough and starts over in a new process, to give its memory back. */
+  leaving() {
+    this.#isLeaving = true;
+  }
+
   /** A picture page connected. Returns its number, for when it goes. */
   started(): number {
     this.#page++;
+    this.#isLeaving = false;
     this.#next();
     return this.#page;
   }
@@ -131,7 +139,7 @@ export class Pictures {
   }
 
   #next() {
-    if (this.#running.length >= AT_ONCE || !this.#hub.has(RENDERER)) return;
+    if (this.#isLeaving || this.#running.length >= AT_ONCE || !this.#hub.has(RENDERER)) return;
     const waiting = this.#asked.filter((each) => !this.#isRunning(each.project, each.frame));
     const suspect = waiting.find((each) => this.#suspects.has(`${each.project.id}/${each.frame}`));
     const asked = suspect ? [suspect] : together(waiting);

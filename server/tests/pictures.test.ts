@@ -46,3 +46,22 @@ test("work of the page that is there goes on when an older one leaves", async ()
   pictures.answered(sent[0]?.job ?? "", { v1: { height: 100 } });
   assert.equal(await picture, null);
 });
+
+test("a page that is leaving gets nothing new, and the next page goes on with the rest", async () => {
+  const { pictures, sent, project } = setUp();
+  const first = pictures.started();
+  const one = pictures.take(project, "v1");
+  await soon();
+  pictures.leaving();
+  pictures.answered(sent[0]?.job ?? "", { v1: { height: 100 } });
+  assert.equal(await one, null);
+  const two = pictures.take(project, "v2");
+  await soon();
+  assert.equal(sent.length, 1);
+  pictures.started();
+  pictures.stopped(first);
+  await soon();
+  assert.deepEqual(sent.map(({ frame }) => frame), ["v1", "v2"]);
+  pictures.answered(sent[1]?.job ?? "", { v2: { height: 100 } });
+  assert.equal(await two, null);
+});

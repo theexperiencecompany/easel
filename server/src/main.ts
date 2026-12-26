@@ -79,7 +79,9 @@ async function handle(req: IncomingMessage, res: ServerResponse) {
 async function api(req: IncomingMessage, res: ServerResponse, method: string, area: string, [id = "", action = "", ...rest]: string[]) {
   if (area === "health") return json(res, 200, { ok: true });
   if (area === "jobs" && method === "POST") {
-    pictures.answered(id, ((await body(req)) as { results: Record<string, Result> }).results);
+    const { results, leaving = false } = (await body(req)) as { results: Record<string, Result>; leaving?: boolean };
+    if (leaving) pictures.leaving();
+    pictures.answered(id, results);
     return json(res, 200, { ok: true });
   }
   if (area === "log" && method === "POST") {

@@ -76,6 +76,7 @@ Pages: `/canvas/<id>` is what the person sees. `/render` is a hidden page that d
 Both pages call `window.webkit.messageHandlers.easel.postMessage(...)`:
 
 - `{ "type": "snaps", "job": "abc", "width": 480, "height": 5200, "png": false, "pieces": [{ "y": 0, "height": 310, "path": "/Users/me/.easel/shots/<id>/v1.png" }] }`: the app takes one look at the top left of the page and cuts the pieces from it, each as wide as the page. It writes each piece as a PNG at 2x with its three small versions (only under `~/.easel/shots/`), or without the PNG when `png` is `false`, which is twice as fast. Then it runs `window.easelSnapped("abc", null)`, or `window.easelSnapped("abc", "what went wrong")`, once for all. Up to 8000 high.
+- `{ "type": "restart" }` from `/render`: it has drawn enough and has no work left. End its web content process and load `/render` again in a new one. WebKit gives the memory back only that way.
 - `{ "type": "size", "width": 1440, "height": 900 }` from `/render`: resize the hidden web view, then run `window.easelSized()`.
 
 On `/canvas/...` the app runs `window.easelShow("<id>")` to switch project without a page load, and `window.easelGo("<section title>")` to pan to a section. The page lies under the app's glass: `--covered-left`, `--covered-top` and `--covered-right` on the root element say how many points of it are covered, before the page's own code runs and whenever that changes.

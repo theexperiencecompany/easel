@@ -1,7 +1,8 @@
 export type Piece = { y: number; height: number; path: string };
 type Message =
   | { type: "snaps"; job: string; width: number; height: number; pieces: Piece[]; png: boolean }
-  | { type: "size"; width: number; height: number };
+  | { type: "size"; width: number; height: number }
+  | { type: "restart" };
 
 declare global {
   interface Window {
@@ -26,6 +27,9 @@ export function resizeView(width: number, height: number): Promise<void> {
     send({ type: "size", width, height });
   });
 }
+
+/** Asks for a new process for this page. WebKit gives back what drawing used only when the old one ends. */
+export const restartPage = () => send({ type: "restart" });
 
 /** Saves many pictures out of one look at the page. The PNG is at 2x and takes most of the time, so it is optional. */
 export const snapPieces = (job: string, width: number, height: number, pieces: Piece[], png: boolean) => answered(job, { type: "snaps", job, width, height, pieces, png });

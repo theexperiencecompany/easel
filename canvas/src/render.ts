@@ -1,6 +1,6 @@
 import { listen } from "./listen.ts";
 import { onDesignMessage } from "./messages.ts";
-import { resizeView, snapPieces } from "./native.ts";
+import { resizeView, restartPage, snapPieces } from "./native.ts";
 
 type Item = { frame: string; path: string; url: string };
 /** `items` are components drawn together in a gallery page. Otherwise the job is one design with a page of its own. */
@@ -16,16 +16,21 @@ const MAX_HEIGHT = 8000;
 const COMPONENT_MOST = 1600;
 /** A gallery page is replaced after this many components, so what they leave behind cannot pile up. */
 const GALLERY_USES = 400;
+/** After this many the whole page starts over in a new process, or it would grow past a gigabyte. */
+const PAGE_USES = 320;
 
 /** The hidden page: draws designs and has the app take their pictures. */
 export function startRenderer(root: HTMLElement) {
   document.body.style.background = "transparent";
   const pages = new Pages(root);
   let last: Promise<unknown> = Promise.resolve();
+  let waiting = 0;
+  let drawn = 0;
   listen("renderer", (message) => {
     const job = message as Job;
     // The next job arrives while one is being drawn. Loading its files meanwhile uses time that would go to waiting.
     if (job.items) pages.preload(job.url, job.needs);
+    waiting++;
     last = last.then(() => run(job));
   });
 
@@ -38,7 +43,12 @@ export function startRenderer(root: HTMLElement) {
       const text = error instanceof Error ? error.message : String(error);
       results = Object.fromEntries((job.items ?? [job]).map(({ frame }) => [frame, { error: text }]));
     }
-    await fetch(`/api/jobs/${job.job}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ results }) });
+    waiting--;
+    drawn += job.items?.length ?? 1;
+    // The server is told first, so it sends nothing more, and the page only goes once it has nothing left to do.
+    const leaving = drawn >= PAGE_USES;
+    await fetch(`/api/jobs/${job.job}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ results, leaving }) });
+    if (leaving && waiting === 0) restartPage();
   }
 }
 
