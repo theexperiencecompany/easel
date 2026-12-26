@@ -9,17 +9,20 @@
 <body>
 <script>
 // One image or video. Says the same things to the canvas as a design's page does.
-const { frame, src, still, kind } = SETTINGS;
+const { frame, src, still, kind, poster } = SETTINGS;
 const tell = (message) => parent.postMessage({ easel: true, frame, ...message }, location.origin);
 const sized = (element) => new ResizeObserver(() => tell({ type: "size", height: Math.ceil(element.getBoundingClientRect().height) })).observe(element);
 const once = (target, good, bad = "error") => new Promise((resolve, reject) => { target.addEventListener(good, resolve, { once: true }); target.addEventListener(bad, reject, { once: true }); });
 
-async function fail() {
+/** What the player says, which is nothing for an image. */
+const why = (reason) => { const said = reason?.target?.error?.message ?? (reason instanceof Error ? reason.message : ""); return said ? `: ${said}` : ""; };
+
+async function fail(reason) {
   // The element does not say why. Asking again does.
   const answer = await fetch(src, { headers: { range: "bytes=0-0" } }).catch(() => null);
   const said = answer && !answer.ok ? await answer.json().catch(() => null) : null;
   // A source has its own way to say what is wrong.
-  const text = (typeof said?.error === "string" ? said.error : null) ?? (answer?.ok ? `This Mac cannot show ${src}` : `${src} did not load${answer ? `: ${answer.status}` : ""}`);
+  const text = (typeof said?.error === "string" ? said.error : null) ?? (answer?.ok ? `This Mac cannot show ${src}${why(reason)}` : `${src} did not load${answer ? `: ${answer.status}` : ""}`);
   document.body.replaceChildren(Object.assign(document.createElement("pre"), { textContent: text }));
   tell({ type: "error", text });
 }
@@ -57,8 +60,9 @@ async function firstPicture(video) {
 async function film() {
   const video = Object.assign(document.createElement("video"), { controls: true, playsInline: true, preload: still ? "auto" : "metadata" });
   const known = once(video, still ? "loadeddata" : "loadedmetadata");
-  // A moment after the start, or WebKit shows nothing before it plays.
-  video.src = still ? src : `${src}#t=0.001`;
+  // Until it plays it goes on showing the picture the canvas showed. Without one, a moment after the start, or WebKit shows nothing.
+  if (!still && poster) video.poster = poster;
+  video.src = still || poster ? src : `${src}#t=0.001`;
   if (!still) document.body.append(video);
   await known;
   if (!still) return sized(video);

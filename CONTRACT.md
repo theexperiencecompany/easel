@@ -79,7 +79,7 @@ It has two halves. `serve/` is always on and does everything that is not compili
 
 `GET /media/<id>/<file>` streams a file of the project's `media/` with its content type, and answers `Range` with `206`. A file is never held in memory as a whole.
 
-`/frame/<id>/<frame>` of a media frame is `server/runtime/media.html`, filled in by `serve/` without the compiler. It says `ready`, `size` and `error` like the page of a design. A video has controls and never starts by itself; when still it shows its first picture that is not black.
+`/frame/<id>/<frame>` of a media frame is `server/runtime/media.html`, filled in by `serve/` without the compiler. It says `ready`, `size` and `error` like the page of a design. A video has controls and never starts by itself; when still it shows its first picture that is not black, and when live that same picture until it plays.
 
 `GET /source/<name>/<path>` is passed on to the source with `Authorization: Bearer <secret>`, and streams back as it comes:
 

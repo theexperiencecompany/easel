@@ -349,6 +349,8 @@ struct MediaSettings {
     still: bool
     /// `image`, `video`, or empty when only its address knows.
     kind: str
+    /// Its last picture, or empty when there is none yet.
+    poster: str
 }
 
 /// The page of an image or video. Needs no compiler.
@@ -358,7 +360,9 @@ priv fn Server.media_page(mut s: Server, i: u64, r: Request, at: u64, f: easel.c
     let local = s.open[at].project.media_file(f)
     let changed = if local is .Some(file) { changed_at(file) / MS } else { 0 }
     let src = if local.is_some() { "/media/${s.open[at].project.id}/${last_part(f.media)}?at=$changed" } else { f.media.clone() }
-    let settings = std.json.encode(MediaSettings { frame: r.part(2), src, still: r.query.split("&").contains("still"), kind: if easel.core.is_video(ending) { "video" } else if easel.core.is_image(ending) { "image" } else { "" } })
+    let shot = "${r.part(2)}.l.jpg"
+    let taken = changed_at("${s.shots(at)}/$shot")
+    let settings = std.json.encode(MediaSettings { poster: if taken > 0 { "/shots/${s.open[at].project.id}/$shot?at=${taken / MS}" } else { "" }, frame: r.part(2), src, still: r.query.split("&").contains("still"), kind: if easel.core.is_video(ending) { "video" } else if easel.core.is_image(ending) { "image" } else { "" } })
     let html = page.replace("THEME", if r.query.contains("theme=light") { "light" } else { "dark" }).replace("FRAME", r.part(2)).replace("HEIGHT", if f.height.is_none() { "auto" } else { "100%" }).replace("SETTINGS", settings.replace("<", "\\u003c"))
     s.answer(i, 200, "text/html", "cache-control: no-store\r\n", html)
 }

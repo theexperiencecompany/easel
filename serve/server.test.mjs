@@ -391,6 +391,10 @@ test("an image or video has a page of its own, and streams in parts, without the
   const html = await ask(url(`/frame/${id}/film?theme=dark&still`));
   assert.match(html.body, /"kind":"video"/);
   assert.match(html.body, /"still":true/);
+  // Until it plays, a video goes on showing the picture the canvas has of it.
+  mkdirSync(join(state, "shots", id), { recursive: true });
+  writeFileSync(join(state, "shots", id, "film.l.jpg"), "x");
+  assert.match((await ask(url(`/frame/${id}/film?theme=dark`))).body, /"poster":"\/shots\/p-aaaaaa\/film\.l\.jpg\?at=\d+"/);
   assert.match((await ask(url(`/frame/${id}/far?theme=light`))).body, /"src":"\/source\/acme\/x.webm"/);
   const get = async (range, method = "GET") => { const r = await fetch(url(`/media/${id}/film.mp4`), { method, headers: range ? { range } : {} }); return [r.status, r.headers.get("content-range"), Buffer.from(await r.arrayBuffer()), r.headers]; };
   const [status, , whole, headers] = await get();
