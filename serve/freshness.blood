@@ -1,0 +1,128 @@
+/// Knows which pictures still show what the code draws: the frame has the same settings, and no
+/// file it is made of was saved since. Kept on disk with the pictures, so it also holds for edits
+/// made while Easel was closed.
+namespace easel.serve
+
+/// Pictures recorded in an older form are taken again.
+const FORMAT: u64 = 3
+const MS: i64 = 1_000_000
+
+@derive(std.Json)
+struct Taken {
+    format: u64 = FORMAT
+    looks: Map<str, str> = Map.new()
+    times: Map<str, i64> = Map.new()
+    ratios: Map<str, f64> = Map.new()
+    sharp: Map<str, bool> = Map.new()
+    failed: Map<str, str> = Map.new()
+    files: Vec<str> = []
+    uses: Map<str, Vec<u64>> = Map.new()
+}
+
+/// `sharp` when there is a PNG at twice the size too.
+@derive(Copy, std.Json)
+struct Picture { at: i64, ratio: f64, sharp: bool }
+
+struct Freshness {
+    file: str
+    taken: Taken
+    index: Map<str, u64>
+}
+
+fn Freshness.open(shots: str) -> Freshness needs { std.sys.Fs } {
+    let file = "$shots/taken.json"
+    // Without a readable record every picture is taken again, which is right.
+    let taken = try std.json.decode<Taken>(std.sys.Fs.read_text(file) ?? "")
+    let known = if taken is .Ok(t) && t.format == FORMAT { t.clone() } else { Taken {} }
+    let index: Map<str, u64> = Map.new()
+    for i in 0..known.files.len() { index.insert(known.files[i].clone(), i) }
+    Freshness { file, taken: known, index }
+}
+
+fn Freshness.save(f: Freshness) needs { std.sys.Fs } fails { std.sys.IoError } { std.sys.Fs.write_atomic(f.file, std.json.encode(f.taken))? }
+
+fn Freshness.picture(f: Freshness, name: str) -> Option<Picture> {
+    let at = f.taken.times.lookup(name)?
+    let ratio = f.taken.ratios.lookup(name)?
+    if at == 0 || ratio == 0.0 { return .None }
+    .Some(Picture { at, ratio, sharp: f.taken.sharp.lookup(name) ?? false })
+}
+
+/// The file a frame's look comes from: its design, or the component it draws.
+fn source_of(p: easel.core.Project, name: str, f: easel.core.Frame) -> str {
+    if f.component is .Some(c) { "${p.root}/${c.file}" } else { p.file(name) }
+}
+
+/// When the file was last changed, in nanoseconds, or 0 when there is none.
+fn changed_at(file: str) -> i64 needs { std.sys.Fs } {
+    let st = try std.sys.Fs.stat(file)
+    if st is .Ok(found) { found.modified.ns } else { 0 }
+}
+
+/// A frame made of these files was drawn, or failed to.
+fn Freshness.took(mut f: Freshness, name: str, look: str, source: str, files: Vec<str>, ratio: Option<f64>, error: Option<str>, png: bool, now_ms: i64) {
+    f.taken.looks.insert(name.clone(), look.clone())
+    f.taken.times.insert(name.clone(), now_ms)
+    let _ = f.taken.sharp.remove(name)
+    if error is .Some(why) { f.taken.failed.insert(name.clone(), why.clone()) } else {
+        let _ = f.taken.failed.remove(name)
+        f.taken.ratios.insert(name.clone(), ratio ?? 0.0)
+        if png { f.taken.sharp.insert(name.clone(), true) }
+    }
+    let uses: Vec<u64> = []
+    for file in files {
+        let known = f.index.lookup(file) ?? f.taken.files.len()
+        if known == f.taken.files.len() {
+            f.taken.files.push(file.clone())
+            f.index.insert(file.clone(), known)
+        }
+        uses.push(known)
+    }
+    f.taken.uses.insert(source.clone(), move uses)
+}
+
+/// Those of `names` whose picture is missing or out of date.
+fn Freshness.stale(f: Freshness, p: easel.core.Project, frames: Map<str, easel.core.Frame>, names: [str]) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    // Many frames share most of their files, so each file is looked at once.
+    let times: Vec<i64> = Vec.filled(f.taken.files.len(), -1)
+    let newest: Map<str, i64> = Map.new()
+    for name in names {
+        let .Some(frame) = frames.get_view(name) else { continue }
+        let at = f.taken.times.lookup(name) ?? 0
+        let drawn = f.taken.failed.contains(name) || (f.taken.ratios.lookup(name) ?? 0.0) != 0.0
+        if at == 0 || !drawn || (f.taken.looks.lookup(name) ?? "") != frame.look() {
+            out.push(name.clone())
+            continue
+        }
+        let source = source_of(p, name, frame)
+        let last = newest.lookup(source) ?? {
+            let latest = changed_at(source)
+            if f.taken.uses.get_view(source) is .Some(uses) {
+                for use_of in uses {
+                    if use_of >= times.len() { continue }
+                    if times[use_of] < 0 { times[use_of] = changed_at(f.taken.files[use_of]) }
+                    latest = std.num.max(latest, times[use_of])
+                }
+            }
+            newest.insert(source.clone(), latest)
+            latest
+        }
+        if at * MS < last { out.push(name.clone()) }
+    }
+    out
+}
+
+/// Which of the frames are made of one of these files.
+fn Freshness.reached(f: Freshness, p: easel.core.Project, frames: Map<str, easel.core.Frame>, files: Vec<str>) -> Vec<str> {
+    let ids: Set<u64> = Set.new()
+    for file in files { if f.index.lookup(file) is .Some(i) { let _ = ids.insert(i) } }
+    let out: Vec<str> = []
+    frames.for_each { name, frame =>
+        let source = source_of(p, name, frame)
+        let hit = files.contains(source)
+        if !hit && ids.len() > 0 { if f.taken.uses.get_view(source) is .Some(uses) { for i in uses { if ids.contains(i) { hit = true } } } }
+        if hit { out.push(name.clone()) }
+    }
+    out
+}

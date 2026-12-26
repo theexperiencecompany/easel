@@ -21,8 +21,11 @@ const SCRIPT = /\.[cm]?[jt]sx?$/;
 const ASSET = /\.(png|jpe?g|webp|avif|gif|svg|woff2?|mp3|wav|mp4)$/;
 const WATCH_MS = 15;
 
-/** What the server remembers about a file. Never its code: compiling again takes a millisecond. */
-type Module = { version: number; importers: Set<string>; imports: Set<string>; boundary: boolean };
+/** Compiled code is asked for twice in a row: to see what a file needs, then by the page. */
+const KEEP_CODE_MS = 8000;
+
+/** What the server remembers about a file. Its code only for a moment: compiling again takes a millisecond. */
+type Module = { version: number; importers: Set<string>; imports: Set<string>; /** Addresses of everything it imports, packages included. */ needs: string[]; boundary: boolean };
 export type Update = { type: "reload" } | { type: "update"; urls: string[] };
 
 /**
@@ -46,6 +49,8 @@ export class Compiler {
   /** Packages' stylesheets are listed under their own condition. */
   readonly #styleResolver = new ResolverFactory({ extensions: [".css"], conditionNames: ["style", "development", "default"], mainFields: ["style", "main"] });
   readonly #modules = new Map<string, Module>();
+  readonly #code = new Map<string, { tag: string; code: Promise<string> }>();
+  #forget: NodeJS.Timeout | undefined;
   readonly #watchers: { close(): void }[];
   readonly #onUpdate: (update: Update) => void;
   readonly #onReached: (files: string[]) => void;
@@ -101,6 +106,36 @@ export class Compiler {
 
   /** A file as the browser should run it. */
   async script(file: string): Promise<string> {
+    const tag = await this.tag(file);
+    const known = this.#code.get(file);
+    if (known?.tag === tag) return known.code;
+    const code = this.#script(file);
+    this.#code.set(file, { tag, code });
+    clearTimeout(this.#forget);
+    this.#forget = setTimeout(() => this.#code.clear(), KEEP_CODE_MS);
+    this.#forget.unref();
+    return code;
+  }
+
+  /** The addresses of everything these files need, so a page can ask for all of it at once instead of finding out step by step. */
+  async needs(files: string[]): Promise<string[]> {
+    const urls = new Set<string>();
+    const seen = new Set(files);
+    let level = files;
+    while (level.length > 0) {
+      const next: string[] = [];
+      await Promise.all(level.map((file) => this.script(file).catch(() => null)));
+      for (const file of level) {
+        const module = this.#modules.get(file);
+        for (const url of module?.needs ?? []) urls.add(url);
+        for (const imported of module?.imports ?? []) if (!seen.has(imported)) { seen.add(imported); next.push(imported); }
+      }
+      level = next;
+    }
+    return [...urls];
+  }
+
+  async #script(file: string): Promise<string> {
     if (file.endsWith(".css")) return this.#stylesheet(file);
     if (ASSET.test(file)) return `export default ${JSON.stringify(`${this.base}a${file}`)}`;
     const source = await readFile(file, "utf8");
@@ -115,6 +150,7 @@ export class Compiler {
     const module = this.#module(file);
     const before = module.imports;
     module.imports = new Set();
+    module.needs = [];
     const parts: string[] = [];
     let end = 0;
     for (const { type, specifier: from, start, end: stop, importStart: statement } of imports) {
@@ -127,6 +163,7 @@ export class Compiler {
       if (target.commonjs && clause.includes("*") && !dynamic) written = written.replace(/\*\s*as\s+(?=[\w$]+\s+from\s*["']$)/, "");
       parts.push(written, dynamic ? JSON.stringify(target.url) : target.url);
       end = stop;
+      if (!dynamic && target.url.startsWith(this.base)) module.needs.push(target.url);
       if (target.file && target.file !== file) {
         module.imports.add(target.file);
         this.#module(target.file).importers.add(file);
@@ -241,7 +278,7 @@ export class Compiler {
 
   #module(file: string): Module {
     let module = this.#modules.get(file);
-    if (!module) this.#modules.set(file, (module = { version: 0, importers: new Set(), imports: new Set(), boundary: false }));
+    if (!module) this.#modules.set(file, (module = { version: 0, importers: new Set(), imports: new Set(), needs: [], boundary: false }));
     return module;
   }
 

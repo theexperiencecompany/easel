@@ -95,7 +95,8 @@ const SECOND: u64 = 1_000_000_000
 /// Plain HTTP to this machine, which is all the server speaks.
 pub const LOCAL_HTTP: http.ClientFetchConfig = http.ClientFetchConfig { allow_http: true, allow_private_ips: true }
 
-pub fn base_url() -> str needs { std.sys.Env } { "http://127.0.0.1:${std.sys.Env.var("EASEL_PORT") ?? DEFAULT_PORT}" }
+pub fn port() -> str needs { std.sys.Env } { std.sys.Env.var("EASEL_PORT") ?? DEFAULT_PORT }
+pub fn base_url() -> str needs { std.sys.Env } { "http://127.0.0.1:${port()}" }
 
 @derive(Copy)
 enum Health.State { Up, Down, Stranger }
@@ -142,7 +143,7 @@ priv fn is_up(url: str) -> bool needs { http.Client } fails { Problem } {
 }
 
 /// The Node that `install.sh` found. An app opened from Finder has no `PATH` to look it up on.
-priv fn node(state: str) -> str needs { std.sys.Fs } {
+pub fn node(state: str) -> str needs { std.sys.Fs } {
     let path = (std.sys.Fs.read_text("$state/node") ?? "").trim()
     if !path.is_empty() && (std.sys.Fs.exists(path) ?? false) { path } else { "node" }
 }

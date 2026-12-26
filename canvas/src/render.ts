@@ -4,7 +4,7 @@ import { resizeView, snapPieces } from "./native.ts";
 
 type Item = { frame: string; path: string; url: string };
 /** `items` are components drawn together in a gallery page. Otherwise the job is one design with a page of its own. */
-type Job = { job: string; url: string; width: number; height: number | null; frame: string; path: string; items: Item[] | null; png: boolean };
+type Job = { job: string; url: string; width: number; height: number | null; frame: string; path: string; items: Item[] | null; /** Every file the items are made of. */ needs: string[]; png: boolean };
 type Gallery = { preload(urls: string[]): void; draw(items: Item[]): Promise<number>; pieces(): { pieces: { frame: string; y: number; height: number }[]; redo: string[]; failed: Record<string, string> } };
 /** By frame: the height of what was drawn, or why it was not. */
 type Results = Record<string, { height: number } | { error: string }>;
@@ -23,7 +23,7 @@ export function startRenderer(root: HTMLElement) {
   listen("renderer", (message) => {
     const job = message as Job;
     // The next job arrives while one is being drawn. Loading its files meanwhile uses time that would go to waiting.
-    if (job.items) pages.preload(job.url, job.items);
+    if (job.items) pages.preload(job.url, job.needs);
     last = last.then(() => run(job));
   });
 
@@ -40,8 +40,9 @@ export function startRenderer(root: HTMLElement) {
   }
 }
 
-async function drawTogether(pages: Pages, { job, url, width, height, png }: Job, items: Item[]): Promise<Results> {
+async function drawTogether(pages: Pages, { job, url, width, height, png, needs }: Job, items: Item[]): Promise<Results> {
   const frame = await pages.gallery(url, items.length);
+  pages.preload(url, needs);
   const { __EASEL__: gallery } = frame.contentWindow as unknown as { __EASEL__: Gallery };
   const results: Results = {};
   const queue = [items];
@@ -158,10 +159,10 @@ class Pages {
     return frame;
   }
 
-  preload(url: string, items: Item[]) {
+  preload(url: string, needs: string[]) {
     if (this.#gallery?.url !== url) return;
     const { __EASEL__: gallery } = this.#gallery.frame.contentWindow as unknown as { __EASEL__: Gallery };
-    gallery.preload(items.map((item) => item.url));
+    gallery.preload(needs);
   }
 
   fresh(url: string): HTMLIFrameElement {

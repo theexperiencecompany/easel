@@ -12,6 +12,8 @@
 static NSString *const kCopies[] = {@"l", @"m", @"s"};
 static const vImagePixelCount kShrink[] = {2, 2, 4};
 static const double kJpegQuality = 0.85;
+// One step below what draws the canvas, so that pictures never cost it a frame.
+static const qos_class_t kUrgency = QOS_CLASS_USER_INITIATED;
 static const CGBitmapInfo kPixels = (CGBitmapInfo)kCGImageAlphaPremultipliedFirst | kCGBitmapByteOrder32Little;
 static const CGBitmapInfo kSolid = (CGBitmapInfo)kCGImageAlphaNoneSkipFirst | kCGBitmapByteOrder32Little;
 
@@ -128,7 +130,7 @@ static NSString *write_pieces(CGImageRef image, CGFloat scale, NSArray<EaselPiec
 
     NSMutableArray<NSString *> *wrongs = [NSMutableArray new];
     __block atomic_size_t next = 0;
-    dispatch_apply(MIN(fast_cores(), pieces.count), dispatch_get_global_queue(QOS_CLASS_USER_INTERACTIVE, 0), ^(size_t worker) {
+    dispatch_apply(MIN(fast_cores(), pieces.count), dispatch_get_global_queue(kUrgency, 0), ^(size_t worker) {
         for (size_t i; (i = atomic_fetch_add(&next, 1)) < pieces.count;) @autoreleasepool {
             size_t top = MIN(h - 1, (size_t)lround(pieces[i].y * scale)), rows = MAX(1u, MIN(h - top, (size_t)lround(pieces[i].height * scale)));
             vImage_Buffer piece = {.data = px + top * row, .width = w, .height = rows, .rowBytes = row};
@@ -157,7 +159,7 @@ static void take(WKWebView *view, NSString *job, CGRect rect, NSArray<EaselPiece
         CGImageRef image = [shot CGImageForProposedRect:NULL context:nil hints:nil];
         if (!image) return answer(view, job, error.localizedDescription ?: @"the page gave no picture");
         CGImageRetain(image);
-        dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INTERACTIVE, 0), ^{
+        dispatch_async(dispatch_get_global_queue(kUrgency, 0), ^{
             NSString *wrong;
             @autoreleasepool { wrong = write_pieces(image, CGImageGetWidth(image) / rect.size.width, pieces); }
             CGImageRelease(image);

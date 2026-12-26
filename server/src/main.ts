@@ -81,6 +81,10 @@ async function api(req: IncomingMessage, res: ServerResponse, method: string, ar
     pictures.answered(id, ((await body(req)) as { results: Record<string, Result> }).results);
     return json(res, 200, { ok: true });
   }
+  if (area === "log" && method === "POST") {
+    console.error("page", ((await body(req)) as { text: string }).text);
+    return json(res, 200, { ok: true });
+  }
   if (area !== "projects") throw new UserError(404, "Not found");
   const project = getProject(id);
   switch (`${method} ${action}`) {

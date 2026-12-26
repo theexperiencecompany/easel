@@ -435,6 +435,13 @@ pub fn Layout.unlink(mut l: Layout, from: str, to: Option<str>) -> u64 fails { P
 /// `login -> signup "No account"`
 pub fn Link.text(k: Link) -> str { if k.label.is_empty() { "${k.from} -> ${k.to}" } else { "${k.from} -> ${k.to} \"${k.label}\"" } }
 
+/// What of a frame's settings shows in its picture, as the server has always written it.
+pub fn Frame.look(f: Frame) -> str {
+    let height = if f.height is .Some(h) { "$h" } else { "null" }
+    let component = if f.component is .Some(c) { "{\"file\":${std.json.encode(c.file)},\"export\":${std.json.encode(c.name)},\"seed\":${c.seed},\"props\":${c.props}${c.rest}}" } else { "null" }
+    "[${f.width},$height,\"${theme_name(f.theme)}\",$component]"
+}
+
 pub fn size_text(f: Frame) -> str {
     if f.height is .Some(h) { "${f.width}x$h" } else { "${f.width} wide" }
 }

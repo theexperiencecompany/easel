@@ -74,8 +74,12 @@ export function gallery(Providers: ComponentType<{ children: ReactNode }>) {
   let drawn: Drawn;
   const height = (place: HTMLElement) => Math.ceil(place.getBoundingClientRect().height);
 
-  // A file that fails to load says so again when it is drawn.
-  __EASEL__.preload = (urls: string[]) => { for (const url of urls) import(url).catch(() => {}); };
+  const known = new Set<string>();
+  __EASEL__.preload = (urls: string[]) => {
+    const links = urls.filter((url) => !known.has(url)).map((href) => Object.assign(document.createElement("link"), { rel: "modulepreload", href }));
+    for (const url of urls) known.add(url);
+    document.head.append(...links);
+  };
 
   __EASEL__.draw = async (items: Item[]) => {
     for (const { root, place } of places) { root.unmount(); place.remove(); }

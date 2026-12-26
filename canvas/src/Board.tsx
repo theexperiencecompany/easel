@@ -2,7 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { CommentBox } from "./CommentBox.tsx";
 import { cameraMoved } from "./FrameMeter.tsx";
 import { FrameView } from "./FrameView.tsx";
-import { type Camera, type Canvas, type Section, fit, inView, layout } from "./layout.ts";
+import { type Camera, type Canvas, type Section, fit, inView, layout, nearestFirst } from "./layout.ts";
 import { onDesignMessage } from "./messages.ts";
 import { frameAt, missingNote, onScreen, Painter, type Scene } from "./painter.ts";
 import { needsSharp } from "./pictures.ts";
@@ -15,13 +15,15 @@ const KEEP_LIVE = 2;
 const REST_MS = 160;
 /** Small designs are looked at, not used. */
 const LIVE_ZOOM = 0.35;
-const MOST_WANTED = 300;
+const MOST_WANTED = 400;
 /** With the app out of sight this long, nothing runs. */
 const HIDDEN_MS = 60_000;
 
 const BOX_GAP = 12;
 const BOX_MARGIN = 16;
 
+
+const ask = (project: string, frames: string[], sharp: boolean) => void fetch(`/api/projects/${project}/view`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ frames, sharp }) });
 
 /** Leaves out components that were put on the canvas by the catalogue and cannot be drawn on their own. Designs always stay: their error is news. */
 function drawable(sections: Section[], frames: Canvas["frames"], failed: Canvas["failed"]): Section[] {
@@ -69,6 +71,9 @@ export function Board({ canvas, cover, dataVersion }: { canvas: Canvas; cover: b
   }, [follow]);
   const move = useCallback((camera: Camera) => {
     clearTimeout(resting.current);
+    // Pictures wait while the canvas moves: the whole machine is there for that.
+    if (asked.current) ask(scene.current.canvas.id, [], false);
+    asked.current = false;
     cameraMoved();
     painter.current?.move(camera);
     follow(camera);
@@ -83,15 +88,18 @@ export function Board({ canvas, cover, dataVersion }: { canvas: Canvas; cover: b
     painter.current?.dropWaiting();
     paint(camera);
     if (cover) return;
-    const visible = inView(scene.current.placed.frames, camera, viewSize());
-    const old = new Set(scene.current.canvas.stale);
+    const { canvas: current, placed: at } = scene.current;
+    const { pictures, failed } = current;
+    const visible = inView(at.frames, camera, viewSize());
     const sharp = needsSharp(camera.zoom * devicePixelRatio);
-    const wanted = visible.filter((name) => old.has(name) || (sharp && scene.current.canvas.pictures[name]?.sharp === false)).slice(0, MOST_WANTED);
-    // Pictures are only taken of what someone is looking at, however many designs there are.
-    if (wanted.length > 0 || asked.current) void fetch(`/api/projects/${scene.current.canvas.id}/view`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ frames: wanted, sharp }) });
-    asked.current = wanted.length > 0;
-    const { pictures, failed } = scene.current.canvas;
-    if (wanted.length === 0) setKnown((before) => (before.pictures === pictures && before.failed === failed ? before : { pictures, failed }));
+    const blurred = sharp ? visible.filter((name) => pictures[name]?.sharp === false && !current.stale.includes(name)) : [];
+    // What is on screen first, then everything else, nearest first, so it is there before anyone scrolls to it.
+    const wanted = nearestFirst(current.stale, at.frames, camera, viewSize()).slice(0, MOST_WANTED);
+    if (blurred.length > 0) ask(current.id, blurred, true);
+    else if (wanted.length > 0 || asked.current) ask(current.id, wanted, false);
+    asked.current = blurred.length > 0 || wanted.length > 0;
+    const seen = new Set(visible);
+    if (!wanted.some((name) => seen.has(name))) setKnown((before) => (before.pictures === pictures && before.failed === failed ? before : { pictures, failed }));
   }, [cover, paint]);
 
   const { camera, attachFrame, show } = useCamera({

@@ -1,0 +1,186 @@
+/// The connections of the server, and what waits to be written to each. Knows nothing of Easel.
+namespace easel.serve
+
+/// What a connection is for.
+@derive(Copy, Eq, Show)
+enum Role {
+    Free
+    Listener
+    /// Requests, one at a time.
+    Http
+    /// A page listening to `topic` over a WebSocket.
+    Page
+    /// A server-sent event stream of `topic`.
+    Stream
+    /// The compiler's side of a request that is passed on. `peer` is who asked.
+    Upstream
+    /// A question of our own to the compiler. `peer` is the number of its `Ask`.
+    Ask
+    /// What the compiler tells without being asked.
+    News
+    /// Names of saved files, from the thread that watches `topic`, a worktree.
+    Saves
+}
+
+struct Socket {
+    role: Role = .Free
+    fd: i32 = 0
+    /// Goes up with each use of this place in the list, so an old token finds nobody.
+    turn: u64 = 0
+    got: std.bytes.Bytes = std.bytes.Bytes.new()
+    out: std.bytes.Bytes = std.bytes.Bytes.new()
+    sent: u64 = 0
+    /// How far the end of a request's head was looked for.
+    scanned: u64 = 0
+    topic: str = ""
+    peer: u64 = 0
+    /// Which run of the compiler the page behind this was made by.
+    run: u64 = 0
+    /// A request is being answered, so the next one waits.
+    busy: bool = false
+    /// Close once everything is written.
+    closing: bool = false
+    /// Do not read for now: the other side of a passed on request is slower.
+    held: bool = false
+    /// The other side ended.
+    ended: bool = false
+    /// The request said this is its last.
+    last: bool = false
+    /// Of an answer that is passed on: whether its head went out, how long its body is, how much
+    /// of that went out, and the last bytes of it.
+    headed: bool = false
+    length: Option<u64> = .None
+    passed: u64 = 0
+    tail: str = ""
+    asked_write: bool = false
+    asked_read: bool = true
+}
+
+/// Above this many bytes waiting for a slow reader, its source is not read any further.
+const FULL: u64 = 1_048_576
+const CHUNK: u64 = 262_144
+/// A buffer that grew past this is given back once it is empty.
+const KEPT: u64 = 65_536
+
+struct Sockets {
+    poller: std.sys.Poller
+    list: Vec<Socket> = []
+}
+
+/// Names one use of a place in the list, never 0.
+priv fn token(index: u64, turn: u64) -> u64 { turn * 65_536 + index + 1 }
+
+fn Sockets.token(n: Sockets, i: u64) -> u64 { token(i, n.list[i].turn) }
+
+/// The place a token names, if it is still the same connection.
+fn Sockets.find(n: Sockets, wanted: u64) -> Option<u64> {
+    if wanted == 0 { return .None }
+    let i = (wanted - 1) % 65_536
+    if i < n.list.len() && !(n.list[i].role is .Free) && token(i, n.list[i].turn) == wanted { .Some(i) } else { .None }
+}
+
+/// Takes over a non-blocking descriptor.
+fn Sockets.add(mut n: Sockets, move fd: std.os.Fd, role: Role) -> u64 needs { std.sys.Poll } fails { std.sys.IoError } {
+    let at = n.list.len()
+    for i in 0..n.list.len() {
+        if n.list[i].role is .Free {
+            at = i
+            break
+        }
+    }
+    let turn: u64 = 1
+    if at == n.list.len() { n.list.push(Socket {}) } else { turn = n.list[at].turn + 1 }
+    let raw = std.os.into_raw(move fd)
+    n.list[at] = Socket { role, fd: raw, turn }
+    std.sys.Poll.register(mut n.poller, raw, std.sys.Token { raw: token(at, turn) }, std.sys.Interest.of(.Readable))?
+    at
+}
+
+fn Sockets.close(mut n: Sockets, i: u64) needs { std.sys.Poll, std.sys.Net } {
+    if n.list[i].role is .Free { return }
+    std.sys.Poll.deregister(mut n.poller, n.list[i].fd) ?? ()
+    std.sys.Net.close_quiet(std.os.from_raw(n.list[i].fd))
+    n.list[i] = Socket { turn: n.list[i].turn }
+}
+
+/// Reads what has arrived. False when the other side ended or broke off.
+fn Sockets.read(mut n: Sockets, i: u64) -> bool needs { std.sys.Net } {
+    let fd = std.os.from_raw(n.list[i].fd)
+    let count = try std.sys.Net.recv_upto(fd, mut n.list[i].got, CHUNK)
+    let _ = std.os.into_raw(move fd)
+    match count {
+        .Ok(got) => got > 0,
+        .Err(e) => e.kind is .WouldBlock,
+    }
+}
+
+/// Writes what it can. False when the other side broke off.
+priv fn Sockets.write(mut n: Sockets, i: u64) -> bool needs { std.sys.Net } {
+    while n.list[i].sent < n.list[i].out.len() {
+        let fd = std.os.from_raw(n.list[i].fd)
+        let count = try std.sys.Net.send_from(fd, n.list[i].out, n.list[i].sent)
+        let _ = std.os.into_raw(move fd)
+        match count {
+            .Ok(sent) => { n.list[i].sent += sent }
+            .Err(e) => return e.kind is .WouldBlock,
+        }
+    }
+    if n.list[i].out.len() > KEPT { n.list[i].out = std.bytes.Bytes.new() } else { n.list[i].out.clear() }
+    n.list[i].sent = 0
+    true
+}
+
+fn Sockets.waiting(n: Sockets, i: u64) -> u64 { n.list[i].out.len() - n.list[i].sent }
+
+/// Writes everything that waits, and asks to be told what there is still to do. Returns the
+/// connections that are over.
+fn Sockets.flush(mut n: Sockets) -> Vec<u64> needs { std.sys.Poll, std.sys.Net } fails { std.sys.IoError } {
+    let over: Vec<u64> = []
+    for i in 0..n.list.len() {
+        if n.list[i].role is .Free | .Listener { continue }
+        let alive = n.waiting(i) == 0 || n.write(i)
+        let left = n.waiting(i) > 0
+        if !alive || n.list[i].closing && !left {
+            over.push(i)
+            continue
+        }
+        let read = !n.list[i].held && !n.list[i].ended
+        if left != n.list[i].asked_write || read != n.list[i].asked_read {
+            let wants = std.sys.Interest.empty()
+            if read { wants = wants.with(.Readable) }
+            if left { wants = wants.with(.Writable) }
+            let tag = std.sys.Token { raw: n.token(i) }
+            std.sys.Poll.deregister(mut n.poller, n.list[i].fd)?
+            if !wants.is_empty() { std.sys.Poll.register(mut n.poller, n.list[i].fd, tag, wants)? }
+            n.list[i].asked_write = left
+            n.list[i].asked_read = read
+        }
+    }
+    over
+}
+
+/// Whether any page or stream listens to `topic`.
+fn Sockets.has(n: Sockets, topic: str) -> bool {
+    for s in n.list { if s.role is .Page | .Stream && s.topic == topic { return true } }
+    false
+}
+
+fn Sockets.is_quiet(n: Sockets) -> bool {
+    for s in n.list { if s.role is .Page | .Stream { return false } }
+    true
+}
+
+fn Sockets.say(mut n: Sockets, i: u64, data: [u8], event: str) {
+    if n.list[i].role is .Page { http.ws_encode_frame_into(mut n.list[i].out, true, http.WS_OPCODE_TEXT, data, .None) } else {
+        n.list[i].out.push_str("event: $event\ndata: ")
+        n.list[i].out.push_bytes(data)
+        n.list[i].out.push_str("\n\n")
+    }
+}
+
+/// Tells everyone who listens to `topic`.
+fn Sockets.tell(mut n: Sockets, topic: str, data: [u8], event: str = "message") {
+    for i in 0..n.list.len() {
+        if n.list[i].role is .Page | .Stream && n.list[i].topic == topic { n.say(i, data, event) }
+    }
+}

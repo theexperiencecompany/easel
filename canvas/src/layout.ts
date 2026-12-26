@@ -182,18 +182,29 @@ export function zoomAt(camera: Camera, at: { x: number; y: number }, factor: num
   return { zoom, x: at.x - (at.x - camera.x) * change, y: at.y - (at.y - camera.y) * change };
 }
 
+/** How far a frame is from the middle of the view, in screen pixels. */
+function distance(rect: Rect, camera: Camera, view: View): number {
+  const left = rect.x * camera.zoom + camera.x;
+  const top = rect.y * camera.zoom + camera.y;
+  const dx = Math.max(left - view.width / 2, 0, view.width / 2 - left - rect.width * camera.zoom);
+  const dy = Math.max(top - view.height / 2, 0, view.height / 2 - top - rect.height * camera.zoom);
+  return Math.hypot(dx, dy);
+}
+
 /** The frames on screen, nearest the middle first. */
 export function inView(frames: Map<string, Rect>, camera: Camera, view: View): string[] {
-  const found: { name: string; distance: number }[] = [];
-  for (const [name, rect] of frames) {
+  const visible = [...frames].filter(([, rect]) => {
     const left = rect.x * camera.zoom + camera.x;
     const top = rect.y * camera.zoom + camera.y;
-    const right = left + rect.width * camera.zoom;
-    const bottom = top + rect.height * camera.zoom;
-    if (left > view.width || right < 0 || top > view.height || bottom < 0) continue;
-    const dx = Math.max(left - view.width / 2, 0, view.width / 2 - right);
-    const dy = Math.max(top - view.height / 2, 0, view.height / 2 - bottom);
-    found.push({ name, distance: Math.hypot(dx, dy) });
-  }
-  return found.sort((a, b) => a.distance - b.distance).map(({ name }) => name);
+    return left <= view.width && top <= view.height && left + rect.width * camera.zoom >= 0 && top + rect.height * camera.zoom >= 0;
+  });
+  return nearestFirst(visible.map(([name]) => name), frames, camera, view);
+}
+
+/** Sorts names by how near their frames are. Names that are not on the canvas are left out. */
+export function nearestFirst(names: string[], frames: Map<string, Rect>, camera: Camera, view: View): string[] {
+  return names.flatMap((name) => {
+    const rect = frames.get(name);
+    return rect ? [{ name, far: distance(rect, camera, view) }] : [];
+  }).sort((a, b) => a.far - b.far).map(({ name }) => name);
 }

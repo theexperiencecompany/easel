@@ -1,0 +1,74 @@
+/// Hears about saved files. One thread for each worktree waits for the system's news and passes
+/// the names on through a socket, so the server itself waits in one place only.
+namespace easel.serve
+
+struct Watch.Job {
+    root: str
+    out: std.os.Fd
+}
+
+/// Folders that change a lot and never hold code a design is made of.
+const SKIPPED: [str; 12] = ["node_modules", ".git", ".venv", "venv", "__pycache__", ".next", ".nx", ".turbo", ".open-next", "dist", "build", "coverage"]
+const CODE: [str; 10] = [".tsx", ".ts", ".jsx", ".js", ".mjs", ".cjs", ".mts", ".cts", ".css", ".json"]
+/// How often an unused watch looks whether anyone still listens.
+const LOOK_MS: u64 = 30_000
+
+/// Starts to watch the worktree. Names come out of the returned socket, from `root`, one on each
+/// line. The thread ends by itself some time after that socket is closed.
+fn watch_worktree(root: str) -> (std.os.Fd, std.sys.Thread<()>) needs { std.sys.Unix, std.sys.Threads, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.os.Libc } fails { std.sys.IoError } {
+    let (mine, theirs) = std.sys.Unix.pair()?
+    std.sys.Net.set_nonblocking(mine, true) ?? ()
+    let job = Watch.Job { root: root.clone(), out: move theirs }
+    let started = std.sys.Thread.spawn(move job, std.sys.Thread.Options { name: .Some("easel watch"), stack_bytes: .Some(262_144) }, { move job => run_watch(move job) })
+    match move started {
+        .Ok(thread) => (move mine, move thread)
+        .Err(failed) => {
+            std.sys.Net.close_quiet(move mine)
+            let std.sys.Thread.SpawnError { arg, error } = move failed
+            let Watch.Job { out, .. } = move arg
+            std.sys.Net.close_quiet(move out)
+            fail error
+        }
+    }
+}
+
+fn run_watch(move job: Watch.Job) needs { std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.os.Libc } {
+    let Watch.Job { root, out } = move job
+    defer std.sys.Net.close_quiet(move out)
+    pass_saves(root, out) catch { std.sys.IoError { path, kind } => std.sys.Stdio.eprintln("Cannot watch $root: $path ${std.sys.IoKind.message(kind)}") }
+}
+
+priv fn pass_saves(root: str, out: std.os.Fd) needs { std.sys.Net, std.sys.Fs, std.sys.Clock, std.os.Libc, std.sys.Stdio } fails { std.sys.IoError } {
+    let w = watch.Watch.open(watch.Config { ignore: [s.clone() for s in SKIPPED], coalesce_ms: 0, gitignore: false })?
+    defer watch.Watch.close(move w)
+    if w.attach(root).is_none() { fail std.sys.io(.NotFound, root) }
+    // The system names files by their real path, which need not be how the project was opened.
+    let real = std.sys.pal_watch_darwin_canonical(root) ?? root.clone()
+    let batch: Vec<watch.Event> = []
+    let lost: Vec<watch.Overflow> = []
+    std.sys.Net.set_nonblocking(out, true)?
+    loop {
+        let _ = w.next_batch(mut batch, LOOK_MS)?
+        // Nothing is ever sent this way, so news from there is that nobody listens any more.
+        let gone = std.bytes.Bytes.new()
+        let heard = try std.sys.Net.recv_upto(out, mut gone, 1)
+        if heard is .Ok(_) || heard is .Err(e) && !(e.kind is .WouldBlock) { return }
+        let names = std.bytes.Bytes.new()
+        for e in batch {
+            if !e.path.starts_with("$real/") { continue }
+            let name = e.path[real.len() + 1..].clone()
+            if is_code(name) { names.push_str("$name\n") }
+        }
+        batch.clear()
+        let _ = w.take_overflow(mut lost)
+        lost.clear()
+        std.sys.Net.set_nonblocking(out, false)?
+        if names.len() > 0 { std.sys.Net.send(out, names)? }
+        std.sys.Net.set_nonblocking(out, true)?
+    }
+}
+
+priv fn is_code(name: str) -> bool {
+    for end in CODE { if name.ends_with(end) { return true } }
+    false
+}

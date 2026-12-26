@@ -1,0 +1,189 @@
+/// One project's comments. The person writes them, agents take them and mark them done.
+namespace easel.serve
+
+@derive(std.Json)
+struct Entry {
+    n: u64
+    replies: Vec<easel.core.Reply> = []
+    frame: Option<str>
+    text: str
+    component: Option<str>
+    source: Option<str>
+    /// What Agentation keeps of a comment on one element. `null` for one on a whole design.
+    annotation: std.json.Value
+    /// `draft` is not sent yet, `sent` waits for an agent, `taken` is with one, `done` is done.
+    state: str
+}
+
+@derive(std.Json)
+struct Saved {
+    next: u64
+    session: str
+    entries: Vec<Entry>
+}
+
+struct Origin {
+    component: Option<str> = .None
+    source: Option<str> = .None
+}
+
+struct Comments {
+    file: str
+    saved: Saved
+    /// Origins that arrived before their comment: the page sends both at once.
+    origins: Map<str, Origin> = Map.new()
+}
+
+fn Comments.open(p: easel.core.Project) -> Comments needs { std.sys.Fs, std.sys.Random } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let file = "${p.dir()}/comments.json"
+    let saved = if std.sys.Fs.exists(file)? { std.json.decode<Saved>(std.sys.Fs.read_text(file)?)? } else {
+        let session = ""
+        (std.Uuid.v4() ?? std.Uuid.nil()).push_text(mut session)
+        Saved { next: 1, session, entries: [] }
+    }
+    Comments { file, saved }
+}
+
+fn Comments.save(c: Comments) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.write_atomic(c.file, std.json.encode_pretty_with(c.saved, std.json.PrettyOptions {}))?
+}
+
+fn Entry.shown(e: Entry) -> easel.core.Comment {
+    let element: Option<str> = .None
+    if e.annotation.get_view("element") is .Some(v) { element = v.as_str() }
+    easel.core.Comment {
+        n: e.n,
+        status: if e.state == "done" { "done" } else { "open" },
+        state: e.state.clone(),
+        frame: e.frame.clone(),
+        text: e.text.clone(),
+        element,
+        component: e.component.clone(),
+        source: e.source.clone(),
+        replies: e.replies.clone(),
+    }
+}
+
+fn Comments.list(c: Comments) -> Vec<easel.core.Comment> { [e.shown() for e in c.saved.entries] }
+
+/// What Agentation draws. It drops a comment once it is resolved, so it only gets the open ones.
+fn Comments.annotations(c: Comments) -> str {
+    let out: Vec<str> = []
+    for e in c.saved.entries { if e.state != "done" && !e.annotation.is_null() { out.push(e.annotation.encode()) } }
+    "[${std.text.join(out, ",")}]"
+}
+
+priv fn Comments.add(mut c: Comments, frame: Option<str>, text: str, origin: Origin, move annotation: std.json.Value, state: str) {
+    c.saved.entries.push(Entry { n: c.saved.next, frame: frame.clone(), text: text.clone(), component: origin.component.clone(), source: origin.source.clone(), annotation, state: state.clone() })
+    c.saved.next += 1
+}
+
+/// A comment on a whole design. It goes to the agent at once.
+fn Comments.say(mut c: Comments, frame: str, text: str) { c.add(.Some(frame.clone()), text, Origin {}, .Null, "sent") }
+
+priv fn text_at(v: std.json.Value, key: str) -> str {
+    if v.get_view(key) is .Some(found) { found.as_str() ?? "" } else { "" }
+}
+
+/// `v` with `key` set, in its old place if it was there.
+priv fn with_key(v: std.json.Value, key: str, value: std.json.Value) -> std.json.Value {
+    let out = std.json.object()
+    let done = false
+    if v is .Object { keys, values } {
+        for i in 0..keys.len() {
+            if keys[i] == key {
+                out.push(key, value)
+                done = true
+            } else { out.push(keys[i], values[i]) }
+        }
+    }
+    if !done { out.push(key, value) }
+    out.finish()
+}
+
+priv fn Comments.at(c: Comments, id: str) -> Option<u64> {
+    for i in 0..c.saved.entries.len() { if text_at(c.saved.entries[i].annotation, "id") == id { return .Some(i) } }
+    .None
+}
+
+/// Takes in an annotation, new or changed. Returns it as it is kept.
+fn Comments.put(mut c: Comments, annotation: std.json.Value) -> str {
+    let kept = with_key(with_key(annotation, "sessionId", .Str(c.saved.session.clone())), "status", .Str("pending"))
+    let id = text_at(annotation, "id")
+    let text = text_at(annotation, "comment")
+    let shown = kept.encode()
+    if c.at(id) is .Some(i) {
+        c.saved.entries[i].annotation = move kept
+        c.saved.entries[i].text = text
+    } else {
+        let origin = c.origins.remove(id) ?? Origin {}
+        c.add(frame_of(annotation), text, origin, move kept, "draft")
+    }
+    shown
+}
+
+/// False when the comment is not there yet, and then it is kept for when it is.
+fn Comments.set_origin(mut c: Comments, id: str, move origin: Origin) -> bool {
+    let .Some(i) = c.at(id) else {
+        c.origins.insert(id.clone(), move origin)
+        return false
+    }
+    c.saved.entries[i].component = origin.component.clone()
+    c.saved.entries[i].source = origin.source.clone()
+    true
+}
+
+fn Comments.edit(mut c: Comments, id: str, change: std.json.Value) -> Option<str> {
+    let i = c.at(id)?
+    let new = c.saved.entries[i].annotation.clone()
+    if change is .Object { keys, values } { for k in 0..keys.len() { new = with_key(new, keys[k], values[k]) } }
+    new = with_key(new, "id", .Str(id.clone()))
+    c.saved.entries[i].text = text_at(new, "comment")
+    let shown = new.encode()
+    c.saved.entries[i].annotation = move new
+    .Some(shown)
+}
+
+fn Comments.remove(mut c: Comments, id: str) { c.saved.entries.retain { e => text_at(e.annotation, "id") != id || id.is_empty() } }
+
+fn Comments.find(c: Comments, n: u64) -> Option<u64> {
+    for i in 0..c.saved.entries.len() { if c.saved.entries[i].n == n { return .Some(i) } }
+    .None
+}
+
+fn Comments.reply(mut c: Comments, i: u64, text: str) { c.saved.entries[i].replies.push(easel.core.Reply { from: "agent", text: text.clone() }) }
+
+/// The annotation as Agentation should hear that an agent is done with it.
+fn Entry.resolved(e: Entry) -> str {
+    with_key(with_key(e.annotation, "status", .Str("resolved")), "resolvedBy", .Str("agent")).encode()
+}
+
+/// The person pressed Send: every open comment goes to the agent, those it already had included.
+fn Comments.send(mut c: Comments) {
+    for e in mut c.saved.entries { if e.state != "done" { e.state = "sent" } }
+}
+
+fn Comments.has_sent(c: Comments) -> bool {
+    for e in c.saved.entries { if e.state == "sent" { return true } }
+    false
+}
+
+/// Hands the sent comments to one agent.
+fn Comments.take(mut c: Comments) -> Vec<easel.core.Comment> {
+    let out: Vec<easel.core.Comment> = []
+    for e in mut c.saved.entries {
+        if e.state != "sent" { continue }
+        e.state = "taken"
+        out.push(e.shown())
+    }
+    out
+}
+
+/// The design a comment is on, from the address of the frame it was placed in: `/frame/<project>/<name>`.
+priv fn frame_of(annotation: std.json.Value) -> Option<str> {
+    let url = text_at(annotation.get_view("frame")?.get_view("path")?.at_view(0)?, "url")
+    let at = url.find("/frame/") ?? return .None
+    let path = url[at + 7..(url.find("?") ?? url.len())].clone()
+    let parts = path.split("/")
+    if parts.len() == 2 && !parts[1].is_empty() { .Some(parts[1].clone()) } else { .None }
+}
