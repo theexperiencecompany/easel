@@ -1,5 +1,5 @@
 import { type Batch, type Color, Gpu, KIND, readColor, Shapes } from "./gpu.ts";
-import { BOX_PADDING, BOX_TITLE, type Camera, type Canvas, GROUP_TITLE, LABEL, type Placed, type Rect, type View } from "./layout.ts";
+import { BOX_GAP, BOX_PADDING, BOX_TITLE, type Camera, type Canvas, GROUP_TITLE, LABEL, type Placed, type Rect, type View } from "./layout.ts";
 import { Pictures } from "./pictures.ts";
 import { Text } from "./text.ts";
 
@@ -23,6 +23,8 @@ const SMALLEST_TEXT = 6.5;
 /** Far out only groups are named, at a size that can still be read. */
 const FAR_TEXT = 11;
 const FAR_MIN_WIDTH = 60;
+/** Such a name needs this much of its size between two boxes. */
+const FAR_ROOM = 0.7;
 /** The camera is at rest this long after it last moved. */
 const REST_MS = 110;
 /** After this long at rest, only what is on screen keeps its sharp pictures. */
@@ -225,9 +227,13 @@ export class Painter {
 
   #titles(placed: Placed, camera: Camera, zoom: number, size: View, ratio: number) {
     const { ink, quiet } = this.#colors;
+    // The gaps between boxes follow the largest of them.
+    const largest = Math.max(1, ...placed.boxes.map(({ unit }) => unit));
     for (const { title: text, note, unit, ...box } of placed.boxes) {
       const title = textSize("title", zoom * unit) * ratio;
       const at = onScreen(box, camera);
+      // Too far out for its own title, and nobody else names it: above the box, while there is room between the boxes.
+      if (!title && placed.groups.length === 0 && at.width >= FAR_MIN_WIDTH * ratio && BOX_GAP * camera.zoom * largest >= FAR_TEXT * ratio * FAR_ROOM && touches({ ...at, y: at.y - FAR_TEXT * ratio * 2, height: at.height + FAR_TEXT * ratio * 2 }, size)) this.#line(at.x, at.y - 4 * ratio, at.width, FAR_TEXT * ratio, ratio, [{ text, color: ink }], FONT.title.weight);
       if (!title || !touches(at, size)) continue;
       const inset = BOX_PADDING * camera.zoom * unit;
       this.#line(at.x + inset, at.y + BOX_TITLE * camera.zoom * unit * 0.66, at.width - inset * 2, title, ratio, [{ text, color: ink }, ...(note ? [{ text: note, color: quiet }] : [])], FONT.title.weight);
