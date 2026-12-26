@@ -106,6 +106,7 @@ export async function frameEntry(workspace: Workspace, project: Project, frame: 
     `import { mount, component, gallery } from ${JSON.stringify(path.join(RUNTIME, "mount.tsx"))};`,
     `import Providers from ${JSON.stringify(adapter.providers)};`,
   ];
+  if (frame === GALLERY || known?.component) lines.push(`import ${JSON.stringify(adapter.knowledge)};`);
   if (frame === GALLERY) lines.push("gallery(Providers);");
   else if (known?.component) {
     const [item] = await galleryItems(workspace, [{ frame, component: known.component }]);

@@ -1,3 +1,4 @@
+import { transform as transformStyles } from "lightningcss";
 import { existsSync, readdirSync, statSync, watch } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { builtinModules } from "node:module";
@@ -7,6 +8,7 @@ import { ResolverFactory } from "oxc-resolver";
 import { transform } from "oxc-transform";
 import type { Adapter } from "./adapter.ts";
 import { Barrels } from "./barrels.ts";
+import { writeOutGlobs } from "./glob.ts";
 import { isPackage, readClause } from "./imports.ts";
 import { Libraries } from "./libraries.ts";
 import { HOME } from "./paths.ts";
@@ -83,7 +85,7 @@ export class Compiler {
       ignore: [...adapter.barrels(app).map(({ name }) => name), ...adapter.ownPrefixes, "next/", "@fontsource"],
       standIns: this.standIns,
       production: this.#still,
-    }, path.join(root, "pnpm-lock.yaml"), [CLIENT, path.join(RUNTIME, "mount.tsx"), ...Object.values(this.standIns), adapter.providers], () => {
+    }, path.join(root, "pnpm-lock.yaml"), [CLIENT, path.join(RUNTIME, "mount.tsx"), ...Object.values(this.standIns), adapter.providers, adapter.knowledge], () => {
       // Two builds of React in one page break it, so every page starts again on the new one.
       this.#modules.clear();
       // Kept code would be handed out without its file being known again.
@@ -264,7 +266,7 @@ export class Compiler {
   }
 
   #prepare(file: string, source: string): string {
-    const split = this.#barrels.split(source);
+    const split = writeOutGlobs(file, this.#barrels.split(source));
     // next/font/local takes paths relative to the file that calls it.
     if (!split.includes("next/font/local")) return split;
     return split.replace(/\b(path|src):\s*(["'])(\.{1,2}\/[^"']+)\2/g, (_all, key: string, _quote, relative: string) => `${key}: ${JSON.stringify(`${this.base}a${path.resolve(path.dirname(file), relative)}`)}`);
@@ -277,7 +279,8 @@ export class Compiler {
       const asset = path.isAbsolute(target) ? (existsSync(inPublic) ? inPublic : target) : path.resolve(path.dirname(file), target);
       return `url("${this.base}a${asset}")`;
     });
-    return `import { style } from ${JSON.stringify(`${this.base}f${path.join(RUNTIME, "style.js")}`)};\nstyle(${JSON.stringify(file)}, ${JSON.stringify(css)});`;
+    const { text, names } = file.endsWith(".module.css") ? ownNames(file, css) : { text: css, names: null };
+    return `import { style } from ${JSON.stringify(`${this.base}f${path.join(RUNTIME, "style.js")}`)};\nstyle(${JSON.stringify(file)}, ${JSON.stringify(text)});${names ? `\nexport default ${JSON.stringify(names)};` : ""}`;
   }
 
   async #locate(importer: string, from: string, clause: string, dynamic: boolean, code: string, at: number): Promise<{ url: string; file?: string; commonjs?: boolean }> {
@@ -293,8 +296,9 @@ export class Compiler {
       const library = await this.#libraries.get(target, names, whole || dynamic);
       if (library) return { url: this.#libraries.url(this.base, library), commonjs: library.commonjs };
     }
+    const isEvents = /^(node:)?events$/.test(target);
     // Server code that shares a file with a component. It may be imported, but never used here.
-    if (target.startsWith("next/") || (builtinModules.includes(target.replace(/^node:/, "")) && target !== "events")) {
+    if (target.startsWith("next/") || (builtinModules.includes(target.replace(/^node:/, "")) && !isEvents)) {
       const { names } = readClause(clause);
       return { url: `${this.base}none/${encodeURIComponent(target)}/${names.join(",")}` };
     }
@@ -303,7 +307,8 @@ export class Compiler {
     const outside = isPackage(target) && (importer.startsWith(this.#designs) || importer.startsWith(HOME));
     const folders = outside ? [path.join(this.#app, "src"), path.join(HOME, "server")] : [path.dirname(importer)];
     const file = path.isAbsolute(target) && existsSync(target) && statSync(target).isFile() ? target : folders.map((folder) => resolver.sync(folder, target).path).find(Boolean);
-    if (!file && target === "events") return { url: this.url(EVENTS), file: EVENTS };
+    if (!file && isEvents) return { url: this.url(EVENTS), file: EVENTS };
+    if (!file && this.#mayMiss(importer)) return { url: `${this.base}none/${encodeURIComponent(target)}/${readClause(clause).names.join(",")}` };
     if (!file) {
       const line = code.slice(0, at).split("\n").length;
       const original = await this.originalLine(importer, line + 0, 1).catch(() => null);
@@ -311,6 +316,12 @@ export class Compiler {
     }
     if (query === "url") return { url: `data:text/javascript,export default ${encodeURIComponent(JSON.stringify(`${this.base}a${file}`))}` };
     return { url: this.url(file), file };
+  }
+
+  /** What an adapter knows is about the newest code of its app. The branch being drawn may not have all of it. */
+  #mayMiss(importer: string): boolean {
+    const { knowledge, providers } = this.#adapter;
+    return importer !== providers && importer.startsWith(`${path.dirname(knowledge)}/`);
   }
 
   #module(file: string): Module {
@@ -385,4 +396,11 @@ const PREFIX_LINES = 1;
 function onlyComponents(code: string): boolean {
   const [, exports] = parse(code);
   return exports.length > 0 && exports.every((each) => each.type !== "reexport-all" && (each.name === "default" || /^[A-Z][A-Za-z0-9]*[a-z][A-Za-z0-9]*$/.test(each.name)));
+}
+
+/** A CSS module: its classes get names of their own, and the code that imports it gets those by the names in the file. */
+function ownNames(file: string, css: string): { text: string; names: Record<string, string> } {
+  const { code, exports = {} } = transformStyles({ filename: file, code: Buffer.from(css), cssModules: true });
+  const names = Object.entries(exports).map(([name, { name: own, composes }]) => [name, [own, ...composes.map((other) => other.name)].join(" ")]);
+  return { text: code.toString(), names: Object.fromEntries(names) };
 }

@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import { Barrels } from "../src/barrels.ts";
+import { writeOutGlobs } from "../src/glob.ts";
 import { matchSample } from "../src/sample.ts";
 
 const folder = () => mkdtempSync(path.join(tmpdir(), "easel-"));
@@ -27,4 +28,18 @@ test("icon imports go straight to each icon's file and keep their line count", (
   assert.equal(split('import {\n  AIcon,\n  type Props,\n} from "@icons";\nrest').split("\n").length, 5);
   assert.equal(split('import { x } from "@other"; // @icons'), 'import { x } from "@other"; // @icons');
   assert.throws(() => split('import { Nope } from "@icons";'), /"Nope" is not exported by @icons/);
+});
+
+test("a glob becomes an import for each file, and the lines below it keep their number", () => {
+  const dir = folder();
+  mkdirSync(path.join(dir, "art/cat"), { recursive: true });
+  for (const name of ["art/b.webp", "art/cat/a.webp", "art/no.txt"]) writeFileSync(path.join(dir, name), "");
+  const write = (source: string) => writeOutGlobs(path.join(dir, "file.ts"), source).replaceAll(dir, "");
+  const eager = write('const art = import.meta.glob("./**/*.webp", {\n  base: "./art",\n  query: "?url",\n  import: "default",\n  eager: true,\n});\nrest');
+  assert.match(eager, /"\.\/b\.webp": \$glob0, "\.\/cat\/a\.webp": \$glob1/);
+  assert.match(eager, /import \{ default as \$glob1 \} from "\/art\/cat\/a\.webp\?url";/);
+  assert.doesNotMatch(eager, /no\.txt/);
+  assert.equal(eager.split("\n").indexOf("rest"), 6);
+  assert.match(write('import.meta.glob(["./art/*.webp"])'), /"\.\/art\/b\.webp": \(\) => import\("\/art\/b\.webp"\)/);
+  assert.throws(() => write("import.meta.glob(name)"), /only plain text/);
 });

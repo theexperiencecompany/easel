@@ -1,3 +1,4 @@
+import { builtinModules } from "node:module";
 import { createReadStream, existsSync, mkdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from "node:fs";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import path from "node:path";
@@ -178,7 +179,9 @@ async function code(req: IncomingMessage, res: ServerResponse, url: URL, key: st
     }
     case "none": {
       const [from = "", names = ""] = rest.slice(1).split("/");
-      const fail = (name: string) => `() => { throw new Error(${JSON.stringify(`${name} from ${decodeURIComponent(from)} only works on the server`)}); }`;
+      const target = decodeURIComponent(from);
+      const why = target.startsWith("next/") || builtinModules.includes(target.replace(/^node:/, "")) ? "only works on the server" : "is not in this worktree";
+      const fail = (name: string) => `() => { throw new Error(${JSON.stringify(`${name} from ${target} ${why}`)}); }`;
       return script(res, names.split(",").filter(Boolean).map((name) => (name === "default" ? `export default ${fail(name)};` : `export const ${name} = ${fail(name)};`)).join("\n"), { "cache-control": "no-cache" });
     }
     case "a": return file(res, allowed(workspace, name));

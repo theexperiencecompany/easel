@@ -7,10 +7,7 @@ import { defaultFont, getAllFontVariables } from "@/app/fonts";
 import { gaiaOpenUITheme } from "@/config/openui/theme";
 import { HeroUIProvider } from "@/layouts/HeroUIProvider";
 import { getQueryClient } from "@/lib/queryClient";
-import { parents } from "./parents.tsx";
-import { recordKeys, values } from "./values.ts";
 
-Object.assign(__EASEL__, { parents, values, recordKeys });
 // Only the API's address is compiled in. Any other environment variable reads as unset rather than throwing.
 globalThis.process ??= { env: {} };
 
