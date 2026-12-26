@@ -40,7 +40,7 @@ type View = { width: number; height: number };
 /** A square of a layer. `names` are the frames on it. */
 type Tile = { x: number; y: number; canvas: HTMLCanvasElement; names: string[]; isOld: boolean };
 /** Everything as it looks at one zoom, in tiles that are painted when they are needed. */
-type Layer = { zoom: number; side: number; ratio: number; element: HTMLElement; tiles: Map<string, Tile>; on: Map<string, string[]> };
+type Layer = { zoom: number; side: number; ratio: number; element: HTMLElement; tiles: Map<string, Tile> };
 /** A tile being painted. `isOld` when something on it changed meanwhile. */
 type Work = { steps: Generator<void>; layer: Layer; names: string[]; isOld: boolean };
 type Latest = { scene: () => Scene; camera: () => Camera; view: () => View };
@@ -57,6 +57,7 @@ export class Painter {
   readonly #textWidths = new Map<string, number>();
   readonly #colors: { ground: string; ink: string; quiet: string; accent: string; warning: string; edge: string; link: string };
   readonly #spare: HTMLCanvasElement[] = [];
+  #index: { of: Placed; cells: Map<string, string[]> } | null = null;
   #overview: Layer | null = null;
   #shown: Layer | null = null;
   /** The layer that takes over once it fills the window. */
@@ -111,10 +112,7 @@ export class Painter {
     if (this.#work) this.#work.isOld = true;
     this.#overview?.element.remove();
     this.#overview = null;
-    for (const layer of layers) {
-      layer.on = this.#frameIndex(layer.zoom, layer.side);
-      for (const tile of layer.tiles.values()) tile.isOld = true;
-    }
+    for (const layer of layers) for (const tile of layer.tiles.values()) tile.isOld = true;
     this.#wake();
   }
 
@@ -190,7 +188,7 @@ export class Painter {
     element.className = "layer";
     if (at === "first") this.#host.prepend(element);
     else this.#host.append(element);
-    const layer = { zoom, side, ratio: devicePixelRatio, element, tiles: new Map(), on: this.#frameIndex(zoom, side) };
+    const layer = { zoom, side, ratio: devicePixelRatio, element, tiles: new Map() };
     place(layer, camera);
     return layer;
   }
@@ -224,28 +222,27 @@ export class Painter {
     }
   }
 
-  /** Which frames touch which tile, so painting one does not look at all of them. */
-  #frameIndex(zoom: number, side: number): Map<string, string[]> {
-    const on = new Map<string, string[]>();
-    for (const [name, rect] of this.#latest.scene().placed.frames) {
-      const above = LABEL * rect.unit;
-      const [left, right] = [rect.x - RING, rect.x + rect.width + RING].map((x) => Math.floor((x * zoom) / side)) as [number, number];
-      const [top, bottom] = [rect.y - above - RING, rect.y + rect.height + RING].map((y) => Math.floor((y * zoom) / side)) as [number, number];
-      for (let x = left; x <= right; x++) for (let y = top; y <= bottom; y++) {
-        const key = `${x},${y}`;
-        const names = on.get(key);
-        if (names) names.push(name);
-        else on.set(key, [name]);
+  /** The frames that touch a tile, from an index of the canvas that is made once for each layout. */
+  #framesOn({ zoom, side }: Layer, x: number, y: number): string[] {
+    const { placed } = this.#latest.scene();
+    if (this.#index?.of !== placed) this.#index = { of: placed, cells: indexOf(placed) };
+    const [left, right, top, bottom] = [x * side, (x + 1) * side, y * side, (y + 1) * side].map((edge) => edge / zoom) as [number, number, number, number];
+    const names = new Set<string>();
+    for (let column = Math.floor(left / CELL); column <= Math.floor(right / CELL); column++) for (let row = Math.floor(top / CELL); row <= Math.floor(bottom / CELL); row++) {
+      for (const name of this.#index.cells.get(`${column},${row}`) ?? []) {
+        const rect = placed.frames.get(name);
+        if (rect && rect.x - RING < right && rect.x + rect.width + RING > left && rect.y - LABEL * rect.unit - RING < bottom && rect.y + rect.height + RING > top) names.add(name);
       }
     }
-    return on;
+    return [...names];
   }
 
   #paintTile(layer: Layer, { x, y }: { x: number; y: number }): Work {
-    return { layer, names: layer.on.get(`${x},${y}`) ?? [], isOld: false, steps: this.#paint(layer, x, y) };
+    const names = this.#framesOn(layer, x, y);
+    return { layer, names, isOld: false, steps: this.#paint(layer, x, y, names) };
   }
 
-  *#paint(layer: Layer, x: number, y: number): Generator<void> {
+  *#paint(layer: Layer, x: number, y: number, names: string[]): Generator<void> {
     const { side, zoom, ratio } = layer;
     const key = `${x},${y}`;
     const canvas = (side === TILE ? this.#spare.pop() : undefined) ?? document.createElement("canvas");
@@ -256,7 +253,6 @@ export class Painter {
     if (!context) throw new Error("This web view cannot draw");
     const { canvas: project, placed, focused, labels } = this.#latest.scene();
     const camera = { zoom, x: -x * side, y: -y * side };
-    const names = layer.on.get(key) ?? [];
     const isOverview = layer === this.#overview;
 
     context.setTransform(ratio, 0, 0, ratio, 0, 0);
@@ -431,6 +427,22 @@ export class Painter {
       from += Math.min(width, left) + size * 0.8;
     }
   }
+}
+
+/** Side of a cell of the index, in canvas pixels. */
+const CELL = 4000;
+
+function indexOf({ frames }: Placed): Map<string, string[]> {
+  const cells = new Map<string, string[]>();
+  for (const [name, rect] of frames) {
+    const top = rect.y - LABEL * rect.unit - RING;
+    for (let column = Math.floor((rect.x - RING) / CELL); column <= Math.floor((rect.x + rect.width + RING) / CELL); column++) for (let row = Math.floor(top / CELL); row <= Math.floor((rect.y + rect.height + RING) / CELL); row++) {
+      const names = cells.get(`${column},${row}`);
+      if (names) names.push(name);
+      else cells.set(`${column},${row}`, [name]);
+    }
+  }
+  return cells;
 }
 
 /** Slides and scales a layer to where the camera wants it. */

@@ -13,6 +13,8 @@ type Results = Record<string, { height: number } | { error: string }>;
 const VIEW_HEIGHT = 900;
 const FIRST_HEIGHT = 400;
 const MAX_HEIGHT = 8000;
+/** Components together never fill more than this many pixels. The browser keeps all of it painted, four bytes each and more. */
+const MAX_AREA = 1_900_000;
 /** Components together are cut here each, so one endless list does not cost the others their place. */
 const COMPONENT_MOST = 1600;
 /** A gallery page is replaced after this many components, so what they leave behind cannot pile up. */
@@ -58,21 +60,24 @@ async function drawTogether(pages: Pages, { job, url, width, height, png, needs 
   const frame = await pages.gallery(url, items.length);
   pages.preload(url, needs);
   const { __EASEL__: gallery } = frame.contentWindow as unknown as { __EASEL__: Gallery };
+  // The largest JPEG is at 1x. Painting at 2x for it would take four times the memory for nothing.
+  const scale = png ? 2 : 1;
   const results: Results = {};
   /** Where the time of a batch goes, for the log. */
   const spent = { page: performance.now() - started, load: 0, draw: 0, size: 0, snap: 0 };
   const timed = async <T>(what: keyof typeof spent, work: Promise<T>) => { const from = performance.now(); const result = await work; spent[what] += performance.now() - from; return result; };
   const queue = [items];
   for (let batch = queue.shift(); batch; batch = queue.shift()) {
-    await size(frame, width, height ?? VIEW_HEIGHT);
+    await size(frame, width, height ?? VIEW_HEIGHT, scale);
     await timed("load", gallery.load(batch));
     const full = await timed("draw", gallery.draw(batch));
-    if (full > MAX_HEIGHT && batch.length > 1) {
+    const most = Math.min(MAX_HEIGHT, Math.max(COMPONENT_MOST, MAX_AREA / width));
+    if (full > most && batch.length > 1) {
       queue.unshift(batch.slice(0, batch.length >> 1), batch.slice(batch.length >> 1));
       continue;
     }
-    const tall = Math.min(full, MAX_HEIGHT);
-    if (height === null) await timed("size", size(frame, width, tall));
+    const tall = Math.min(full, batch.length > 1 ? most : COMPONENT_MOST);
+    if (height === null) await timed("size", size(frame, width, tall, scale));
     await timed("size", onScreen());
     const { pieces: found, redo, failed } = gallery.pieces();
     // The page can grow once more after it was measured. What is not fully inside it now gets the page to itself.
@@ -93,13 +98,14 @@ async function drawTogether(pages: Pages, { job, url, width, height, png, needs 
 }
 
 async function drawAlone(pages: Pages, { job, url, width, height, path, png }: Job): Promise<Results[string]> {
+  const scale = png ? 2 : 1;
   const frame = pages.fresh(url);
   const answered = answer(frame, "ready");
-  await size(frame, width, height ?? FIRST_HEIGHT);
+  await size(frame, width, height ?? FIRST_HEIGHT, scale);
   const { error, height: content } = await answered;
   if (error === null) {
     const full = height ?? Math.min(MAX_HEIGHT, Math.max(1, content));
-    await size(frame, width, full);
+    await size(frame, width, full, scale);
     await onScreen();
     const failed = await snapPieces(job, width, full, [{ y: 0, height: full, path }], png);
     pages.clear();
@@ -117,12 +123,13 @@ const onScreen = () => new Promise<void>((resolve) => {
 });
 
 let viewSize = "";
-async function size(frame: HTMLIFrameElement, width: number, height: number) {
+async function size(frame: HTMLIFrameElement, width: number, height: number, scale: 1 | 2) {
   frame.style.width = `${width}px`;
   frame.style.height = `${height}px`;
-  if (viewSize === `${width}x${height}`) return;
-  viewSize = `${width}x${height}`;
-  await resizeView(width, height);
+  const wanted = `${width}x${height}@${scale}`;
+  if (viewSize === wanted) return;
+  viewSize = wanted;
+  await resizeView(width, height, scale);
 }
 
 /** Waits for a page to say `type`, and for the height of its content. */

@@ -1,7 +1,7 @@
 export type Piece = { y: number; height: number; path: string };
 type Message =
   | { type: "snaps"; job: string; width: number; height: number; pieces: Piece[]; png: boolean }
-  | { type: "size"; width: number; height: number }
+  | { type: "size"; width: number; height: number; scale: 1 | 2 }
   | { type: "restart" };
 
 declare global {
@@ -21,11 +21,11 @@ function send(message: Message) {
   app.postMessage(message);
 }
 
-/** Resizes the hidden web view and waits until it is that size. */
-export function resizeView(width: number, height: number): Promise<void> {
+/** Resizes the hidden web view, painting `scale` pixels for each of the page's own, and waits until it is that size. */
+export function resizeView(width: number, height: number, scale: 1 | 2): Promise<void> {
   return new Promise((resolve) => {
     window.easelSized = resolve;
-    send({ type: "size", width, height });
+    send({ type: "size", width, height, scale });
   });
 }
 
