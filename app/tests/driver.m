@@ -106,8 +106,8 @@ static void pinch(double x, double y, double by, int phase) {
 // Moves the canvas for some seconds as a hand on the trackpad does, an event for each refresh of a 120 Hz display.
 static void moves(NSString *how, double x, double y, double seconds) {
     // The page draws as if it were on screen, wherever the window is.
-    [web(0) _setWindowOcclusionDetectionEnabled:YES];
     [web(0) _setWindowOcclusionDetectionEnabled:NO];
+    [NSNotificationCenter.defaultCenter postNotificationName:NSWindowDidChangeOcclusionStateNotification object:window()];
     __block int i = 0;
     int most = (int)(seconds * 120);
     bool flick = [how isEqual:@"flick"], zoom = [how isEqual:@"pinch"];

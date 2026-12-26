@@ -32,6 +32,7 @@
 @property (nonatomic) NSSearchField *search;
 @property (nonatomic) NSArray<EaselNode *> *top;
 @property (nonatomic) NSMutableDictionary<NSString *, EaselNode *> *known;  // Every row there was, so that one that stays is the same one.
+@property (nonatomic) BOOL away;
 @property (nonatomic, copy) NSString *project;
 @property (nonatomic) NSArray<EaselSection *> *shown;
 @end
@@ -70,6 +71,7 @@
         [scroll.leadingAnchor constraintEqualToAnchor:v.leadingAnchor], [scroll.trailingAnchor constraintEqualToAnchor:v.trailingAnchor],
     ]];
     self.view = v;
+    self.away = YES;
     [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(refresh) name:kSectionsChanged object:nil];
     [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(refresh) name:kTabsChanged object:nil];
 }
@@ -77,11 +79,17 @@
 // Nothing is worked out while the list is away.
 - (void)viewWillAppear {
     [super viewWillAppear];
+    self.away = NO;
     [self refresh];
 }
 
+- (void)viewDidDisappear {
+    [super viewDidDisappear];
+    self.away = YES;
+}
+
 - (void)refresh {
-    if (!self.view.window || self.view.hiddenOrHasHiddenAncestor || [g_active isEqualToString:kHome]) return;
+    if (self.away || [g_active isEqualToString:kHome]) return;
     NSArray *now = sections_of(g_active);
     bool same = [g_active isEqualToString:self.project];
     if (same && now == self.shown) return;

@@ -312,6 +312,13 @@ void go_to_section(NSString *title) { [g_canvas.web goToSection:title]; }
     });
 }
 
+- (void)drawCovered:(BOOL)on {
+    if (![self.page respondsToSelector:@selector(_setWindowOcclusionDetectionEnabled:)]) return;
+    [self.web.view _setWindowOcclusionDetectionEnabled:!on];
+    // WebKit looks again only when it hears this.
+    [NSNotificationCenter.defaultCenter postNotificationName:NSWindowDidChangeOcclusionStateNotification object:self.view.window];
+}
+
 - (void)serverGone { [self.web load]; }
 
 - (void)serverChanged {

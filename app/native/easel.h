@@ -94,6 +94,7 @@ NSScrollView *scroll_of(NSView *document);
 @interface EaselCanvas : NSViewController
 @property (nonatomic, readonly) NSView *page;  // What takes the keyboard.
 - (void)showProject:(NSString *)ident;
+- (void)drawCovered:(BOOL)on;  // Whether the page goes on drawing behind other windows. It sleeps there otherwise.
 @end
 
 void go_to_section(NSString *title);  // On the canvas on screen.
