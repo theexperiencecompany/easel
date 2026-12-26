@@ -117,6 +117,7 @@ pub fn Layout.check(l: Layout) fails { Problem } {
     }
 }
 
+@derive(Copy)
 struct Spot {
     section: u64
     column: u64

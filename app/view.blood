@@ -28,6 +28,7 @@ struct Look {
     chosen: ui.Color
     hover: ui.Color
     empty: ui.Color
+    edge: ui.Color
     count: ui.Color
     dark: bool
 }
@@ -56,6 +57,7 @@ priv fn on_panel(dark: bool) -> Look {
         chosen: ink.with_alpha(if dark { 0.05 } else { 0.18 })
         hover: ink.with_alpha(if dark { 0.02 } else { 0.1 })
         empty: ink.with_alpha(if dark { 0.012 } else { 0.08 })
+        edge: ink.with_alpha(if dark { 0.03 } else { 0.12 })
         count: if dark { ui.Color.srgb(10, 132, 255, 1.0) } else { ui.Color.srgb(0, 110, 230, 1.0) }
         dark
     }
@@ -238,6 +240,9 @@ priv fn card(p: Row, now: i64, w: f32, l: Look, mut v: ui.View<Msg>) {
             v.describe_click_label(p.title)
             let frame = v.style(ui.Style {
                 bg: .Some(l.empty)
+                // Without its edge a design as dark as the panel would melt into it.
+                border_w: 1.0
+                border: .Some(l.edge)
                 radius: 10.0
                 squircle: true
                 clip_children: true

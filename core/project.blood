@@ -110,12 +110,16 @@ pub fn registered(state: str) -> Vec<Project> needs { std.sys.Fs } fails { Probl
     for e in std.sys.Fs.list("$state/projects")? {
         if e.name.starts_with(".") || !e.name.ends_with(".json") { continue }
         let path = "$state/projects/${e.name}"
-        let entry = std.json.decode<Entry>(std.sys.Fs.read_text(path)?) catch {
-            _ => fail problem("$path is not valid. Delete it, then run any easel command in that project's worktree."),
+        // Another command may forget a project while this one looks.
+        let text = std.sys.Fs.read_text(path) catch {
+            std.sys.IoError { kind: .NotFound, .. } => continue,
+            _ => ?,
+        }
+        let entry = std.json.decode<Entry>(text) catch {
+            std.json.Bad { .. } => fail problem("$path is not valid. Delete it, then run any easel command in that project's worktree."),
         }
         let p = Project { id: entry.id, root: entry.root, slug: entry.slug }
         if std.sys.Fs.exists(p.canvas())? { out.push(move p) } else {
-            // Another process may have forgotten it first.
             std.sys.Fs.remove(path) catch { e => if !(e.kind is .NotFound) { fail e } }
         }
     }
@@ -136,7 +140,11 @@ priv fn Project.listed(p: Project) -> Listed needs { std.sys.Fs } fails { std.sy
     if std.sys.Fs.exists("${p.root}/.git")? { l.branch = open_worktree(p.root)?.branch()? }
     for e in std.sys.Fs.list(p.dir())? {
         if e.name.starts_with(".") { continue }
-        let at = std.sys.Fs.stat("${p.dir()}/${e.name}")?.modified.ns / 1_000_000_000
+        let file = std.sys.Fs.stat("${p.dir()}/${e.name}") catch {
+            std.sys.IoError { kind: .NotFound, .. } => continue,
+            _ => ?,
+        }
+        let at = file.modified.ns / 1_000_000_000
         if at > l.changed { l.changed = at }
     }
     l

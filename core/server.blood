@@ -31,7 +31,7 @@ pub struct Shot {
     pub notes: Vec<str> = []
 }
 
-@derive(std.Json)
+@derive(Copy, std.Json)
 struct Health { ok: bool }
 @derive(std.Json)
 struct Refusal { error: str }
@@ -53,6 +53,7 @@ pub const LOCAL_HTTP: http.ClientFetchConfig = http.ClientFetchConfig { allow_ht
 
 pub fn base_url() -> str needs { std.sys.Env } { "http://127.0.0.1:${std.sys.Env.var("EASEL_PORT") ?? DEFAULT_PORT}" }
 
+@derive(Copy)
 enum Health.State { Up, Down, Stranger }
 
 priv fn health(url: str) -> Health.State needs { http.Client } {
@@ -60,9 +61,10 @@ priv fn health(url: str) -> Health.State needs { http.Client } {
     let answer = http.Client.execute(req) catch {
         http.ClientError.Request { kind: .Connect { .. }, .. } => return .Down,
         http.ClientError.Request { kind: .Timeout { .. }, .. } => return .Down,
-        _ => return .Stranger,
+        // Anything that takes the connection but does not speak like Easel is not Easel.
+        http.ClientError.Request { .. } | http.ClientError.Response { .. } => return .Stranger,
     }
-    let ok = answer.json<Health>() catch { _ => return .Stranger }
+    let ok = answer.json<Health>() catch { http.ClientError.Request { .. } | http.ClientError.Response { .. } => return .Stranger }
     if ok.ok { .Up } else { .Down }
 }
 

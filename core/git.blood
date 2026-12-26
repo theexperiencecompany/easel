@@ -14,7 +14,7 @@ pub fn find_worktree(from: str) -> Option<Worktree> needs { std.sys.Fs } fails {
     let dir = from.clone()
     loop {
         if std.sys.Fs.exists("$dir/.git")? { return .Some(open_worktree(dir)?) }
-        let up = std.path.parent(dir) catch { _ => return .None }
+        let up = std.path.parent(dir) catch { std.NotFound => return .None }
         if up == dir { return .None }
         dir = up
     }

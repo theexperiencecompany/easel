@@ -1,0 +1,38 @@
+#!/bin/bash
+# Builds Easel from this folder and puts the `easel` command on this machine. Run it again after an update.
+# EASEL_DIR moves ~/.easel and EASEL_BIN_DIR moves ~/.local/bin.
+set -euo pipefail
+cd "$(dirname "$0")"
+here="$(pwd -P)"
+state="${EASEL_DIR:-$HOME/.easel}"
+bin="${EASEL_BIN_DIR:-$HOME/.local/bin}"
+link="$bin/easel"
+blood="${BLOOD:-$HOME/.blood/bin/blood}"
+
+stop() { echo "install.sh: $1" >&2; exit 1; }
+
+[ -x "$blood" ] || stop "Blood is missing at $blood. Install it from https://github.com/anomalyco/blood, or set BLOOD to where it is."
+command -v node >/dev/null || stop "Node is missing. Install Node 24 or newer."
+node="$(node -p process.execPath)"
+[ "$("$node" -p 'process.versions.node.split(".")[0]')" -ge 24 ] || stop "Node $("$node" --version) is too old. Install Node 24 or newer."
+
+# Ours is a link into this folder, or into the folder an earlier install recorded.
+if [ -e "$link" ] || [ -L "$link" ]; then
+    target="$(readlink "$link" || true)"
+    if [ "$target" != "$here/build/easel" ] && { [ ! -f "$state/home" ] || [ "$target" != "$(cat "$state/home")/build/easel" ]; }; then
+        stop "$link is something else, so it was left alone. Move it away, or set EASEL_BIN_DIR to another folder on PATH."
+    fi
+fi
+
+mkdir -p build "$state" "$bin"
+npm ci --no-audit --no-fund
+npm run build
+"$blood" build easel.cli.main -o build/easel
+bash app/build.sh
+
+echo "$here" > "$state/home"
+echo "$node" > "$state/node"
+ln -sfn "$here/build/easel" "$link"
+
+echo "Installed. In a codebase, run: easel guide"
+case ":$PATH:" in *":$bin:"*) ;; *) echo "$bin is not on PATH yet. Add it to use the easel command." ;; esac

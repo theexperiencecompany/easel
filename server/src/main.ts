@@ -5,6 +5,7 @@ import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import type { ReadableStream as WebStream } from "node:stream/web";
 import { setFlagsFromString } from "node:v8";
+import { runInNewContext } from "node:vm";
 import type { Annotation } from "agentation";
 import { Comments } from "./comments.ts";
 import { serveLibrary } from "./deps.ts";
@@ -18,10 +19,13 @@ import { compileError, framePage, openWorkspace, workspaceFor } from "./workspac
 
 // Compiling makes a lot of short-lived text. A small young heap returns it sooner, at no measured cost in speed.
 setFlagsFromString("--max-semi-space-size=4");
+setFlagsFromString("--expose-gc");
+const collectGarbage = runInNewContext("gc") as () => void;
 
 const WAIT_MS = 50_000;
+const QUIET_MS = 3000;
 const PICTURE_DELAY_MS = 1200;
-const EXIT_AFTER_IDLE_MS = 30 * 60_000;
+const EXIT_AFTER_IDLE_MS = 10 * 60_000;
 const PAGES = path.join(HOME, "canvas/dist");
 const TYPES: Record<string, string> = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".png": "image/png", ".jpg": "image/jpeg", ".woff2": "font/woff2", ".svg": "image/svg+xml" };
 
@@ -32,9 +36,13 @@ const comments = new Map<string, Comments>();
 const missing = new Map<string, Map<string, Set<string>>>();
 const pictureTimers = new Map<string, NodeJS.Timeout>();
 let lastRequest = Date.now();
+let quiet: NodeJS.Timeout | undefined;
 
 const http = createServer((req, res) => {
   lastRequest = Date.now();
+  // Node keeps compile garbage until it needs the room. Hand it back once the page has what it asked for.
+  clearTimeout(quiet);
+  quiet = setTimeout(collectGarbage, QUIET_MS);
   handle(req, res).catch((error: unknown) => {
     if (!(error instanceof UserError)) console.error(new Date().toISOString(), req.method, req.url, error);
     if (res.headersSent) return res.end();

@@ -16,7 +16,7 @@ const ADAPTERS: Adapter[] = [gaia];
 const RUNTIME = path.join(HOME, "server/runtime");
 const BOOT = readFileSync(path.join(RUNTIME, "boot.js"), "utf8");
 const ENTRY = "\0easel-frame:";
-const IDLE_MS = 15 * 60_000;
+const IDLE_MS = 5 * 60_000;
 const NEXT = ["dynamic", "error", "image", "link", "navigation", "script", "font/google", "font/local"];
 
 /** One worktree's compiler. It compiles only what a design imports, when a page asks for it. */

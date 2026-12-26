@@ -18,10 +18,13 @@ static const CGFloat kShotScale = 2.0;
 static NSString *const kCopies[] = {@"l", @"m", @"s"};
 static const double kShares[] = {0.5, 0.5, 0.25};
 static const double kJpegQuality = 0.85;
+static const NSSize kRenderSize = {1440, 900};
 static const NSTimeInterval kFirstRetry = 0.1;
 static const NSTimeInterval kLastRetry = 5;
 // How long the canvas stays loaded behind Home, so going back and forth is instant.
 static const NSTimeInterval kUnloadAfter = 90;
+// How long after its last picture the picture page starts over, to give back what the designs left.
+static const NSTimeInterval kFreshAfter = 30;
 
 static NSMutableArray<NSString *> *g_news;
 static int g_pipe[2] = {-1, -1};
@@ -241,12 +244,14 @@ static void start_server(void) {
 @property (nonatomic, copy) NSString *wanted;
 @property (nonatomic) BOOL loaded;
 @property (nonatomic) BOOL gone;
+@property (nonatomic) NSUInteger snaps;
 @property (nonatomic) NSTimeInterval wait;
 @end
 
 @interface WKWebView (EaselPrivate)
 - (void)_setOverrideDeviceScaleFactor:(CGFloat)scale;
 - (void)_setWindowOcclusionDetectionEnabled:(BOOL)on;
+- (void)_killWebContentProcessAndResetState;
 @end
 
 @implementation EaselPage
@@ -304,6 +309,17 @@ static void start_server(void) {
     }
 }
 
+// Hundreds of designs leave hundreds of megabytes in the page's process, which WebKit keeps.
+- (void)freshenLater {
+    NSUInteger now = ++self.snaps;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(kFreshAfter * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        if (now != self.snaps || ![self.view respondsToSelector:@selector(_killWebContentProcessAndResetState)]) return;
+        [self.view _killWebContentProcessAndResetState];
+        [self.hidden setContentSize:kRenderSize];
+        [self go:self.url];
+    });
+}
+
 - (void)webViewWebContentProcessDidTerminate:(WKWebView *)view { [self go:self.url]; }
 
 - (void)webView:(WKWebView *)view decidePolicyForNavigationAction:(WKNavigationAction *)action
@@ -332,7 +348,10 @@ static void start_server(void) {
 - (void)userContentController:(WKUserContentController *)c didReceiveScriptMessage:(WKScriptMessage *)message {
     NSDictionary *m = message.body;
     if (![m isKindOfClass:NSDictionary.class]) return;
-    if ([m[@"type"] isEqual:@"snap"]) snap(self.view, m);
+    if ([m[@"type"] isEqual:@"snap"]) {
+        snap(self.view, m);
+        if (self.hidden) [self freshenLater];
+    }
     if ([m[@"type"] isEqual:@"size"] && self.hidden) {
         NSSize size = NSMakeSize(MAX(1, [m[@"width"] doubleValue]), MAX(1, [m[@"height"] doubleValue]));
         [self.hidden setContentSize:size];
@@ -494,9 +513,8 @@ void easel_show(const uint8_t *base, size_t base_len, const uint8_t *project, si
 // take neither clicks nor focus.
 void easel_render(const uint8_t *url, size_t url_len) {
     if (g_render) return;
-    NSRect frame = NSMakeRect(-30000, -30000, 1440, 900);
-    g_render = [[EaselPage alloc] initWithFrame:NSMakeRect(0, 0, 1440, 900)];
-    NSWindow *w = [[NSWindow alloc] initWithContentRect:frame styleMask:NSWindowStyleMaskBorderless backing:NSBackingStoreBuffered defer:NO];
+    g_render = [[EaselPage alloc] initWithFrame:(NSRect){NSZeroPoint, kRenderSize}];
+    NSWindow *w = [[NSWindow alloc] initWithContentRect:(NSRect){{-30000, -30000}, kRenderSize} styleMask:NSWindowStyleMaskBorderless backing:NSBackingStoreBuffered defer:NO];
     w.releasedWhenClosed = NO;
     w.alphaValue = 0;
     w.ignoresMouseEvents = YES;
