@@ -10,13 +10,15 @@ const NEVER_CAME_BACK = "It never finished drawing";
 export const COVER = "cover";
 const COVER_FRAME: Frame = { width: 1280, height: 800, theme: "dark" };
 const TIMEOUT_MS = 15_000;
+/** Components never need long. One that hangs stops all others until it is given up. */
+const COMPONENTS_TIMEOUT_MS = 5000;
 /** Components drawn at once. More gain little: by then most of the time is drawing them. */
 const TOGETHER = 16;
 /** One job is drawn while the next one loads. */
 const AT_ONCE = 2;
 
 type Wanted = { project: Project; frame: string; settings: Frame };
-type Job = { id: string; startedAt: number; wanted: Wanted[]; png: boolean; broken: Results; /** The picture page it was sent to. */ page: number };
+type Job = { id: string; startedAt: number; /** When it was ready to send, after the server's own share. */ sentAt: number; workedOnFrom: number; wanted: Wanted[]; png: boolean; broken: Results; /** The picture page it was sent to. */ page: number };
 export type Result = { height: number } | { error: string };
 type Results = Record<string, Result>;
 type Taken = (project: Project, frame: string, result: Result, png: boolean) => void;
@@ -75,7 +77,7 @@ export class Pictures {
     this.#running = this.#running.filter((other) => other !== job);
     if (this.#retryAlone(job, results)) return this.#next();
     const failed = job.wanted.filter(({ frame }) => "error" in (results[frame] ?? { error: "" })).length;
-    console.log(`${job.wanted[0]?.project.slug}/${job.wanted[0]?.frame}: ${job.wanted.length} in ${Date.now() - job.startedAt} ms${failed ? `, ${failed} failed` : ""}`);
+    console.log(`${job.wanted[0]?.project.slug}/${job.wanted[0]?.frame}: ${job.wanted.length} in ${Date.now() - job.startedAt} ms, ${job.sentAt - job.startedAt} of it here${failed ? `, ${failed} failed` : ""}`);
     for (const { project, frame } of job.wanted) {
       this.#suspects.delete(`${project.id}/${frame}`);
       const result = results[frame] ?? { error: "The renderer did not answer for this one" };
@@ -147,10 +149,27 @@ export class Pictures {
     const wanted = asked ?? seen?.wanted;
     if (!wanted) return;
     // Agents look at the PNG. For the canvas the smaller ones do, and they are four times quicker to write.
-    const job: Job = { id: randomUUID(), startedAt: Date.now(), wanted, png: seen?.png ?? true, broken: {}, page: this.#page };
+    const job: Job = { id: randomUUID(), startedAt: Date.now(), sentAt: 0, workedOnFrom: Date.now(), wanted, png: seen?.png ?? true, broken: {}, page: this.#page };
     this.#running.push(job);
     this.#start(job).catch((error: unknown) => this.#fail(job, error instanceof Error ? error.message : String(error)));
     this.#next();
+  }
+
+  /** Gives a job up when it takes too long. The clock runs from when the page can work on it, not while it waits behind another. */
+  #watch(job: Job) {
+    const limit = job.wanted[0]?.settings.component ? COMPONENTS_TIMEOUT_MS : TIMEOUT_MS;
+    const check = () => {
+      if (!this.#running.includes(job)) return;
+      if (this.#running[0] !== job) job.workedOnFrom = Date.now();
+      if (Date.now() - job.workedOnFrom >= limit) return this.#fail(job, `${NEVER_CAME_BACK}, after ${limit / 1000} s`);
+      setTimeout(check, 250).unref();
+    };
+    check();
+  }
+
+  /** Whether everything asked for is done. */
+  get isIdle(): boolean {
+    return this.#running.length === 0 && this.#asked.length === 0 && this.#seen.size === 0;
   }
 
   #isRunning = (project: Project, frame: string) => this.#running.some(({ wanted }) => wanted.some((other) => other.project.id === project.id && other.frame === frame));
@@ -196,8 +215,9 @@ export class Pictures {
     job.broken = broken;
     const needs = await workspace.still.needs(job.wanted.flatMap(({ settings: { component } }) => (component ? [path.join(project.root, component.file)] : [])));
     const url = frame === COVER ? `/canvas/${project.id}?cover` : `/frame/${project.id}/${settings.component ? GALLERY : frame}?theme=${settings.theme}&still`;
+    job.sentAt = job.workedOnFrom = Date.now();
     this.#hub.send(RENDERER, { job: job.id, url, frame, width: settings.width, height: settings.height, path: file, items: settings.component ? items : null, needs, png: job.png });
-    setTimeout(() => this.#fail(job, `${NEVER_CAME_BACK}, after ${TIMEOUT_MS / 1000} s`), TIMEOUT_MS).unref();
+    this.#watch(job);
   }
 
   /** The renderer's answer, with what was never sent added. */

@@ -349,11 +349,10 @@ export class TypeReader {
     const named = target?.type === "TSTypeQuery" ? target.exprName.name : undefined;
     // Next's link is a package, and a link without an address throws.
     if (named && file.imports.get(named)?.from === "next/link") return { kind: "object", fields: { href: { schema: { kind: "string" }, optional: false }, children: { schema: { kind: "node" }, optional: false } } };
-    const value = named ? this.#findValue(file, named) : null;
-    if (named && !value) {
-      const declared = this.#packaged(file, named, "values");
-      const props = declared && this.#declaredProps(declared.node);
-      if (declared && props) return { kind: "object", fields: this.#look(this.#schema({ file: declared.file, node: props }, new Map(), 1, [])) };
+    const value = named ? (this.#findValue(file, named) ?? this.#packaged(file, named, "values")) : null;
+    if (value?.file.path.includes("/node_modules/")) {
+      const props = this.#declaredProps(value.node);
+      return props ? { kind: "object", fields: this.#look(this.#schema({ file: value.file, node: props }, new Map(), 1, [])) } : NOTHING;
     }
     const found = value && this.#component(value.file, value.node);
     return found?.props ? this.#schema(found.props, new Map(), 1, []) : { kind: "object", fields: {} };

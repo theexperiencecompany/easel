@@ -92,11 +92,14 @@ const rank = (name: string, values: Value[]) => {
 
 /** Props with a short list of values, such as a status. The first value of each is the typical one. */
 function choices(fields: Fields): [string, Value[]][] {
-  return Object.entries(fields).flatMap(([name, { schema }]): [string, Value[]][] => {
+  return Object.entries(shown(fields)).flatMap(([name, { schema }]): [string, Value[]][] => {
     if (schema.kind === "boolean" && STATE.test(name)) return [[name, OPEN.test(name) ? [true, false] : [false, true]]];
     return schema.kind === "literal" && schema.values.length > 1 ? [[name, schema.values]] : [];
   }).sort(([a, some], [b, other]) => rank(a, some) - rank(b, other));
 }
+
+/** `asChild` hands the look to the one element given as a child, which made-up content is not. */
+const shown = ({ asChild, ...fields }: Fields): Fields => fields;
 
 /** Whether any prop holds something of this kind, however deep. */
 function holds(schema: Schema, wanted: (schema: Schema, name: string) => boolean, name = "", depth = 0): boolean {
@@ -119,6 +122,7 @@ const isList = (schema: Schema) => schema.kind === "array" || schema.kind === "s
  */
 function variations(fields: Fields): { listed: Variation[]; varies: boolean } {
   const chosen = choices(fields);
+  const own = Object.entries(shown(fields)).filter(([name]) => !chosen.some(([each]) => each === name));
   const typical: [string, Value][] = chosen.map(([name, values]) => [name, values[0] as Value]);
   const listed: Variation[] = [{ style: "typical", set: typical, label: "typical" }];
   for (const [name, values] of chosen) {
@@ -127,10 +131,10 @@ function variations(fields: Fields): { listed: Variation[]; varies: boolean } {
       listed.push({ style: "typical", set: typical.map(([each, usual]) => [each, each === name ? value : usual]), label });
     }
   }
-  const content: Schema = { kind: "object", fields: Object.fromEntries(Object.entries(fields).filter(([name]) => !chosen.some(([each]) => each === name))) };
+  const content: Schema = { kind: "object", fields: Object.fromEntries(own) };
   const text = holds(content, isText);
   const lists = holds(content, isList);
-  const optional = Object.entries(fields).some(([name, field]) => field.optional && field.schema.kind !== "function" && field.schema.kind !== "external" && !chosen.some(([each]) => each === name));
+  const optional = own.some(([, field]) => field.optional && field.schema.kind !== "function" && field.schema.kind !== "external");
   if (optional) listed.push({ style: "minimal", set: typical, label: "minimal" });
   if (text) listed.push({ style: "long text", set: typical, label: "long text" });
   if (lists) listed.push({ style: "empty lists", set: typical, label: "empty lists" });
@@ -154,7 +158,8 @@ export function describeVariation(fields: Fields, seed: number): string {
 export function makeProps(fields: Fields, seed: number): Record<string, unknown> {
   const listed = variations(fields).listed[seed];
   const set = listed?.set ?? choices(fields).map(([name, values]): [string, Value] => [name, values[seed % values.length] as Value]);
-  return makeObject(fields, new Maker(`${seed}`, listed?.style ?? "random"), 0, new Map(set));
+  // A choice's picture differs from the typical one in that choice only, so it is made from the same numbers.
+  return makeObject(fields, new Maker(listed?.style === "typical" ? "0" : `${seed}`, listed?.style ?? "random"), 0, new Map(set));
 }
 
 export const makeAnswer = (schema: Schema, seed: number, name: string): unknown => new Maker(`${seed}/${name}`, ANSWER_STYLES[seed] ?? "random").make(schema, name, 1);
@@ -163,7 +168,7 @@ function makeObject(fields: Fields, maker: Maker, depth: number, chosen?: Map<st
   const made: Record<string, unknown> = {};
   for (const [name, { schema, optional }] of Object.entries(fields)) {
     if (name === "asChild") continue;
-    else if (chosen?.has(name)) made[name] = chosen.get(name);
+    if (chosen?.has(name)) made[name] = chosen.get(name);
     else if (optional && !known(schema)) continue;
     else if (!optional || maker.keepsOptional(depth)) made[name] = maker.make(schema, name, depth + 1);
   }
@@ -214,7 +219,8 @@ class Maker {
         const { returns } = schema;
         return () => (returns.kind === "nothing" ? undefined : this.make(returns, name, depth + 1));
       }
-      case "node": return this.#text(name === "children" ? "label" : name);
+      // An icon is drawn by a component, and its address would show as words.
+      case "node": return /icon$/i.test(name) ? null : this.#text(name === "children" ? "label" : name);
       case "component": return Placeholder;
       case "date": return new Date(this.#time());
       case "ref": return { current: null };

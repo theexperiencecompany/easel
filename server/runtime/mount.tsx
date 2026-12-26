@@ -17,6 +17,8 @@ declare global {
     settle(quiet: number): Promise<void>;
     /** In a gallery: starts loading what is drawn next. */
     preload?(urls: string[]): void;
+    /** In a gallery: resolves once the code of these is there. */
+    load?(items: Item[]): Promise<void>;
     /** In a gallery: draws these components and resolves with the page's full height. */
     draw?(items: Item[]): Promise<number>;
     /** In a gallery: where each one is, once the page has that height. */
@@ -49,9 +51,10 @@ export function mount(Design: ComponentType, Providers: ComponentType<{ children
 }
 
 const DESIGN_QUIET_MS = 300;
-const COMPONENT_QUIET_MS = 40;
-const COMPONENT_PATIENCE_MS = 500;
-const COMPONENT_LONGEST_MS = 1500;
+const COMPONENT_QUIET_MS = 32;
+/** Animations are already at their end in pictures. What still moves after this runs on a timer and never stops. */
+const COMPONENT_PATIENCE_MS = 120;
+const COMPONENT_LONGEST_MS = 600;
 const COMPONENT_PADDING = 16;
 
 /** One real component with its made-up props. */
@@ -85,6 +88,8 @@ export function gallery(Providers: ComponentType<{ children: ReactNode }>) {
     for (const url of urls) known.add(url);
     document.head.append(...links);
   };
+
+  __EASEL__.load = async (items: Item[]) => void (await Promise.allSettled(items.map(({ url }) => import(url))));
 
   __EASEL__.draw = async (items: Item[]) => {
     for (const { root, place } of places) { root.unmount(); place.remove(); }

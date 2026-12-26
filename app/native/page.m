@@ -1,7 +1,7 @@
 // The web views: the canvas in a tab, and the hidden page that draws designs for pictures.
 #import "easel.h"
 #import <QuartzCore/QuartzCore.h>
-#include <malloc/malloc.h>
+#include <libproc.h>
 
 static const NSTimeInterval kFirstRetry = 0.1, kLastRetry = 5;
 // While Home is on screen the canvas gives its page back after this. It comes back in a moment, where it was.
@@ -14,6 +14,10 @@ static const NSTimeInterval kRestAfter = 5;
 // A design can loop for ever and take its page along. How often a page is asked whether it still
 // answers, and how long it may take before it is started over.
 static const NSTimeInterval kAskEvery = 2, kRenderPatience = 6, kCanvasPatience = 10;
+// One component can take gigabytes within seconds. How often the memory of the picture page is looked
+// at while it works, and the most it may have.
+static const NSTimeInterval kWeighEvery = 0.25;
+static const double kMostMegabytes = 900;
 static const NSSize kRenderSize = {1440, 900};
 static const CGFloat kShotScale = 2;
 // Pictures wait while the person moves the canvas, which halves its frames otherwise: until it has
@@ -35,6 +39,7 @@ static bool is_web(NSURL *url) { return [@[ @"http", @"https", @"mailto" ] conta
 - (void)_setOverrideDeviceScaleFactor:(CGFloat)scale;
 - (void)_setWindowOcclusionDetectionEnabled:(BOOL)on;
 - (void)_killWebContentProcessAndResetState;
+@property (nonatomic, readonly) pid_t _webProcessIdentifier;
 @end
 
 @interface WKPreferences (EaselPrivate)
@@ -74,11 +79,12 @@ static NSTimeInterval g_moved;
 @property (nonatomic) NSURL *url;
 @property (nonatomic) BOOL loaded, dropped;
 @property (nonatomic) NSString *section;  // To go to once the page is there.
-@property (nonatomic) NSString *covered;  // Says how much of the page lies under the lists and the toolbar.
+@property (nonatomic) NSString *covered;  // Says how much of the page lies under the sidebar and the toolbar.
 @property (nonatomic) NSTimeInterval wait;
 @property (nonatomic) NSUInteger jobs;
 @property (nonatomic) NSTimer *asking;
 @property (nonatomic) NSTimeInterval asked;  // When the question that is still open was put, or 0.
+@property (nonatomic) NSTimer *weighing;
 @property (nonatomic) id<NSObject> awake;  // Held while the picture page works, or macOS puts an app in the background to sleep.
 @end
 
@@ -109,7 +115,7 @@ static NSTimeInterval g_moved;
 }
 
 - (void)cover:(NSEdgeInsets)by {
-    NSString *js = [NSString stringWithFormat:@"for (const [k, v] of [['left', %.0f], ['top', %.0f], ['right', %.0f]]) document.documentElement.style.setProperty('--covered-' + k, v + 'px')", by.left, by.top, by.right];
+    NSString *js = [NSString stringWithFormat:@"for (const [k, v] of [['left', %.0f], ['top', %.0f]]) document.documentElement.style.setProperty('--covered-' + k, v + 'px')", by.left, by.top];
     if ([js isEqualToString:self.covered]) return;
     self.covered = js;
     if (self.loaded) return [self.view evaluateJavaScript:js completionHandler:nil];
@@ -160,19 +166,34 @@ static NSTimeInterval g_moved;
 // Hundreds of designs leave hundreds of megabytes in the page's process, which WebKit keeps.
 - (void)work {
     NSUInteger now = ++self.jobs;
-    if (!self.awake) self.awake = [NSProcessInfo.processInfo beginActivityWithOptions:NSActivityUserInitiatedAllowingIdleSystemSleep reason:@"Taking pictures of designs"];
+    if (!self.awake) {
+        self.awake = [NSProcessInfo.processInfo beginActivityWithOptions:NSActivityUserInitiatedAllowingIdleSystemSleep reason:@"Taking pictures of designs"];
+        self.weighing = [NSTimer scheduledTimerWithTimeInterval:kWeighEvery repeats:YES block:^(NSTimer *t) { [self weigh]; }];
+    }
     later(kRestAfter, ^{
         if (now != self.jobs || !self.awake) return;
         [NSProcessInfo.processInfo endActivity:self.awake];
         self.awake = nil;
-        // Hands back what `malloc` kept while the pictures were written.
-        malloc_zone_pressure_relief(NULL, 0);
+        [self.weighing invalidate];
+        self.weighing = nil;
     });
     later(kFreshAfter, ^{
         if (now != self.jobs) return;
         note(@"the picture page starts over to free its memory");
         [self startOver];
     });
+}
+
+// Ends a page that takes too much. The server then draws what it was drawing one by one, so only
+// the component that did it goes without a picture.
+- (void)weigh {
+    struct rusage_info_v4 use;
+    pid_t pid = [self.view respondsToSelector:@selector(_webProcessIdentifier)] ? self.view._webProcessIdentifier : 0;
+    if (pid <= 0 || proc_pid_rusage(pid, RUSAGE_INFO_V4, (rusage_info_t *)&use) != 0) return;
+    double megabytes = use.ri_phys_footprint / 1048576.0;
+    if (megabytes < kMostMegabytes) return;
+    note([NSString stringWithFormat:@"%@ took %.0f MB and starts over", self.url.path, megabytes]);
+    [self startOver];
 }
 
 // Whether the page has any reason not to answer: it is out of sight, or not there yet.
@@ -207,8 +228,9 @@ static NSTimeInterval g_moved;
 // WebKit's own name for this, which unlike the public one says why: 0 too much memory, 1 too much
 // processor time, 2 asked for by the app, 3 a crash, 4 too many crashes in a row.
 - (void)_webView:(WKWebView *)view webContentProcessDidTerminateWithReason:(NSInteger)reason {
+    if (reason == 2) return;
     note([NSString stringWithFormat:@"the process of %@ ended, reason %ld", self.url.path, (long)reason]);
-    if (reason != 2) [self load];
+    [self load];
 }
 
 - (void)webView:(WKWebView *)view decidePolicyForNavigationAction:(WKNavigationAction *)action
@@ -237,6 +259,8 @@ static NSTimeInterval g_moved;
 
 - (void)draw:(NSDictionary *)m since:(NSTimeInterval)asked {
     [self work];
+    // The page has nothing left to do and asks for a new process, before what designs leave behind piles up.
+    if ([m[@"type"] isEqual:@"restart"]) return [self startOver];
     NSTimeInterval now = CACurrentMediaTime();
     if (now - g_moved < kStill && now - asked < kLongestWait) return later(kStill / 3, ^{ [self draw:m since:asked]; });
     if ([m[@"type"] isEqual:@"snaps"]) snaps(self.view, m);
@@ -285,7 +309,9 @@ void go_to_section(NSString *title) { [g_canvas.web goToSection:title]; }
     [self.view addSubview:page];
     [NSLayoutConstraint activateConstraints:@[
         [page.topAnchor constraintEqualToAnchor:self.view.topAnchor], [page.bottomAnchor constraintEqualToAnchor:self.view.bottomAnchor],
-        [page.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor], [page.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor],
+        [page.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor],
+        // Under the sidebar and the toolbar, but only up to the section list.
+        [page.trailingAnchor constraintEqualToAnchor:self.view.safeAreaLayoutGuide.trailingAnchor],
     ]];
     [self viewDidLayout];
     [self.web load];

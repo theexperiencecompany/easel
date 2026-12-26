@@ -325,6 +325,8 @@ function coverSoon(project: Project) {
   clearTimeout(coverTimers.get(project.id));
   coverTimers.set(project.id, setTimeout(() => {
     coverTimers.delete(project.id);
+    // It needs a page of its own, and would cost the others the one they share. So it waits for its turn at the end.
+    if (hub.has(RENDERER) && !pictures.isIdle) return coverSoon(project);
     if (hub.has(RENDERER)) pictures.take(project, COVER).catch((error: unknown) => console.error(project.id, error));
   }, COVER_DELAY_MS));
 }

@@ -78,22 +78,45 @@ static bool is_solid(const vImage_Buffer *px) {
     return true;
 }
 
-// Writes one piece. The full picture goes last: once it is there, all are.
-static NSString *write_piece(const vImage_Buffer *full, NSString *path, bool small) {
-    NSString *stem = path.stringByDeletingPathExtension, *wrong = nil;
-    vImage_Buffer from = *full;
-    void *held = NULL;
-    for (int i = 0; i < 3 && !wrong; i++) {
+// Room for the three copies of a piece and for vImage to work in. It comes straight from the system
+// and goes straight back: what `malloc` is given of this size it keeps for itself, a hundred megabytes in all.
+typedef struct { uint8_t *at; size_t size; } Room;
+
+static size_t size_of_copies(size_t w, size_t h) {
+    size_t all = 0;
+    for (int i = 0; i < 3; i++) {
+        w = MAX(1u, w / kShrink[i]);
+        h = MAX(1u, h / kShrink[i]);
+        all += w * h * 4;
+    }
+    return all;
+}
+
+static size_t size_of_work(size_t w, size_t h) {
+    ssize_t most = 0;
+    vImage_Buffer from = {.width = w, .height = h, .rowBytes = w * 4};
+    for (int i = 0; i < 3; i++) {
         vImage_Buffer to = {.width = MAX(1u, from.width / kShrink[i]), .height = MAX(1u, from.height / kShrink[i])};
         to.rowBytes = to.width * 4;
-        to.data = malloc(to.rowBytes * to.height);
-        vImage_Error failed = to.data ? vImageScale_ARGB8888(&from, &to, NULL, kvImageDoNotTile) : kvImageMemoryAllocationError;
-        free(held);
-        held = to.data;
+        most = MAX(most, vImageScale_ARGB8888(&from, &to, NULL, kvImageDoNotTile | kvImageGetTempBufferSize));
+        from = to;
+    }
+    return (size_t)most;
+}
+
+// Writes one piece. The full picture goes last: once it is there, all are.
+static NSString *write_piece(const vImage_Buffer *full, NSString *path, bool small, Room room) {
+    NSString *stem = path.stringByDeletingPathExtension, *wrong = nil;
+    vImage_Buffer from = *full;
+    uint8_t *work = room.at + size_of_copies(full->width, full->height), *next = room.at;
+    for (int i = 0; i < 3 && !wrong; i++) {
+        vImage_Buffer to = {.data = next, .width = MAX(1u, from.width / kShrink[i]), .height = MAX(1u, from.height / kShrink[i])};
+        to.rowBytes = to.width * 4;
+        next += to.rowBytes * to.height;
+        vImage_Error failed = vImageScale_ARGB8888(&from, &to, work, kvImageDoNotTile);
         from = to;
         wrong = failed ? @"could not shrink the picture" : write_image(&to, true, [stem stringByAppendingFormat:@".%@.jpg", kCopies[i]], UTTypeJPEG);
     }
-    free(held);
     if (wrong || small) return wrong;
     return write_image(full, is_solid(full), path, UTTypePNG);
 }
@@ -128,15 +151,25 @@ static NSString *write_pieces(CGImageRef image, CGFloat scale, NSArray<EaselPiec
     for (EaselPiece *p in pieces) [folders addObject:p.path.stringByDeletingLastPathComponent];
     for (NSString *dir in folders) [NSFileManager.defaultManager createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:nil];
 
+    size_t tallest = 1;
+    for (EaselPiece *p in pieces) tallest = MAX(tallest, MIN(h, (size_t)lround(p.height * scale)));
     NSMutableArray<NSString *> *wrongs = [NSMutableArray new];
     __block atomic_size_t next = 0;
     dispatch_apply(MIN(fast_cores(), pieces.count), dispatch_get_global_queue(kUrgency, 0), ^(size_t worker) {
+        // The work a scale needs grows with its size, so what the tallest piece needs does for all.
+        Room room = {.size = size_of_copies(w, tallest) + size_of_work(w, tallest)};
+        room.at = mmap(NULL, room.size, PROT_READ | PROT_WRITE, MAP_ANON | MAP_PRIVATE, -1, 0);
+        if (room.at == MAP_FAILED) {
+            @synchronized(wrongs) { [wrongs addObject:@"there is no memory for the pictures"]; }
+            return;
+        }
         for (size_t i; (i = atomic_fetch_add(&next, 1)) < pieces.count;) @autoreleasepool {
             size_t top = MIN(h - 1, (size_t)lround(pieces[i].y * scale)), rows = MAX(1u, MIN(h - top, (size_t)lround(pieces[i].height * scale)));
-            vImage_Buffer piece = {.data = px + top * row, .width = w, .height = rows, .rowBytes = row};
-            NSString *wrong = write_piece(&piece, pieces[i].path, pieces[i].small);
+            vImage_Buffer piece = {.data = px + top * row, .width = w, .height = MIN(rows, tallest), .rowBytes = row};
+            NSString *wrong = write_piece(&piece, pieces[i].path, pieces[i].small, room);
             if (wrong) @synchronized(wrongs) { [wrongs addObject:wrong]; }
         }
+        munmap(room.at, room.size);
     });
     munmap(px, row * h);
     return wrongs.firstObject;

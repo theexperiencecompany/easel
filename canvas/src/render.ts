@@ -1,3 +1,4 @@
+import { log } from "./log.ts";
 import { listen } from "./listen.ts";
 import { onDesignMessage } from "./messages.ts";
 import { resizeView, restartPage, snapPieces } from "./native.ts";
@@ -5,7 +6,7 @@ import { resizeView, restartPage, snapPieces } from "./native.ts";
 type Item = { frame: string; path: string; url: string };
 /** `items` are components drawn together in a gallery page. Otherwise the job is one design with a page of its own. */
 type Job = { job: string; url: string; width: number; height: number | null; frame: string; path: string; items: Item[] | null; /** Every file the items are made of. */ needs: string[]; png: boolean };
-type Gallery = { preload(urls: string[]): void; draw(items: Item[]): Promise<number>; pieces(): { pieces: { frame: string; y: number; height: number }[]; redo: string[]; failed: Record<string, string> } };
+type Gallery = { load(items: Item[]): Promise<void>; preload(urls: string[]): void; draw(items: Item[]): Promise<number>; pieces(): { pieces: { frame: string; y: number; height: number }[]; redo: string[]; failed: Record<string, string> } };
 /** By frame: the height of what was drawn, or why it was not. */
 type Results = Record<string, { height: number } | { error: string }>;
 
@@ -53,21 +54,26 @@ export function startRenderer(root: HTMLElement) {
 }
 
 async function drawTogether(pages: Pages, { job, url, width, height, png, needs }: Job, items: Item[]): Promise<Results> {
+  const started = performance.now();
   const frame = await pages.gallery(url, items.length);
   pages.preload(url, needs);
   const { __EASEL__: gallery } = frame.contentWindow as unknown as { __EASEL__: Gallery };
   const results: Results = {};
+  /** Where the time of a batch goes, for the log. */
+  const spent = { page: performance.now() - started, load: 0, draw: 0, size: 0, snap: 0 };
+  const timed = async <T>(what: keyof typeof spent, work: Promise<T>) => { const from = performance.now(); const result = await work; spent[what] += performance.now() - from; return result; };
   const queue = [items];
   for (let batch = queue.shift(); batch; batch = queue.shift()) {
     await size(frame, width, height ?? VIEW_HEIGHT);
-    const full = await gallery.draw(batch);
+    await timed("load", gallery.load(batch));
+    const full = await timed("draw", gallery.draw(batch));
     if (full > MAX_HEIGHT && batch.length > 1) {
       queue.unshift(batch.slice(0, batch.length >> 1), batch.slice(batch.length >> 1));
       continue;
     }
     const tall = Math.min(full, MAX_HEIGHT);
-    if (height === null) await size(frame, width, tall);
-    await onScreen();
+    if (height === null) await timed("size", size(frame, width, tall));
+    await timed("size", onScreen());
     const { pieces: found, redo, failed } = gallery.pieces();
     // The page can grow once more after it was measured. What is not fully inside it now gets the page to itself.
     const pieces = found.filter(({ y, height: piece }) => batch.length === 1 || (y >= 0 && y + piece <= tall));
@@ -76,12 +82,13 @@ async function drawTogether(pages: Pages, { job, url, width, height, png, needs 
     const paths = new Map(batch.map((item) => [item.frame, item.path]));
     if (pieces.length > 0) {
       const cut = pieces.map(({ frame: name, y, height: piece }) => ({ y, height: height ?? Math.max(1, Math.min(piece, tall - y, COMPONENT_MOST)), path: paths.get(name) ?? "" }));
-      const error = await snapPieces(`${job}/${queue.length}`, width, tall, cut, png);
+      const error = await timed("snap", snapPieces(`${job}/${queue.length}`, width, tall, cut, png));
       for (const [index, { frame: name }] of pieces.entries()) results[name] = error ? { error } : { height: cut[index]?.height ?? 1 };
     }
     if (batch.length > 1) for (const name of redo) queue.push(batch.filter((item) => item.frame === name));
     else for (const name of redo) results[name] = { error: "The component's file does not load" };
   }
+  log(`batch of ${items.length}: ${Object.entries(spent).map(([what, ms]) => `${what} ${Math.round(ms)}`).join(", ")} ms`);
   return results;
 }
 

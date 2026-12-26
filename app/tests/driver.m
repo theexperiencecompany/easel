@@ -13,6 +13,7 @@
 
 @interface WKWebView (Driver)
 - (void)_setWindowOcclusionDetectionEnabled:(BOOL)on;
+- (void)_killWebContentProcessAndResetState;
 @property (nonatomic, readonly) pid_t _webProcessIdentifier;
 @property (nonatomic, readonly) pid_t _gpuProcessIdentifier;
 @property (nonatomic, readonly) pid_t _networkProcessIdentifier;
@@ -227,6 +228,16 @@ static void run(NSString *line) {
     } else if ([what isEqual:@"back"]) {
         // Out of the person's way, behind every other window.
         [window() orderBack:nil];
+    } else if ([what isEqual:@"no-pictures"]) {
+        // Ends the picture page, so that only the canvas is measured.
+        [web(1) _killWebContentProcessAndResetState];
+    } else if ([what isEqual:@"front"]) {
+        // Over the other windows, without taking the keyboard from the person.
+        [window() orderFrontRegardless];
+    } else if ([what isEqual:@"cover"]) {
+        // The page draws as if it were on screen, wherever the window is.
+        [web(0) _setWindowOcclusionDetectionEnabled:NO];
+        [NSNotificationCenter.defaultCenter postNotificationName:NSWindowDidChangeOcclusionStateNotification object:window()];
     } else if ([what isEqual:@"pos"]) {
         [window() setFrameOrigin:NSMakePoint(x, y)];
     } else if ([what isEqual:@"js"] || [what isEqual:@"js2"]) {
