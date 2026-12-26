@@ -1,5 +1,5 @@
 export type Theme = "dark" | "light";
-export type Frame = { width: number; height: number | null; theme: Theme; label?: string; component?: { file: string; export: string; seed: number } };
+export type Frame = { width: number; height: number | null; theme: Theme; label?: string; /** Set by the catalogue on what it added itself. */ made?: string; component?: { file: string; export: string; seed: number } };
 /** `sharp` when it also exists at twice the size. */
 export type Picture = { at: number; ratio: number; sharp: boolean };
 export type Section = { title: string; group?: string; note?: string; columns: string[][] };

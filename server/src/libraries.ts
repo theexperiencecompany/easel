@@ -28,7 +28,7 @@ export type LibraryBuild = {
 };
 
 /** Change this when build-libraries.ts builds differently, so nothing old is used. */
-const FORMAT = 3;
+const FORMAT = 4;
 const run = promisify(execFile);
 
 /**

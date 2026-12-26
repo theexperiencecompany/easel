@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { CommentBox } from "./CommentBox.tsx";
 import { FrameView } from "./FrameView.tsx";
-import { type Camera, type Canvas, fit, inView, layout } from "./layout.ts";
+import { type Camera, type Canvas, type Section, fit, inView, layout } from "./layout.ts";
 import { onDesignMessage } from "./messages.ts";
 import { frameAt, missingNote, onScreen, Painter, type Scene } from "./painter.ts";
 import { needsSharp } from "./pictures.ts";
@@ -22,6 +22,14 @@ const BOX_GAP = 12;
 const BOX_MARGIN = 16;
 
 
+/** Leaves out components that were put on the canvas by the catalogue and cannot be drawn on their own. Designs always stay: their error is news. */
+function drawable(sections: Section[], frames: Canvas["frames"], failed: Canvas["failed"]): Section[] {
+  return sections.flatMap((section) => {
+    const columns = section.columns.map((column) => column.filter((name) => !(failed[name] && frames[name]?.made))).filter((column) => column.length > 0);
+    return columns.length > 0 ? [{ ...section, columns }] : [];
+  });
+}
+
 /** One project's canvas: a painted surface with the few running designs laid over it. */
 export function Board({ canvas, cover, dataVersion }: { canvas: Canvas; cover: boolean; dataVersion: number }) {
   const view = useRef<HTMLDivElement>(null);
@@ -32,9 +40,10 @@ export function Board({ canvas, cover, dataVersion }: { canvas: Canvas; cover: b
   const [live, setLive] = useState<string[]>([]);
   const [focused, setFocused] = useState<string | null>(null);
   // New pictures bring real heights. They move everything after them, so they count once what is in view is complete.
-  const [heights, setHeights] = useState(canvas.pictures);
+  // Parts that only work inside another component drop out at the same moment.
+  const [known, setKnown] = useState({ pictures: canvas.pictures, failed: canvas.failed });
   const { sections, frames } = canvas;
-  const placed = useMemo(() => layout({ sections, frames, pictures: heights }, measured), [sections, frames, heights, measured]);
+  const placed = useMemo(() => layout({ sections: drawable(sections, frames, known.failed), frames, pictures: known.pictures }, measured), [sections, frames, known, measured]);
   const scene = useRef<Scene>({ canvas, placed, focused, labels: !cover });
   scene.current = { canvas, placed, focused, labels: !cover };
 
@@ -78,7 +87,8 @@ export function Board({ canvas, cover, dataVersion }: { canvas: Canvas; cover: b
     // Pictures are only taken of what someone is looking at, however many designs there are.
     if (wanted.length > 0 || asked.current) void fetch(`/api/projects/${scene.current.canvas.id}/view`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ frames: wanted, sharp }) });
     asked.current = wanted.length > 0;
-    if (wanted.length === 0) setHeights(scene.current.canvas.pictures);
+    const { pictures, failed } = scene.current.canvas;
+    if (wanted.length === 0) setKnown((before) => (before.pictures === pictures && before.failed === failed ? before : { pictures, failed }));
   }, [cover, paint]);
 
   const { camera, attachFrame, show } = useCamera({

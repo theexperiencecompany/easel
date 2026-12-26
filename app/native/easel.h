@@ -58,7 +58,7 @@ NSArray<EaselSection *> *sections_of(NSString *ident);
 EaselLabel *label(NSFont *font, NSColor *color);
 // A symbol, a title and a line of text in the middle of an empty area, with a command to copy below.
 NSView *message_view(NSString *symbol, NSString *title, NSString *text, NSString *command);
-NSColor *ground(void);  // The canvas page's own colour.
+NSColor *ground(void);  // The one background, in the window and on every page.
 
 // A row of a list: a symbol, a title with perhaps a quiet line below it, and a count at the end.
 @interface EaselCell : NSTableCellView

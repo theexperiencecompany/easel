@@ -86,7 +86,8 @@ export function gallery(Providers: ComponentType<{ children: ReactNode }>) {
     for (const [index, item] of items.entries()) {
       const source = sources[index];
       if (source instanceof Error) {
-        drawn.redo.push(item.frame);
+        const { error } = (await (await fetch(`/api/projects/${__EASEL__.project}/why/${item.frame}`)).json()) as { error: string | null };
+        drawn.failed[item.frame] = error ?? source.message;
         continue;
       }
       const outside = document.body.childElementCount;

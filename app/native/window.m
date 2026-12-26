@@ -83,7 +83,10 @@ static EaselWindow *g_window;
     bar.displayMode = NSToolbarDisplayModeIconOnly;
     w.toolbar = bar;
     w.toolbarStyle = NSWindowToolbarStyleUnified;
+    // One colour from edge to edge, with nothing of its own behind the buttons.
     w.titlebarSeparatorStyle = NSTitlebarSeparatorStyleNone;
+    w.titlebarAppearsTransparent = YES;
+    w.backgroundColor = ground();
     [w setContentSize:NSMakeSize(1240, 800)];
     [w center];
     [w setFrameAutosaveName:@"Easel"];
@@ -102,8 +105,6 @@ static EaselWindow *g_window;
     self.window.subtitle = p ? p.branch : n == 0 ? @"" : n == 1 ? @"1 project" : [NSString stringWithFormat:@"%lu projects", n];
     // On a canvas its tab says all this.
     self.window.titleVisibility = p ? NSWindowTitleHidden : NSWindowTitleVisible;
-    // Nothing lies between the canvas and the buttons over it.
-    self.window.titlebarAppearsTransparent = p != nil;
     [self.main showActive];
     self.split.splitViewItems[2].collapsed = !p || !self.wantsSections;
     [self showItems];

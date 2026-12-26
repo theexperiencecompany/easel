@@ -69,7 +69,8 @@ const plugin: Plugin = {
 const draft = `${build.folder}.${process.pid}`;
 const bundle = await rolldown({
   input, plugins: [plugin], platform: "browser", cwd: build.from[0], logLevel: "silent", shimMissingExports: true, preserveEntrySignatures: "allow-extension",
-  resolve: { conditionNames: conditions, mainFields: ["browser", "module", "main"] },
+  // Not "import": the bundler adds that or "require" itself, by how each package was asked for.
+  resolve: { conditionNames: ["browser", "module", mode, "default"], mainFields: ["browser", "module", "main"] },
   transform: { define: { "process.env.NODE_ENV": JSON.stringify(mode), "process.env": "{}", global: "globalThis" } },
 });
 await bundle.write({ dir: draft, format: "esm", entryFileNames: "[name].js", chunkFileNames: "c-[hash].js", sourcemap: false, minify: { compress: true, mangle: false, codegen: { removeWhitespace: true } } });

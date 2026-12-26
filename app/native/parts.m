@@ -20,7 +20,8 @@ EaselLabel *label(NSFont *font, NSColor *color) {
     return l;
 }
 
-NSColor *ground(void) { return [NSColor colorWithSRGBRed:0x16 / 255.0 green:0x16 / 255.0 blue:0x18 / 255.0 alpha:1]; }
+// The same grey as `--ground` in server/runtime/ground.css, which owns it.
+NSColor *ground(void) { return [NSColor colorWithSRGBRed:0x1c / 255.0 green:0x1c / 255.0 blue:0x1e / 255.0 alpha:1]; }
 
 NSView *message_view(NSString *symbol, NSString *title, NSString *text, NSString *command) {
     NSImageView *icon = [NSImageView imageViewWithImage:[NSImage imageWithSystemSymbolName:symbol accessibilityDescription:nil]];
