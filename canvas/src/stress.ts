@@ -42,8 +42,9 @@ export async function stress(stage: Stage) {
     });
     const sorted = times.toSorted((a, b) => a - b);
     const share = (part: number) => (sorted[Math.floor(sorted.length * part)] ?? 0).toFixed(1);
+    const median = sorted[sorted.length >> 1] ?? 0;
     const total = times.reduce((sum, time) => sum + time, 0);
-    log(`stress, ${name}: ${Math.round((times.length * 1000) / total)} fps, median ${share(0.5)} ms, slowest 1% ${share(0.99)} ms, worst ${share(0.9999)} ms, ${times.filter((time) => time > 12).length} of ${times.length} over 12 ms`);
+    log(`stress, ${name}: ${Math.round((times.length * 1000) / total)} fps, median ${share(0.5)} ms, slowest 1% ${share(0.99)} ms, worst ${share(0.9999)} ms, ${times.filter((time) => time > median * 1.5).length} of ${times.length} frames missed`);
   }
   log("stress, done");
 }

@@ -68,7 +68,13 @@ export class PictureCache {
   }
 
   close() {
+    this.forget();
     this.#small.close();
+  }
+
+  /** Drops every picture, as before the first visit. */
+  forget() {
+    this.#small.forget();
     this.dropWaiting();
     for (const { bitmap } of this.#entries.values()) bitmap?.close();
     this.#entries.clear();

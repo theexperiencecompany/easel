@@ -1,4 +1,6 @@
+import { log } from "./log.ts";
 import type { Piece } from "./pictures.ts";
+import type { Answer, Ask } from "./small.worker.ts";
 
 const SHEET = 2048;
 /** Asked for in one request. A canvas with everything in view needs thousands, and one request each would take most of the time. */
@@ -25,6 +27,9 @@ export class SmallPictures {
   readonly #asked = new Map<string, number>();
   #wanted = new Map<string, number>();
   readonly #arrived: Arrived[] = [];
+  readonly #worker = new Worker(new URL("./small.worker.ts", import.meta.url), { type: "module" });
+  readonly #answers = new Map<number, (answer: Answer) => void>();
+  #count = 0;
   #loading = 0;
   #frame = 0;
   /** Goes up when everything is dropped, so answers from before do not come back in. */
@@ -33,6 +38,7 @@ export class SmallPictures {
   constructor(project: string, onLoad: (names: string[]) => void) {
     this.#project = project;
     this.#onLoad = onLoad;
+    this.#worker.onmessage = ({ data }: MessageEvent<Answer>) => this.#answers.get(data.id)?.(data);
   }
 
   /** The picture, or an older one while the new one is on its way. */
@@ -49,7 +55,14 @@ export class SmallPictures {
     return this.#loading > 0 || this.#wanted.size > 0 || this.#arrived.length > 0;
   }
 
+  /** For good: also ends the worker. */
   close() {
+    this.forget();
+    this.#worker.terminate();
+  }
+
+  /** Drops every picture. */
+  forget() {
     this.#round++;
     cancelAnimationFrame(this.#frame);
     this.#frame = 0;
@@ -63,31 +76,26 @@ export class SmallPictures {
   #ask() {
     const wanted = [...this.#wanted];
     this.#wanted = new Map();
-    for (let from = 0; from < wanted.length; from += TOGETHER) void this.#load(wanted.slice(from, from + TOGETHER), this.#round);
+    for (let from = 0; from < wanted.length; from += TOGETHER) this.#load(wanted.slice(from, from + TOGETHER), this.#round);
   }
 
-  async #load(wanted: [string, number][], round: number) {
+  #load(wanted: [string, number][], round: number) {
     for (const [name, version] of wanted) this.#asked.set(name, version);
     this.#loading++;
-    try {
-      const response = await fetch(`/small/${this.#project}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ names: wanted.map(([name]) => name) }) });
-      if (!response.ok) throw new Error(`Small pictures: ${response.status}`);
-      const data = await response.arrayBuffer();
-      const sizes = new Uint32Array(data, 0, wanted.length);
-      let from = sizes.byteLength;
-      await Promise.all(wanted.map(async ([name, version], index) => {
-        const size = sizes[index] ?? 0;
-        const bytes = data.slice(from, from + size);
-        from += size;
-        if (size === 0) return;
-        const bitmap = await createImageBitmap(new Blob([bytes], { type: "image/jpeg" }));
-        if (round !== this.#round) return bitmap.close();
-        this.#arrived.push({ name, version, bitmap });
-        this.#frame ||= requestAnimationFrame(this.#place);
-      }));
-    } finally {
+    const id = ++this.#count;
+    this.#answers.set(id, ({ pictures, done, error }) => {
+      for (const { index, bitmap } of pictures) {
+        const [name, version] = wanted[index] ?? ["", 0];
+        if (round === this.#round) this.#arrived.push({ name, version, bitmap });
+        else bitmap.close();
+      }
+      if (this.#arrived.length > 0) this.#frame ||= requestAnimationFrame(this.#place);
+      if (error) log(error);
+      if (!done) return;
+      this.#answers.delete(id);
       this.#loading--;
-    }
+    });
+    this.#worker.postMessage({ id, project: this.#project, names: wanted.map(([name]) => name) } satisfies Ask);
   }
 
   /** Copies what arrived onto the sheets, a little in each frame. */

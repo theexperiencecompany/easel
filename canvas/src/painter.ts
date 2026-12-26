@@ -83,7 +83,7 @@ export class Painter {
 
   /** Lets go of every picture, as on the first visit. */
   forget() {
-    this.#pictures.close();
+    this.#pictures.forget();
     this.refresh();
   }
 
