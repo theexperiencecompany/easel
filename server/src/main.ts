@@ -94,10 +94,10 @@ async function api(req: IncomingMessage, res: ServerResponse, method: string, ar
       if (rest[1] === "done") {
         const annotation = commentsOf(project).done(n, note);
         hub.send(`agentation/${project.id}`, { type: "annotation.updated", payload: annotation }, "annotation.updated");
-        hub.send(project.id, { type: "note", n, text: note ?? "Done" });
+        hub.send(project.id, { type: "note", about: annotation.comment, text: note ?? "Done" });
       } else if (rest[1] === "reply" && text) {
-        commentsOf(project).reply(n, text);
-        hub.send(project.id, { type: "note", n, text });
+        const annotation = commentsOf(project).reply(n, text);
+        hub.send(project.id, { type: "note", about: annotation.comment, text });
       } else throw new UserError(404, "Not found");
       return json(res, 200, { ok: true });
     }

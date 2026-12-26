@@ -8,7 +8,7 @@ import { createServer } from "node:net";
 import { dirname, join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
-import { after, before, test } from "node:test";
+import { after, before, test as nodeTest } from "node:test";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const bin = process.env.EASEL_BIN ?? join(here, "../build/easel");
@@ -18,6 +18,7 @@ const home = join(tmp, "home");
 const repo = join(tmp, "repo");
 const tree = join(tmp, "tree");
 let env;
+const test = (name, run) => nodeTest(name, { timeout: 60_000 }, run);
 
 // Remembers what it was asked in asks.json. `send` and `app` are files the tests make to press Send and to open the app.
 const SERVER = `
@@ -184,7 +185,7 @@ test("eight agents adding at once all keep their frame", async () => {
 test("a killed holder's lock does not block the next command, a live one's does", async () => {
   const lock = join(repo, ".easel/race/.canvas.json.lock");
   const holder = spawn("perl", ["-e", `use Fcntl ":flock"; open(F, "+<", $ARGV[0]) or die; flock(F, LOCK_EX); $| = 1; print "held\n"; sleep 60`, lock]);
-  await new Promise((done) => holder.stdout.once("data", done));
+  await new Promise((done, fail) => { holder.stdout.once("data", done); holder.once("close", () => fail(new Error(`cannot hold ${lock}`))); });
   const waiting = easel(["add", "after-crash", "-p", "race"]);
   assert.equal(await Promise.race([waiting, sleep(700).then(() => "waiting")]), "waiting");
   holder.kill("SIGKILL");
@@ -195,16 +196,20 @@ test("a killed holder's lock does not block the next command, a live one's does"
 
 test("commands killed at any moment leave a canvas that works", async () => {
   await ok(["new", "Crash"]);
+  // The machine may be busy, so the kills are spread over as long as a command takes right now.
+  const start = performance.now();
+  for (let i = 0; i < 10; i++) await ok(["add", `full${i}`, "-p", "crash"]);
+  const spread = ((performance.now() - start) / 10) * 1.5;
   let killed = 0;
   for (let i = 0; i < 150; i++) {
     const child = spawn(bin, ["add", `k${i}`, "-p", "crash"], { cwd: repo, env });
     const ended = new Promise((done) => child.on("close", (_, signal) => done(signal)));
-    await sleep(Math.random() * 12);
+    await sleep(Math.random() * spread);
     child.kill("SIGKILL");
     if (await ended) killed++;
   }
-  assert.ok(killed > 10 && killed < 150, `killed ${killed} of 150, so the kills missed the work`);
-  await ok(["add", "alive", "-p", "crash"]);
+  assert.ok(killed > 10 && killed < 150, `killed ${killed} of 150, within ${spread} ms, so the kills missed the work`);
+  assert.match(await ok(["add", "alive", "-p", "crash"]), /alive\.tsx/);
   const c = canvas(repo, "crash");
   assert.deepEqual(placed(c).sort(), Object.keys(c.frames).sort());
   for (const f of placed(c)) assert.ok(existsSync(join(repo, `.easel/crash/${f}.tsx`)), f);

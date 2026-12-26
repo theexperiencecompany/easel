@@ -84,9 +84,11 @@ export class Comments {
     return { ...entry.annotation, status: "resolved", resolvedBy: "agent" };
   }
 
-  reply(n: number, text: string) {
-    this.#find(n).replies.push({ from: "agent", text });
+  reply(n: number, text: string): Annotation {
+    const entry = this.#find(n);
+    entry.replies.push({ from: "agent", text });
     this.#save();
+    return entry.annotation;
   }
 
   /** The person pressed Send. Kept until an agent has taken it. */

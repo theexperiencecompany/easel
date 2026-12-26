@@ -47,8 +47,8 @@ priv fn window() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Clock, ui.Window
     let s = State { news_fd: Native.news_fd(), dark: Native.dark() == 1 }
     let told = Told {}
     restore(mut s, dir)
-    refresh(mut s, dir)
     told.session = std.json.encode(s.session())
+    refresh(mut s, dir)
 
     let r = ui.app.Runner.open<ui.app.Main, Msg>()
     defer r.close()

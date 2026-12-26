@@ -1,0 +1,160 @@
+namespace easel.app
+
+priv fn row(id: str, title: str = "", open: u64 = 0) -> Row {
+    Row { id: id.clone(), title: if title.is_empty() { id.clone() } else { title.clone() }, branch: "main", changed: 0, open }
+}
+
+priv fn with_tabs(active: str) -> State {
+    State { projects: [row("a"), row("b"), row("c")], tabs: ["a", "b", "c"], active: active.clone() }
+}
+
+priv fn tell(mut s: State, move msg: Msg) {
+    let cmds = ui.Cmds.new<Msg>()
+    update(mut s, move msg, mut cmds)
+}
+
+test "closing the tab on screen shows the one that takes its place, then the one before, then Home" {
+    let s = with_tabs("b")
+    tell(mut s, .CloseCurrent)
+    assert s.active == "c" && s.tabs == ["a", "c"]
+    tell(mut s, .CloseCurrent)
+    assert s.active == "a"
+    tell(mut s, .CloseCurrent)
+    assert s.active == "" && s.tabs.is_empty()
+}
+
+test "closing another tab leaves the one on screen" {
+    let s = with_tabs("b")
+    tell(mut s, .Close { id: "a" })
+    assert s.active == "b" && s.tabs == ["b", "c"]
+}
+
+test "opening a project that has a tab does not make a second one" {
+    let s = with_tabs("a")
+    tell(mut s, .Open { id: "c" })
+    assert s.active == "c" && s.tabs.len() == 3
+}
+
+test "stepping through tabs goes round, and from Home starts at an end" {
+    let s = with_tabs("c")
+    tell(mut s, .Step { by: 1 })
+    assert s.active == "a"
+    tell(mut s, .Step { by: -1 })
+    assert s.active == "c"
+    tell(mut s, .Home)
+    tell(mut s, .Step { by: 1 })
+    assert s.active == "a"
+    tell(mut s, .Home)
+    tell(mut s, .Step { by: -1 })
+    assert s.active == "c"
+}
+
+test "a tab number with no tab does nothing" {
+    let s = with_tabs("a")
+    tell(mut s, .Tab { n: 9 })
+    tell(mut s, .Tab { n: 0 })
+    assert s.active == "a"
+    tell(mut s, .Tab { n: 2 })
+    assert s.active == "b"
+}
+
+test "a project that is gone takes its tab along" {
+    let s = with_tabs("b")
+    s.take_projects([row("a"), row("c")])
+    assert s.tabs == ["a", "c"] && s.active == "c"
+    s.take_projects([])
+    assert s.tabs.is_empty() && s.active == ""
+}
+
+test "menu lines become messages and the rest does not" {
+    assert key_msg("key tab 4") is .Some(.Tab { n: 4 })
+    assert key_msg("key previous") is .Some(.Step { by: -1 })
+    assert key_msg("files") is .None
+}
+
+test "a server that failed says why until it answers" {
+    let s = with_tabs("a")
+    s.server_news("server failed Node is not on PATH.")
+    assert s.server_problem == "Node is not on PATH." && !s.shows_canvas()
+    s.server_news("server up")
+    assert s.shows_canvas()
+    s.server_news("server failed")
+    assert !s.server_problem.is_empty()
+}
+
+test "times read as a person would say them" {
+    assert ago(100, 90) == "just now"
+    assert ago(1000, 700) == "5 min ago"
+    assert ago(90_000, 0) == "yesterday"
+    assert ago(86_400 * 5, 0) == "5 days ago"
+    assert ago(86_400 * 30, 0) == "4 weeks ago"
+    assert ago(86_400 * 90, 0) == "3 months ago"
+    // A clock that was set back.
+    assert ago(0, 500) == "just now"
+}
+
+test "only comments that are open count" {
+    assert count_open("[{\"n\":1,\"status\":\"open\"},{\"n\":2,\"status\":\"done\"},{\"n\":3,\"status\":\"open\"}]")? == 2
+    assert count_open("[]")? == 0
+}
+
+priv const W: f32 = 1200.0
+priv const H: f32 = 800.0
+
+/// Steps until springs and fades have landed.
+priv fn settle(mut w: ui.Scene<Msg>, mut s: State, mut sh: ui.FakeShell, mut now: u64) {
+    for _ in 0u64..120 {
+        now += 16_666_667
+        send(mut w, mut s, .Tick { now_ns: now })
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}) { s, mut v => let _ = draw(s, mut v) }
+    }
+}
+
+priv fn send(mut w: ui.Scene<Msg>, mut s: State, input: ui.Input) {
+    w.input_with(mut s, input, { s, mut v => let _ = draw(s, mut v) }, { mut s, move m, move cmds => update(mut s, move m, mut cmds); cmds })
+}
+
+priv fn click(mut w: ui.Scene<Msg>, mut s: State, id: ui.Id) { send(mut w, mut s, .Activate { id }) }
+
+priv fn body() -> ui.Id { ui.key("root").child("body") }
+priv fn title() -> ui.Id { ui.key("root").child("title").child("things") }
+priv fn projects() -> ui.Id { body().child("side").child("list").child("projects") }
+
+test "a click in the sidebar opens the project, the cross closes it, and the button hides the sidebar" {
+    let s = State { projects: [row("a"), row("b")] }
+    let w = ui.Scene.open<Msg>(256, W, H)
+    let sh = ui.FakeShell {}
+    let now: u64 = 0
+    settle(mut w, mut s, mut sh, mut now)
+    let main = body().child("main").child("panel")
+    assert w.rect_of(main) is .Some(r) && r.x == SIDEBAR && r.y == TOP && r.w == W - SIDEBAR - GAP && r.h == H - TOP - GAP
+
+    click(mut w, mut s, projects().child("b").child("row"))
+    assert s.active == "b" && s.tabs == ["b"]
+    settle(mut w, mut s, mut sh, mut now)
+    // The web view lies there now.
+    assert w.rect_of(main) is .None
+
+    click(mut w, mut s, title().child("tabs").child("b").child("tab").child("close"))
+    assert s.active == "" && s.tabs.is_empty()
+
+    click(mut w, mut s, title().child("toggle"))
+    assert !s.sidebar
+    settle(mut w, mut s, mut sh, mut now)
+    assert w.rect_of(main) is .Some(r) && r.x == GAP
+}
+
+test "Home lays its cards in columns that fill the panel" {
+    let s = State { projects: [row("a"), row("b"), row("c"), row("d"), row("e")] }
+    let w = ui.Scene.open<Msg>(256, W, H)
+    let sh = ui.FakeShell {}
+    let now: u64 = 0
+    settle(mut w, mut s, mut sh, mut now)
+    let cards = body().child("main").child("panel").child("cards")
+    let .Some(first) = w.rect_of(cards.index(0).child("a")) else { assert false; return }
+    let .Some(third) = w.rect_of(cards.index(0).child("c")) else { assert false; return }
+    let .Some(next) = w.rect_of(cards.index(3).child("d")) else { assert false; return }
+    assert first.y == third.y && next.y > first.y && next.x == first.x
+    let right = W - GAP - 32.0
+    assert third.x + third.w > right - 1.0 && third.x + third.w < right + 1.0
+}

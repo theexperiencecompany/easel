@@ -2,14 +2,15 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import type { Server } from "node:http";
 import path from "node:path";
-import tailwindcss from "@tailwindcss/vite";
 import react from "@vitejs/plugin-react";
 import { createServer, type ModuleNode, type Plugin, type ViteDevServer } from "vite";
 import { gaia } from "../adapters/gaia/adapter.ts";
 import type { Adapter } from "./adapter.ts";
 import { splitBarrels } from "./barrels.ts";
+import { LIBRARY_FORMAT } from "./deps.ts";
 import { HOME, STATE } from "./paths.ts";
 import { designFile, type Project, UserError } from "./projects.ts";
+import { Styles } from "./styles.ts";
 
 const ADAPTERS: Adapter[] = [gaia];
 const RUNTIME = path.join(HOME, "server/runtime");
@@ -22,6 +23,7 @@ const NEXT = ["dynamic", "error", "image", "link", "navigation", "script", "font
 export type Workspace = {
   adapter: Adapter;
   vite: ViteDevServer;
+  styles: Styles;
   base: string;
   root: string;
   usedAt: number;
@@ -79,6 +81,7 @@ async function start(root: string, http: Server, onDesignsChanged: OnDesignsChan
   const css = path.join(cache, "app.css");
   writeFileSync(css, [`@import "${sheets.at(-1)}";`, ...[...sources, designs].map((dir) => `@source "${dir}";`), ""].join("\n"));
 
+  const styles = new Styles();
   const vite = await createServer({
     configFile: false,
     envDir: false,
@@ -112,9 +115,9 @@ async function start(root: string, http: Server, onDesignsChanged: OnDesignsChan
       exclude: adapter.barrels(app).map(({ name }) => name),
       include: ["react", "react-dom/client", "react/jsx-runtime", "react/jsx-dev-runtime"],
     },
-    plugins: [splitBarrels(adapter.barrels(app)), designPlugin({ app, sheets: [...sheets.slice(0, -1), css], designs, adapter, onDesignsChanged: (files) => onDesignsChanged(root, files) }), react(), tailwindcss()],
+    plugins: [{ name: LIBRARY_FORMAT }, splitBarrels(adapter.barrels(app)), designPlugin({ app, sheets: [...sheets.slice(0, -1), css], designs, adapter, onDesignsChanged: (files) => onDesignsChanged(root, files) }), react(), styles.plugin()],
   });
-  return { adapter, vite, base, root, usedAt: Date.now() };
+  return { adapter, vite, styles, base, root, usedAt: Date.now() };
 }
 
 function designPlugin(options: { app: string; sheets: string[]; designs: string; adapter: Adapter; onDesignsChanged: (files: string[]) => void }): Plugin {
@@ -170,7 +173,9 @@ function designsReached(changed: ModuleNode[], designs: string): string[] {
   return [...found];
 }
 
-export function framePage(workspace: Workspace, project: Project, frame: string, theme: string, fits: boolean): Promise<string> {
+export async function framePage(workspace: Workspace, project: Project, frame: string, theme: string, fits: boolean): Promise<string> {
+  // The page asks for its styles once, so they must know a new design's classes before it loads.
+  await workspace.styles.read(designFile(project, frame));
   const settings = JSON.stringify({ project: project.id, frame, api: `/data/${project.id}${workspace.adapter.apiPrefix}/` });
   const entry = `/@id/__x00__${ENTRY.slice(1)}${designFile(project, frame)}`;
   const html = `<!doctype html>

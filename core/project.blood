@@ -157,7 +157,7 @@ priv fn Project.write(p: Project, l: Layout) needs { std.sys.Fs } fails { std.sy
 
 /// The system drops the lock when its holder ends, however it ends, so a crash leaves nothing to clean up.
 priv fn Project.lock(p: Project) -> std.sys.Fs.Lock needs { std.sys.Fs, std.sys.Clock } fails { Problem, std.sys.IoError } {
-    std.sys.Fs.lock_path_within("${p.canvas()}.${std.sys.Clock.now()}", std.time.seconds(LOCK_SECONDS)) catch {
+    std.sys.Fs.lock_path_within(p.canvas(), std.time.seconds(LOCK_SECONDS)) catch {
         e => {
             if e.kind is .TimedOut { fail problem("Another easel command has been changing ${p.slug} for $LOCK_SECONDS seconds. Look for a stuck one with: ps ax | grep easel") }
             fail e

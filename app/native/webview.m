@@ -198,7 +198,10 @@ static void snap(WKWebView *view, NSDictionary *m) {
         dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
             NSString *wrong = write_shot(cg, path);
             CGImageRelease(cg);
-            dispatch_async(dispatch_get_main_queue(), ^{ answer_snap(view, job, wrong); });
+            dispatch_async(dispatch_get_main_queue(), ^{
+                answer_snap(view, job, wrong);
+                if ([path.lastPathComponent isEqualToString:@"cover.png"]) post(@"files");
+            });
         });
     }];
 }
@@ -524,10 +527,17 @@ static FSEventStreamRef g_stream;
 static NSString *g_paths;
 
 static void on_files(ConstFSEventStreamRef s, void *info, size_t n, void *paths, const FSEventStreamEventFlags *f, const FSEventStreamEventId *ids) {
-    if (![g_news containsObject:@"files"]) post(@"files");
+    // Of the state folder only the top and the project list matter: pictures and caches change all the time.
+    const char *state = info, **changed = paths;
+    size_t len = strlen(state);
+    for (size_t i = 0; i < n; i++) {
+        if (strncmp(changed[i], state, len) == 0 && changed[i][len] != 0 && strncmp(changed[i] + len, "projects/", 9) != 0) continue;
+        if (![g_news containsObject:@"files"]) post(@"files");
+        return;
+    }
 }
 
-// Watches these folders (one path per line). The same list again changes nothing.
+// Watches these folders, one path per line and the state folder first. The same list again changes nothing.
 void easel_watch(const uint8_t *paths, size_t len) {
     NSString *list = text_of(paths, len);
     if ([list isEqualToString:g_paths]) return;
@@ -538,7 +548,11 @@ void easel_watch(const uint8_t *paths, size_t len) {
         FSEventStreamRelease(g_stream);
     }
     NSArray *all = [list componentsSeparatedByString:@"\n"];
-    g_stream = FSEventStreamCreate(NULL, on_files, NULL, (__bridge CFArrayRef)all, kFSEventStreamEventIdSinceNow, 0.15, kFSEventStreamCreateFlagNone);
+    static char state[PATH_MAX + 1];
+    if (!realpath([all[0] fileSystemRepresentation], state)) return;
+    strlcat(state, "/", sizeof state);
+    FSEventStreamContext context = {.info = state};
+    g_stream = FSEventStreamCreate(NULL, on_files, &context, (__bridge CFArrayRef)all, kFSEventStreamEventIdSinceNow, 0.15, kFSEventStreamCreateFlagNone);
     if (!g_stream) return;
     FSEventStreamSetDispatchQueue(g_stream, dispatch_get_main_queue());
     FSEventStreamStart(g_stream);

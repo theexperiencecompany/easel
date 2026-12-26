@@ -16,7 +16,7 @@ pub extern service Native {
     fn place(left: f32, rest: f32, top: f32, gap: f32, visible: u32) = "easel_place"
     /// Opens the hidden page that draws frames for pictures.
     fn render(url: [u8]) = "easel_render"
-    /// Watches these folders, one per line.
+    /// Watches these folders, one per line, the state folder first.
     fn watch(folders: [u8]) = "easel_watch"
     /// Fills `rgba` with a picture scaled to cover `w` by `h` pixels; 0 when it cannot be read.
     fn picture(path: [u8], w: u32, h: u32, mut rgba: [u8]) -> u64 = "easel_picture"
