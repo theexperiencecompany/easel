@@ -17,6 +17,8 @@ export const gaia: Adapter = {
   alias: (app, root) => [
     { find: /^@\//, replacement: `${app}/src/` },
     { find: /^@shared\//, replacement: `${root}/libs/shared/ts/src/` },
+    // A workspace package whose exports are its source files, so its types can be read too.
+    { find: /^@gaia\/artifacts\//, replacement: `${root}/libs/artifacts/src/` },
     { find: /^@shared-assets\//, replacement: `${root}/libs/shared/assets/` },
     { find: /^@card-kit$/, replacement: `${app}/src/components/card-kit/index.tsx` },
     { find: /^@card-kit\//, replacement: `${app}/src/components/card-kit/` },

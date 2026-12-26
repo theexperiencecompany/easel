@@ -1,4 +1,6 @@
-/** Saved sizes of a picture, as a share of the design's own size. Written by the app beside every PNG. */
+import { SmallPictures } from "./small.ts";
+
+/** Saved sizes of a picture, as a share of the design's own size. Written by the app beside every PNG. The smallest live on shared sheets. */
 const SIZES = [
   { suffix: ".s.jpg", scale: 0.125 },
   { suffix: ".m.jpg", scale: 0.5 },
@@ -10,7 +12,9 @@ const STRETCH = 1.25;
 const MEMORY_LIMIT = 64e6;
 const PARALLEL = 6;
 
-type Entry = { bitmap: ImageBitmap | null; usedAt: number };
+/** Part of an image. The small pictures share a few big ones. */
+export type Piece = { image: CanvasImageSource; x: number; y: number; width: number; height: number };
+type Entry = { name: string; bitmap: ImageBitmap | null; usedAt: number };
 
 /** Whether only the largest size is sharp when this many screen pixels cover one of the design's. */
 export const needsSharp = (needed: number) => sizeFor(needed) === SIZES.length - 1;
@@ -25,28 +29,33 @@ export function sizeFor(needed: number): number {
 export class PictureCache {
   readonly #entries = new Map<string, Entry>();
   readonly #queue: string[] = [];
-  readonly #onLoad: () => void;
+  readonly #small: SmallPictures;
+  readonly #project: string;
+  readonly #onLoad: (names: string[]) => void;
   #loading = 0;
   #bytes = 0;
   #clock = 0;
 
-  constructor(onLoad: () => void) {
+  /** `onLoad` hears which pictures became available. */
+  constructor(project: string, onLoad: (names: string[]) => void) {
+    this.#project = project;
     this.#onLoad = onLoad;
+    this.#small = new SmallPictures(project, onLoad);
   }
 
   /** The best picture ready now: the wanted size, else the nearest one already decoded. */
-  get(base: string, version: number, sharp: boolean, needed: number): ImageBitmap | null {
+  get(name: string, version: number, sharp: boolean, needed: number): Piece | null {
     const wanted = Math.min(sizeFor(needed), SIZES.length - (sharp ? 1 : 2));
-    const exact = this.#use(this.#url(base, version, wanted));
-    if (exact) return exact;
-    this.#load(this.#url(base, version, wanted));
-    for (let step = 1; step < SIZES.length; step++) {
-      for (const size of [wanted - step, wanted + step]) {
-        const near = size >= 0 && size < SIZES.length ? this.#use(this.#url(base, version, size)) : null;
+    if (wanted > 0) {
+      const exact = this.#use(this.#url(name, version, wanted));
+      if (exact) return exact;
+      this.#load(name, this.#url(name, version, wanted));
+      for (const size of [wanted + 1, wanted - 1, wanted - 2]) {
+        const near = size > 0 && size < SIZES.length ? this.#use(this.#url(name, version, size)) : null;
         if (near) return near;
       }
     }
-    return null;
+    return this.#small.get(name, version);
   }
 
   /** Forgets waiting pictures, so a fast pan loads where it ends and not everything on the way. */
@@ -55,27 +64,30 @@ export class PictureCache {
   }
 
   get busy(): boolean {
-    return this.#loading > 0 || this.#queue.length > 0;
+    return this.#loading > 0 || this.#queue.length > 0 || this.#small.busy;
   }
 
   close() {
+    this.#small.close();
     this.dropWaiting();
     for (const { bitmap } of this.#entries.values()) bitmap?.close();
     this.#entries.clear();
+    this.#bytes = 0;
   }
 
-  #url = (base: string, version: number, size: number) => `${base}${SIZES[size]?.suffix}?${version}`;
+  #url = (name: string, version: number, size: number) => `/shots/${this.#project}/${name}${SIZES[size]?.suffix}?${version}`;
 
-  #use(url: string): ImageBitmap | null {
+  #use(url: string): Piece | null {
     const entry = this.#entries.get(url);
     if (!entry?.bitmap) return null;
     entry.usedAt = ++this.#clock;
-    return entry.bitmap;
+    const { width, height } = entry.bitmap;
+    return { image: entry.bitmap, x: 0, y: 0, width, height };
   }
 
-  #load(url: string) {
+  #load(name: string, url: string) {
     if (this.#entries.has(url)) return;
-    this.#entries.set(url, { bitmap: null, usedAt: ++this.#clock });
+    this.#entries.set(url, { name, bitmap: null, usedAt: ++this.#clock });
     this.#queue.push(url);
     this.#next();
   }
@@ -93,12 +105,12 @@ export class PictureCache {
           entry.bitmap = bitmap;
           this.#bytes += size(bitmap);
           this.#trim();
+          this.#onLoad([entry.name]);
         })
         .catch((error: unknown) => console.warn("No picture", error))
         .finally(() => {
           this.#loading--;
           this.#next();
-          this.#onLoad();
         });
     }
   }

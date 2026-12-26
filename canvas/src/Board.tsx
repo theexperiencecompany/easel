@@ -4,7 +4,8 @@ import { cameraMoved } from "./FrameMeter.tsx";
 import { FrameView } from "./FrameView.tsx";
 import { type Camera, type Canvas, type Section, fit, inView, layout, nearestFirst } from "./layout.ts";
 import { onDesignMessage } from "./messages.ts";
-import { frameAt, missingNote, onScreen, Painter, type Scene } from "./painter.ts";
+import { frameAt, onScreen, Painter, type Scene } from "./painter.ts";
+import { stress } from "./stress.ts";
 import { needsSharp } from "./pictures.ts";
 import { useCamera } from "./useCamera.ts";
 
@@ -23,6 +24,12 @@ const BOX_GAP = 12;
 const BOX_MARGIN = 16;
 
 
+/** The names whose value is not the same any more. */
+function changedKeys<T>(before: Record<string, T>, after: Record<string, T>): string[] {
+  if (before === after) return [];
+  return [...Object.keys(after).filter((key) => before[key] !== after[key]), ...Object.keys(before).filter((key) => !(key in after))];
+}
+
 const ask = (project: string, frames: string[], sharp: boolean) => void fetch(`/api/projects/${project}/view`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ frames, sharp }) });
 
 /** Leaves out components that were put on the canvas by the catalogue and cannot be drawn on their own. Designs always stay: their error is news. */
@@ -36,8 +43,7 @@ function drawable(sections: Section[], frames: Canvas["frames"], failed: Canvas[
 /** One project's canvas: a painted surface with the few running designs laid over it. */
 export function Board({ canvas, cover, dataVersion }: { canvas: Canvas; cover: boolean; dataVersion: number }) {
   const view = useRef<HTMLDivElement>(null);
-  const surfaces = [useRef<HTMLCanvasElement>(null), useRef<HTMLCanvasElement>(null)] as const;
-  const [first, second] = surfaces;
+  const layers = useRef<HTMLDivElement>(null);
   const world = useRef<HTMLDivElement>(null);
   const painter = useRef<Painter | null>(null);
   const [measured, setMeasured] = useState<Record<string, number>>({});
@@ -65,10 +71,6 @@ export function Board({ canvas, cover, dataVersion }: { canvas: Canvas; cover: b
     const y = Math.min(Math.max(at.y + at.height + BOX_GAP, BOX_MARGIN), height - box.current.offsetHeight - BOX_MARGIN);
     box.current.style.transform = `translate(${Math.round(x)}px, ${Math.round(y)}px)`;
   }, []);
-  const paint = useCallback((camera: Camera) => {
-    painter.current?.refresh();
-    follow(camera);
-  }, [follow]);
   const move = useCallback((camera: Camera) => {
     clearTimeout(resting.current);
     // Pictures wait while the canvas moves: the whole machine is there for that.
@@ -86,7 +88,6 @@ export function Board({ canvas, cover, dataVersion }: { canvas: Canvas; cover: b
 
   const settle = useCallback((camera: Camera) => {
     painter.current?.dropWaiting();
-    paint(camera);
     if (cover) return;
     const { canvas: current, placed: at } = scene.current;
     const { pictures, failed } = current;
@@ -100,9 +101,9 @@ export function Board({ canvas, cover, dataVersion }: { canvas: Canvas; cover: b
     asked.current = blurred.length > 0 || wanted.length > 0;
     const seen = new Set(visible);
     if (!wanted.some((name) => seen.has(name))) setKnown((before) => (before.pictures === pictures && before.failed === failed ? before : { pictures, failed }));
-  }, [cover, paint]);
+  }, [cover]);
 
-  const { camera, attachFrame, show } = useCamera({
+  const { camera, attachFrame, show, move: moveCamera } = useCamera({
     view, world, saveAs: cover ? null : canvas.id, focused,
     onMove: move, onSettle: settle, onUnfocus: () => setFocused(null),
     onPick: (x, y) => {
@@ -116,23 +117,21 @@ export function Board({ canvas, cover, dataVersion }: { canvas: Canvas; cover: b
   });
 
   useLayoutEffect(() => {
-    if (!first.current || !second.current) return;
-    let queued = 0;
-    const repaint = () => { queued ||= requestAnimationFrame(() => { queued = 0; paint(camera.current); announceCover(); }); };
+    if (!layers.current) return;
     const announceCover = () => {
       if (cover && painter.current?.busy) return void setTimeout(announceCover, 30);
       if (cover) parent.postMessage({ easel: true, frame: "cover", type: "ready" }, location.origin);
     };
-    const made = new Painter([first.current, second.current], { scene: () => scene.current, camera: () => camera.current, view: viewSize }, repaint);
+    const made = new Painter(layers.current, { scene: () => scene.current, camera: () => camera.current, view: viewSize });
     painter.current = made;
     if (cover) camera.current = fit(scene.current.placed.bounds, viewSize(), COVER_PADDING);
-    repaint();
+    made.move(camera.current);
+    announceCover();
     return () => {
-      cancelAnimationFrame(queued);
       made.close();
       painter.current = null;
     };
-  }, [cover, paint, camera, first, second]);
+  }, [cover, camera]);
 
   // When the layout changes, what the person is looking at stays where it is.
   const before = useRef(placed);
@@ -146,14 +145,28 @@ export function Board({ canvas, cover, dataVersion }: { canvas: Canvas; cover: b
     camera.current = { zoom, x: x + (from.x - to.x) * zoom, y: y + (from.y - to.y) * zoom };
     if (world.current) world.current.style.transform = `translate(${camera.current.x}px, ${camera.current.y}px) scale(${zoom})`;
   }, [placed, camera, cover]);
-  useLayoutEffect(() => paint(camera.current), [canvas, placed, focused, canvas.comments, paint, camera]);
+  // Only what changed is painted again.
+  const painted = useRef({ placed, focused, canvas });
+  useLayoutEffect(() => {
+    const old = painted.current;
+    painted.current = { placed, focused, canvas };
+    if (old.placed !== placed || old.canvas.frames !== canvas.frames) painter.current?.refresh();
+    else {
+      const changed = [...changedKeys(old.canvas.pictures, canvas.pictures), ...changedKeys(old.canvas.failed, canvas.failed), ...changedKeys(old.canvas.missing, canvas.missing)];
+      if (old.focused !== focused) changed.push(...[old.focused, focused].filter((name) => name !== null));
+      if (changed.length > 0) painter.current?.refresh(changed);
+    }
+    painter.current?.move(camera.current);
+    follow(camera.current);
+  }, [canvas, placed, focused, follow, camera]);
   useEffect(() => {
     if (cover) return;
     window.easelGo = (title) => {
       const box = scene.current.placed.boxes.find((candidate) => candidate.title === title);
       if (box) show(box);
     };
-  }, [cover, show]);
+    window.easelStress = () => void stress({ bounds: scene.current.placed.bounds, view: viewSize(), move: moveCamera, forget: () => painter.current?.forget() });
+  }, [cover, show, moveCamera]);
 
   // Frames move when one is added or grows, so what is near can change without the camera moving.
   useEffect(() => { if (!cover) settle(camera.current); }, [placed, settle, camera, cover]);
@@ -181,15 +194,12 @@ export function Board({ canvas, cover, dataVersion }: { canvas: Canvas; cover: b
     clearTimeout(resting.current);
     if (name && camera.current.zoom >= LIVE_ZOOM) resting.current = setTimeout(() => wake(name), REST_MS);
     if (view.current) view.current.style.cursor = name ? "pointer" : "";
-    const note = name && missingNote(canvas.missing[name]);
-    if (view.current) view.current.title = name ? [canvas.frames[name]?.component?.file.concat(` (${name})`) ?? name, canvas.frames[name]?.label, note, canvas.failed[name]].filter(Boolean).join("\n") : "";
   };
 
   if (placed.frames.size === 0) return <p className="empty">Nothing here yet. Designs appear as the agent adds them.</p>;
   return (
     <div ref={view} className="view" onPointerMove={hover}>
-      <canvas ref={first} />
-      <canvas ref={second} />
+      <div ref={layers} className="layers" />
       <div ref={world} className="world">
         {/* In name order, because moving an iframe in the page reloads it. */}
         {live.filter((name) => placed.frames.has(name)).toSorted().map((name) => {

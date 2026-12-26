@@ -11,7 +11,9 @@ export default function Image({ src, fill, priority, preload, quality, placehold
   const source = typeof src === "string" ? src : "default" in src ? src.default.src : src.src;
   const size = typeof src === "object" && "width" in src && !fill ? { width: src.width, height: src.height } : {};
   const url = /^\/(?!\/|w\/|sample\.svg)/.test(source) ? __EASEL__.publicFiles + source : source;
-  return <img {...size} {...rest} src={url} style={{ ...(fill ? { position: "absolute", inset: 0, width: "100%", height: "100%" } : {}), color: "transparent", ...style }} />;
+  // A picture must not be taken before what is on it has loaded.
+  const loading = __EASEL__.still ? { loading: "eager" as const } : {};
+  return <img {...size} {...rest} {...loading} src={url} style={{ ...(fill ? { position: "absolute", inset: 0, width: "100%", height: "100%" } : {}), color: "transparent", ...style }} />;
 }
 
 export function getImageProps(props: Props) {

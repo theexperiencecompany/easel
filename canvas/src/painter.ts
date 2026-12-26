@@ -2,6 +2,8 @@ import { BOX_PADDING, BOX_TITLE, type Camera, type Canvas, GROUP_TITLE, LABEL, t
 import { PictureCache } from "./pictures.ts";
 
 const RADIUS = 12;
+/** Room for the line around the chosen frame. */
+const RING = 6;
 const BOX_RADIUS = 28;
 /** Text is this share of the room the layout keeps for it, up to a full size, so it can never run into anything. */
 const FONT = {
@@ -17,58 +19,72 @@ const SMALLEST_TEXT = 6.5;
 /** Far out only groups are named, at a size that can still be read. */
 const FAR_TEXT = 11;
 const FAR_MIN_WIDTH = 60;
-/** How much further than the window is painted on each side, as a share of it. Moving inside that costs nothing. */
-const MARGIN = 0.4;
-/** With less than this left on a side, or this much stretched, painting the next surface begins. */
-const MARGIN_LEFT = 0.25;
-const STRETCH = 1.25;
-/** Painting may take this much of each frame. At 120 frames a second there are 8 ms for everything. */
+/** Side of a tile on screen, when it is new. */
+const TILE = 512;
+/** A layer may be shown this much smaller or bigger while the camera moves. At rest there is always one at the exact zoom. */
+const STRETCH = 2;
+/** The camera is at rest this long after it last moved. */
+const REST_MS = 110;
+/** What painting may cost in one frame. Pictures are counted too: the graphics chip has to draw them, which no clock on this side shows. */
 const SLICE_MS = 2.5;
-const CHECK_EVERY = 6;
+const SLICE_PICTURES = 70;
+/** The whole canvas in one small image, under everything else, so there is never nothing to see. */
+const OVERVIEW = 2048;
+/** Tiles further out than this many windows are let go. */
+const KEEP_WINDOWS = 0.6;
 const FAMILY = "-apple-system, system-ui, sans-serif";
 
 export type Scene = { canvas: Canvas; placed: Placed; focused: string | null; labels: boolean };
 
 type View = { width: number; height: number };
-type Surface = { element: HTMLCanvasElement; context: CanvasRenderingContext2D; camera: Camera | null; size: View };
+/** A square of a layer. `names` are the frames on it. */
+type Tile = { x: number; y: number; canvas: HTMLCanvasElement; names: string[]; isOld: boolean };
+/** Everything as it looks at one zoom, in tiles that are painted when they are needed. */
+type Layer = { zoom: number; side: number; ratio: number; element: HTMLElement; tiles: Map<string, Tile>; on: Map<string, string[]> };
+/** A tile being painted. `isOld` when something on it changed meanwhile. */
+type Work = { steps: Generator<void>; layer: Layer; names: string[]; isOld: boolean };
+type Latest = { scene: () => Scene; camera: () => Camera; view: () => View };
 
 /**
- * Draws every picture, name and outline.
- * There are two surfaces. The one on screen is only slid and scaled by the graphics chip, so moving costs nothing.
- * The other is painted a little in each frame, and takes its place once it is complete. Nothing ever waits for painting.
+ * Draws every picture, name and outline, the way maps do.
+ * What is painted once stays, in tiles, and moving or zooming only slides and scales them, which costs nothing.
+ * New tiles are painted a little in each frame. Until they are there the layer below shows, and at the very bottom one image of everything.
  */
 export class Painter {
+  readonly #host: HTMLElement;
+  readonly #latest: Latest;
   readonly #pictures: PictureCache;
   readonly #textWidths = new Map<string, number>();
   readonly #colors: { ground: string; ink: string; quiet: string; accent: string; warning: string; edge: string; link: string };
-  #shown: Surface;
-  #hidden: Surface;
-  #context: CanvasRenderingContext2D;
-  #work: { steps: Generator<void>; camera: Camera } | null = null;
-  #again = false;
+  readonly #spare: HTMLCanvasElement[] = [];
+  #overview: Layer | null = null;
+  #shown: Layer | null = null;
+  /** The layer that takes over once it fills the window. */
+  #next: Layer | null = null;
+  #work: Work | null = null;
+  #context!: CanvasRenderingContext2D;
+  #movedAt = 0;
   #frame = 0;
-  #latest: { scene: () => Scene; camera: () => Camera; view: () => View };
+  #drawn = 0;
 
   /** `latest` gives the scene, camera and window as they are at the moment of painting. */
-  constructor(surfaces: [HTMLCanvasElement, HTMLCanvasElement], latest: { scene: () => Scene; camera: () => Camera; view: () => View }, onPicture: () => void) {
-    const [first, second] = surfaces.map((element): Surface => {
-      const context = element.getContext("2d", { alpha: false });
-      if (!context) throw new Error("This web view cannot draw");
-      element.style.visibility = "hidden";
-      return { element, context, camera: null, size: { width: 0, height: 0 } };
-    }) as [Surface, Surface];
-    this.#shown = first;
-    this.#hidden = second;
-    this.#context = second.context;
+  constructor(host: HTMLElement, latest: Latest) {
+    this.#host = host;
     this.#latest = latest;
-    this.#pictures = new PictureCache(onPicture);
+    this.#pictures = new PictureCache(latest.scene().canvas.id, (names) => this.#changed(new Set(names)));
     const style = getComputedStyle(document.documentElement);
     const read = (name: string) => style.getPropertyValue(name).trim();
     this.#colors = { ground: read("--ground"), ink: read("--ink"), quiet: read("--quiet"), accent: read("--accent"), warning: read("--warning"), edge: read("--edge"), link: read("--link") };
   }
 
   get busy(): boolean {
-    return this.#pictures.busy || this.#work !== null;
+    return this.#pictures.busy || this.#frame !== 0;
+  }
+
+  /** Lets go of every picture, as on the first visit. */
+  forget() {
+    this.#pictures.close();
+    this.refresh();
   }
 
   dropWaiting() {
@@ -78,111 +94,205 @@ export class Painter {
   close() {
     cancelAnimationFrame(this.#frame);
     this.#pictures.close();
+    for (const layer of [this.#overview, this.#shown, this.#next]) layer?.element.remove();
   }
 
-  /** The camera moved. Slides what is painted, and starts on the next surface before this one runs out. */
+  /** The camera moved. */
   move(camera: Camera) {
-    const { camera: painted, size, element } = this.#shown;
-    if (!painted) return this.refresh();
-    const view = this.#latest.view();
-    const scale = camera.zoom / painted.zoom;
-    const left = camera.x - painted.x * scale - size.width * MARGIN * scale;
-    const top = camera.y - painted.y * scale - size.height * MARGIN * scale;
-    element.style.transform = `translate3d(${left}px, ${top}px, 0) scale(${scale})`;
-    if (this.#work) return;
-    const right = left + size.width * (1 + MARGIN * 2) * scale - view.width;
-    const bottom = top + size.height * (1 + MARGIN * 2) * scale - view.height;
-    const least = Math.min(-left / view.width, -top / view.height, right / view.width, bottom / view.height);
-    if (least < MARGIN_LEFT || scale > STRETCH || scale < 1 / STRETCH) this.refresh();
+    this.#movedAt = performance.now();
+    for (const layer of [this.#overview, this.#shown, this.#next]) if (layer) place(layer, camera);
+    this.#wake();
   }
 
-  /** Paints everything as it is now, in slices, and shows it when it is done. */
-  refresh() {
-    if (this.#work) {
-      this.#again = true;
-      return;
+  /** The scene changed: everything, or only these frames. */
+  refresh(names?: string[]) {
+    const layers = [this.#overview, this.#shown, this.#next].filter((layer) => layer !== null);
+    if (names) return this.#changed(new Set(names));
+    if (this.#work) this.#work.isOld = true;
+    this.#overview?.element.remove();
+    this.#overview = null;
+    for (const layer of layers) {
+      layer.on = this.#frameIndex(layer.zoom, layer.side);
+      for (const tile of layer.tiles.values()) tile.isOld = true;
     }
-    const view = this.#latest.view();
-    if (view.width === 0 || view.height === 0) return;
-    const camera = this.#latest.camera();
-    this.#context = this.#hidden.context;
-    this.#work = { camera, steps: this.#paint(this.#hidden, this.#latest.scene(), camera, view) };
-    // The very first time there is nothing to look at meanwhile.
-    if (!this.#shown.camera) while (this.#step(Number.POSITIVE_INFINITY)) {}
-    else this.#frame = requestAnimationFrame(this.#slice);
+    this.#wake();
   }
 
-  #slice = () => {
-    if (this.#step(SLICE_MS)) this.#frame = requestAnimationFrame(this.#slice);
+  /** These frames look different now. */
+  #changed(names: Set<string>) {
+    for (const layer of [this.#overview, this.#shown, this.#next]) if (layer) markOld(layer, names);
+    if (this.#work?.names.some((name) => names.has(name))) this.#work.isOld = true;
+    this.#wake();
+  }
+
+  #wake() {
+    this.#frame ||= requestAnimationFrame(this.#tick);
+  }
+
+  readonly #tick = () => {
+    this.#frame = 0;
+    this.#drawn = 0;
+    const until = performance.now() + SLICE_MS;
+    do {
+      this.#work ??= this.#findWork();
+      if (!this.#work) {
+        // Still moving: the camera may come to rest without another word, and then the exact zoom is due.
+        if (performance.now() - this.#movedAt < REST_MS) this.#wake();
+        return;
+      }
+      if (this.#work.steps.next().done) this.#work = null;
+    } while (performance.now() < until && this.#drawn < SLICE_PICTURES);
+    this.#wake();
   };
 
-  /** Paints for `budget` ms. True while there is more to do. */
-  #step(budget: number): boolean {
-    if (!this.#work) return false;
-    const until = performance.now() + budget;
-    do {
-      if (this.#work.steps.next().done) {
-        this.#swap(this.#work.camera);
-        return false;
-      }
-    } while (performance.now() < until);
-    return true;
-  }
-
-  #swap(camera: Camera) {
-    const next = this.#hidden;
-    this.#hidden = this.#shown;
-    this.#shown = next;
-    next.camera = camera;
-    this.#work = null;
-    this.move(this.#latest.camera());
-    next.element.style.visibility = "visible";
-    this.#hidden.element.style.visibility = "hidden";
-    if (!this.#again) return;
-    this.#again = false;
-    this.refresh();
-  }
-
-  *#paint(surface: Surface, { canvas, placed, focused, labels }: Scene, camera: Camera, view: View): Generator<void> {
-    const { context, element } = surface;
-    const ratio = devicePixelRatio;
-    const left = view.width * MARGIN;
-    const top = view.height * MARGIN;
-    const width = view.width + left * 2;
-    const height = view.height + top * 2;
-    if (surface.size.width !== view.width || surface.size.height !== view.height) {
-      surface.size = { ...view };
-      element.width = Math.round(width * ratio);
-      element.height = Math.round(height * ratio);
-      element.style.width = `${width}px`;
-      element.style.height = `${height}px`;
+  /** The most useful tile to paint now, or null when all is well. */
+  #findWork(): Work | null {
+    const camera = this.#latest.camera();
+    const view = this.#latest.view();
+    if (view.width === 0 || view.height === 0) return null;
+    if (!this.#overview) {
+      const { bounds } = this.#latest.scene().placed;
+      const zoom = Math.min(1, OVERVIEW / Math.max(bounds.width, bounds.height) / devicePixelRatio);
+      this.#overview = this.#makeLayer(zoom, OVERVIEW / devicePixelRatio, camera, "first");
     }
-    const shifted = { zoom: camera.zoom, x: camera.x + left, y: camera.y + top };
+    const isMoving = performance.now() - this.#movedAt < REST_MS;
+    const fits = (layer: Layer | null) => layer !== null && (isMoving ? camera.zoom / layer.zoom < STRETCH && layer.zoom / camera.zoom < STRETCH : Math.abs(camera.zoom / layer.zoom - 1) < 0.001);
+    if (fits(this.#shown)) this.#drop("#next");
+    else if (!fits(this.#next)) {
+      this.#drop("#next");
+      this.#next = this.#makeLayer(camera.zoom, TILE, camera, "last");
+    }
+
+    const layer = this.#next ?? this.#shown;
+    if (layer) {
+      const missing = nearest(layer, camera, view, 0, (tile) => !tile);
+      if (missing) return this.#paintTile(layer, missing);
+      if (layer === this.#next) {
+        // It covers the window, so what is below it has done its part.
+        this.#drop("#shown");
+        this.#shown = layer;
+        this.#next = null;
+      }
+      const old = nearest(layer, camera, view, 0, (tile) => tile?.isOld === true);
+      if (old) return this.#paintTile(layer, old);
+    }
+    const overview = nearest(this.#overview, camera, view, Number.POSITIVE_INFINITY, (tile) => !tile || (tile.isOld && !isMoving));
+    if (overview && !(isMoving && this.#overview.tiles.size > 0)) return this.#paintTile(this.#overview, overview);
+    if (!layer) return null;
+    this.#letGo(layer, camera, view);
+    // The ring around the window, for where the camera goes next.
+    const around = nearest(layer, camera, view, TILE * 0.75, (tile) => !tile || tile.isOld);
+    return around ? this.#paintTile(layer, around) : null;
+  }
+
+  #makeLayer(zoom: number, side: number, camera: Camera, at: "first" | "last"): Layer {
+    const element = document.createElement("div");
+    element.className = "layer";
+    if (at === "first") this.#host.prepend(element);
+    else this.#host.append(element);
+    const layer = { zoom, side, ratio: devicePixelRatio, element, tiles: new Map(), on: this.#frameIndex(zoom, side) };
+    place(layer, camera);
+    return layer;
+  }
+
+  #drop(which: "#shown" | "#next") {
+    const layer = which === "#shown" ? this.#shown : this.#next;
+    if (!layer) return;
+    if (this.#work?.layer === layer) this.#work = null;
+    for (const { canvas } of layer.tiles.values()) this.#release(canvas);
+    layer.element.remove();
+    if (which === "#shown") this.#shown = null;
+    else this.#next = null;
+  }
+
+  #release(canvas: HTMLCanvasElement) {
+    canvas.remove();
+    if (this.#spare.length < 8 && canvas.width === TILE * devicePixelRatio) this.#spare.push(canvas);
+    // An empty canvas gives its memory back now, and not whenever the browser cleans up.
+    else canvas.width = canvas.height = 0;
+  }
+
+  #letGo(layer: Layer, camera: Camera, view: View) {
+    const scale = camera.zoom / layer.zoom;
+    for (const [key, tile] of layer.tiles) {
+      const left = tile.x * layer.side * scale + camera.x;
+      const top = tile.y * layer.side * scale + camera.y;
+      const side = layer.side * scale;
+      if (left < view.width * (1 + KEEP_WINDOWS) && top < view.height * (1 + KEEP_WINDOWS) && left + side > -view.width * KEEP_WINDOWS && top + side > -view.height * KEEP_WINDOWS) continue;
+      layer.tiles.delete(key);
+      this.#release(tile.canvas);
+    }
+  }
+
+  /** Which frames touch which tile, so painting one does not look at all of them. */
+  #frameIndex(zoom: number, side: number): Map<string, string[]> {
+    const on = new Map<string, string[]>();
+    for (const [name, rect] of this.#latest.scene().placed.frames) {
+      const above = LABEL * rect.unit;
+      const [left, right] = [rect.x - RING, rect.x + rect.width + RING].map((x) => Math.floor((x * zoom) / side)) as [number, number];
+      const [top, bottom] = [rect.y - above - RING, rect.y + rect.height + RING].map((y) => Math.floor((y * zoom) / side)) as [number, number];
+      for (let x = left; x <= right; x++) for (let y = top; y <= bottom; y++) {
+        const key = `${x},${y}`;
+        const names = on.get(key);
+        if (names) names.push(name);
+        else on.set(key, [name]);
+      }
+    }
+    return on;
+  }
+
+  #paintTile(layer: Layer, { x, y }: { x: number; y: number }): Work {
+    return { layer, names: layer.on.get(`${x},${y}`) ?? [], isOld: false, steps: this.#paint(layer, x, y) };
+  }
+
+  *#paint(layer: Layer, x: number, y: number): Generator<void> {
+    const { side, zoom, ratio } = layer;
+    const key = `${x},${y}`;
+    const canvas = (side === TILE ? this.#spare.pop() : undefined) ?? document.createElement("canvas");
+    const pixels = Math.round(side * ratio);
+    if (canvas.width !== pixels) canvas.width = canvas.height = pixels;
+    canvas.style.cssText = `left:${x * side}px;top:${y * side}px;width:${side}px;height:${side}px`;
+    const context = canvas.getContext("2d", { alpha: false });
+    if (!context) throw new Error("This web view cannot draw");
+    const { canvas: project, placed, focused, labels } = this.#latest.scene();
+    const camera = { zoom, x: -x * side, y: -y * side };
+    const names = layer.on.get(key) ?? [];
+    const isOverview = layer === this.#overview;
+
     context.setTransform(ratio, 0, 0, ratio, 0, 0);
     context.fillStyle = this.#colors.ground;
-    context.fillRect(0, 0, width, height);
+    context.fillRect(0, 0, side, side);
     context.imageSmoothingQuality = "medium";
-
-    this.#outlines(placed, shifted, width, height);
+    this.#context = context;
+    this.#outlines(placed, camera, side, side);
+    this.#arrows(placed, camera, side, side);
     yield;
-    this.#arrows(placed, shifted, width, height);
-    yield;
-    let drawn = 0;
-    for (const [name, rect] of placed.frames) {
-      const at = onScreen(rect, shifted);
-      if (!touches(at, width, height)) continue;
-      const label = textSize("label", camera.zoom * rect.unit);
-      this.#draw(canvas, name, at, camera.zoom, name === focused, label);
+    for (const name of names) {
+      const rect = placed.frames.get(name);
+      if (!rect) continue;
+      this.#context = context;
+      const at = onScreen(rect, camera);
+      const label = isOverview ? 0 : textSize("label", zoom * rect.unit);
+      this.#draw(project, name, at, zoom, name === focused, label);
       if (labels && label) {
-        const note = missingNote(canvas.missing[name]);
+        const note = missingNote(project.missing[name]);
         this.#line(at.x, at.y - label * 0.7, at.width, label, [
-          { text: canvas.frames[name]?.label ?? name, color: name === focused ? this.#colors.accent : this.#colors.quiet },
+          { text: project.frames[name]?.label ?? name, color: name === focused ? this.#colors.accent : this.#colors.quiet },
           ...(note ? [{ text: note, color: this.#colors.warning }] : []),
         ], 400);
       }
-      if (++drawn % CHECK_EVERY === 0) yield;
+      this.#drawn++;
+      yield;
     }
-    if (labels) yield* this.#titles(placed, shifted, width, height);
+    this.#context = context;
+    if (labels && !isOverview) this.#titles(placed, camera, side, side);
+    yield;
+
+    // Shown only when it is complete, in place of the one before it.
+    const before = layer.tiles.get(key);
+    layer.element.append(canvas);
+    if (before) this.#release(before.canvas);
+    layer.tiles.set(key, { x, y, canvas, names, isOld: this.#work?.isOld ?? false });
   }
 
   /** One hairline around each section. All in one stroke, however many there are. */
@@ -242,15 +352,13 @@ export class Painter {
     }
   }
 
-  *#titles(placed: Placed, camera: Camera, width: number, height: number): Generator<void> {
-    let drawn = 0;
+  #titles(placed: Placed, camera: Camera, width: number, height: number) {
     for (const { title: text, note, unit, ...box } of placed.boxes) {
       const at = onScreen(box, camera);
       const title = textSize("title", camera.zoom * unit);
       if (title && touches(at, width, height)) {
         const inset = BOX_PADDING * camera.zoom * unit;
         this.#line(at.x + inset, at.y + BOX_TITLE * camera.zoom * unit * 0.66, at.width - inset * 2, title, [{ text, color: this.#colors.ink }, ...(note ? [{ text: note, color: this.#colors.quiet }] : [])], FONT.title.weight);
-        if (++drawn % (CHECK_EVERY * 4) === 0) yield;
       }
     }
     const group = textSize("group", camera.zoom);
@@ -266,7 +374,7 @@ export class Painter {
     const context = this.#context;
     const radius = RADIUS * zoom;
     const picture = canvas.pictures[name];
-    const image = picture && this.#pictures.get(`/shots/${canvas.id}/${name}`, picture.at, picture.sharp, zoom * devicePixelRatio);
+    const image = picture && this.#pictures.get(name, picture.at, picture.sharp, zoom * devicePixelRatio);
     const failed = canvas.failed[name];
     if (image) {
       // Small corners cannot be seen, and clipping hundreds of frames would be the slowest part.
@@ -279,7 +387,7 @@ export class Painter {
       }
       // The layout may not know the picture's height yet, so it keeps its own shape and is cut off below.
       const height = at.width * (image.height / image.width);
-      context.drawImage(image, 0, 0, image.width, Math.min(image.height, (image.height * at.height) / height), at.x, at.y, at.width, Math.min(height, at.height));
+      context.drawImage(image.image, image.x, image.y, image.width, Math.min(image.height, (image.height * at.height) / height), at.x, at.y, at.width, Math.min(height, at.height));
       if (clipped) context.restore();
       // A screen that has the canvas's own colour would have no edge. Components do better without.
       if (!canvas.frames[name]?.made) this.#edge(at, radius);
@@ -323,6 +431,31 @@ export class Painter {
       from += Math.min(width, left) + size * 0.8;
     }
   }
+}
+
+/** Slides and scales a layer to where the camera wants it. */
+function place({ element, zoom }: Layer, camera: Camera) {
+  element.style.transform = `translate3d(${camera.x}px, ${camera.y}px, 0) scale(${camera.zoom / zoom})`;
+}
+
+function markOld(layer: Layer, names: Set<string>) {
+  for (const tile of layer.tiles.values()) if (!tile.isOld && tile.names.some((name) => names.has(name))) tile.isOld = true;
+}
+
+/** The place of a tile that `wants` picks, nearest the middle of the window, up to `beyond` pixels outside it. */
+function nearest(layer: Layer, camera: Camera, view: View, beyond: number, wants: (tile: Tile | undefined) => boolean): { x: number; y: number } | null {
+  if (beyond === Number.POSITIVE_INFINITY) return wants(layer.tiles.get("0,0")) ? { x: 0, y: 0 } : null;
+  const side = layer.side * (camera.zoom / layer.zoom);
+  const [left, right] = [-beyond, view.width + beyond].map((x) => Math.floor((x - camera.x) / side)) as [number, number];
+  const [top, bottom] = [-beyond, view.height + beyond].map((y) => Math.floor((y - camera.y) / side)) as [number, number];
+  let best: { x: number; y: number } | null = null;
+  let least = Number.POSITIVE_INFINITY;
+  for (let x = left; x <= right; x++) for (let y = top; y <= bottom; y++) {
+    if (!wants(layer.tiles.get(`${x},${y}`))) continue;
+    const far = Math.hypot((x + 0.5) * side + camera.x - view.width / 2, (y + 0.5) * side + camera.y - view.height / 2);
+    if (far < least) { least = far; best = { x, y }; }
+  }
+  return best;
 }
 
 /** The size of a kind of text at this zoom, or 0 when it would be too small to read. */

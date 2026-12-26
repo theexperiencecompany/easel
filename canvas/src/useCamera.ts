@@ -155,7 +155,7 @@ export function useCamera(options: Options) {
     }, frame.id.replace(/^frame-/, ""));
   }, [listen]);
 
-  return { camera, attachFrame, show };
+  return { camera, attachFrame, show, move };
 }
 
 function covered() {

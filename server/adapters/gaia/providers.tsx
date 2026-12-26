@@ -7,6 +7,10 @@ import { defaultFont, getAllFontVariables } from "@/app/fonts";
 import { gaiaOpenUITheme } from "@/config/openui/theme";
 import { HeroUIProvider } from "@/layouts/HeroUIProvider";
 import { getQueryClient } from "@/lib/queryClient";
+import { parents } from "./parents.tsx";
+import { recordKeys, values } from "./values.ts";
+
+Object.assign(__EASEL__, { parents, values, recordKeys });
 
 // Pictures show where animations end, not a frame from their middle.
 MotionGlobalConfig.skipAnimations = __EASEL__.still;

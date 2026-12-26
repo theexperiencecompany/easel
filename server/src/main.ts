@@ -1,5 +1,6 @@
 import { createReadStream, existsSync, readFileSync, realpathSync } from "node:fs";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
+import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
@@ -68,6 +69,7 @@ async function handle(req: IncomingMessage, res: ServerResponse) {
     case "sample.svg": return file(res, path.join(HOME, "server/runtime/sample.svg"));
     case "assets": return file(res, path.join(PAGES, "assets", path.basename(url.pathname)), true);
     case "shots": return file(res, path.join(path.dirname(pictureFile(getProject(id), "")), path.basename(rest[0] ?? "")), true);
+    case "small": return small(req, res, getProject(id));
     case "frame": return frame(res, getProject(id), rest[0] ?? "", url.searchParams.get("theme") === "light" ? "light" : "dark", url.searchParams.has("still"));
     case "data": return data(req, res, getProject(id), url);
     case "agentation": return agentation(req, res, getProject(id), rest);
@@ -110,6 +112,10 @@ async function api(req: IncomingMessage, res: ServerResponse, method: string, ar
       const { folder = ".", variations = 4 } = (await body(req)) as { folder?: string; variations?: number };
       return json(res, 200, await makeCatalog(open(project), folder, variations));
     }
+    // Runs the hard smoothness test in the open canvas. The results go to the log.
+    case "POST stress":
+      hub.send(project.id, { type: "stress" });
+      return json(res, 200, { ok: true });
     case "POST send":
       commentsOf(project).send();
       return json(res, 200, { ok: true });
@@ -215,6 +221,15 @@ function allowed({ root }: Workspace, name: string): string {
 function script(res: ServerResponse, code: string, headers: Record<string, string>) {
   res.writeHead(200, { "content-type": "text/javascript", ...headers });
   res.end(code);
+}
+
+/** The smallest size of many pictures in one answer: their lengths as 32 bit numbers, then the files after each other. 0 for one that is not there. */
+async function small(req: IncomingMessage, res: ServerResponse, project: Project) {
+  const { names } = (await body(req)) as { names: string[] };
+  const folder = path.dirname(pictureFile(project, ""));
+  const files = await Promise.all(names.map((name) => readFile(path.join(folder, `${path.basename(name)}.s.jpg`)).catch(() => Buffer.alloc(0))));
+  res.writeHead(200, { "content-type": "application/octet-stream", "cache-control": "no-store" });
+  res.end(Buffer.concat([Buffer.from(Uint32Array.from(files, ({ length }) => length).buffer), ...files]));
 }
 
 async function data(req: IncomingMessage, res: ServerResponse, project: Project, url: URL) {

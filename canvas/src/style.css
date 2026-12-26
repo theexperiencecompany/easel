@@ -20,7 +20,9 @@
 body { margin: 0; }
 body, .view { overflow: hidden; overscroll-behavior: none; }
 .view { position: fixed; inset: 0; user-select: none; -webkit-user-select: none; cursor: default; }
-.view > canvas { position: absolute; top: 0; left: 0; transform-origin: 0 0; will-change: transform; }
+.layers, .layer { position: absolute; top: 0; left: 0; }
+.layer { transform-origin: 0 0; will-change: transform; }
+.layer canvas { position: absolute; display: block; }
 .world { position: absolute; transform-origin: 0 0; }
 .world iframe { position: absolute; border: 0; border-radius: 12px; opacity: 0; }
 .world iframe.drawn { opacity: 1; }

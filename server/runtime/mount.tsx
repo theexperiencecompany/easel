@@ -1,11 +1,12 @@
 import { Component, type ComponentType, createElement, type ReactNode } from "react";
 import { flushSync } from "react-dom";
 import { createRoot, type Root } from "react-dom/client";
+import type { PageKnowledge } from "../src/adapter.ts";
 import { type Fields, makeProps } from "./props.ts";
 
 declare global {
   var __EASEL__: {
-    project: string; frame: string; api: string; publicFiles: string;
+    project: string; frame: string; api: string; publicFiles: string; still: boolean;
     tell(message: Record<string, unknown>): void;
     show(text: string): void;
     crashed(error: Error): void;
@@ -54,14 +55,18 @@ const COMPONENT_LONGEST_MS = 1500;
 const COMPONENT_PADDING = 16;
 
 /** One real component with its made-up props. */
-export function component(source: Record<string, unknown>, { name, fields, seed, props }: Settings): ComponentType {
+export function component(source: Record<string, unknown>, { url, name, fields, seed, props }: Settings): ComponentType {
   const Component = source[name] as ComponentType<Record<string, unknown>>;
   const made = { ...makeProps(fields, seed), ...props };
-  return () => <div style={{ padding: COMPONENT_PADDING }}><Component {...made} /></div>;
+  const file = url.split("?")[0] ?? "";
+  const { parents = {} } = __EASEL__ as PageKnowledge;
+  const Parent = Object.entries(parents).find(([end]) => file.endsWith(`/${end}`))?.[1];
+  const part = <Component {...made} />;
+  return () => <div style={{ padding: COMPONENT_PADDING }}>{Parent ? <Parent name={name}>{part}</Parent> : part}</div>;
 }
 
-type Settings = { name: string; fields: Fields; seed: number; props: Record<string, unknown> };
-export type Item = Settings & { frame: string; url: string };
+type Settings = { url: string; name: string; fields: Fields; seed: number; props: Record<string, unknown> };
+export type Item = Settings & { frame: string };
 /** `redo` are frames that need the page to themselves: they draw over it, or fill it. */
 export type Drawn = { pieces: { frame: string; y: number; height: number }[]; redo: string[]; failed: Record<string, string> };
 

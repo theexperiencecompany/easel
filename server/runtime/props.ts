@@ -8,6 +8,10 @@ export type Schema =
   | { kind: "tuple"; items: Schema[] }
   | { kind: "object"; fields: Record<string, Field> }
   | { kind: "record"; of: Schema }
+  | { kind: "map"; key: Schema; of: Schema }
+  | { kind: "set"; of: Schema }
+  /** A type of a package or the browser, by `package#Name`. Only what the page knows how to make can be made. */
+  | { kind: "external"; name: string; args: Schema[] }
   | { kind: "union"; options: Schema[] }
   | { kind: "function"; returns: Schema }
   | { kind: "node" }
@@ -20,9 +24,26 @@ export type Schema =
 export type Field = { schema: Schema; optional: boolean };
 export type Fields = Record<string, Field>;
 
-/** The first variations are the ones designs usually break on. After those, everything is random. */
-const STYLES = ["typical", "minimal", "long text", "empty lists"] as const;
-type Style = (typeof STYLES)[number] | "random";
+/** What a codebase's adapter tells the maker, through the page it draws in. */
+export type Knowledge = {
+  /** Makes a value of an external type, by `package#Name`. `args` are made-up values of its type arguments. */
+  values?: Record<string, (args: unknown[], count: number) => unknown>;
+  /** The keys a record really has, by the name of the prop that holds it. */
+  recordKeys?: Record<string, string[]>;
+};
+
+const knowledge = (): Knowledge => (globalThis as { __EASEL__?: Knowledge }).__EASEL__ ?? {};
+
+/** Browser values any codebase may ask for. */
+const BROWSER: NonNullable<Knowledge["values"]> = {
+  ImageBitmap: () => Object.assign(document.createElement("canvas"), { width: 600, height: 200 }),
+};
+
+const factory = (name: string) => knowledge().values?.[name] ?? BROWSER[name];
+/** An external type nothing can make counts as one that could not be read. */
+const known = (schema: Schema) => schema.kind !== "external" || Boolean(factory(schema.name));
+
+type Style = "typical" | "minimal" | "long text" | "empty lists" | "random";
 
 const WORDS = "launch review draft invoice travel weekly budget garden meeting notes supplier contract photo recipe dentist flight parcel birthday report plumber podcast library interview lease roadmap backlog handover museum tickets".split(" ");
 const PEOPLE = ["Maya Chen", "Jonas Weber", "Amara Okafor", "Luis Ortega", "Priya Nair", "Tom Becker", "Yuki Tanaka", "Elena Rossi"];
@@ -36,7 +57,11 @@ const PICTURE = "/sample.svg";
 const NOW = Date.UTC(2026, 11, 27, 9, 30);
 const HOUR = 3_600_000;
 const DEEPEST = 7;
-const MOST_VARIATIONS = 8;
+/** API answers follow the seed of the frame that asks, typical first. */
+const ANSWER_STYLES: Style[] = ["typical", "minimal", "long text", "empty lists"];
+/** As long as MongoDB's ids, which code that checks an id's shape asks for. */
+const DATABASE_ID_LENGTH = 24;
+const MOST_VARIATIONS = 24;
 
 /** The same seed always gives the same numbers. */
 export function randomFrom(text: string): () => number {
@@ -50,42 +75,96 @@ export function randomFrom(text: string): () => number {
   };
 }
 
-const styleOf = (seed: number): Style => STYLES[seed] ?? "random";
+type Value = string | number | boolean | null;
+type Variation = { style: Style; set: [string, Value][]; label: string };
 
-/** Props with a short list of values, such as a status. Variations walk through them, since they change the look most. */
-function choices(fields: Fields): [string, (string | number | boolean | null)[]][] {
-  return Object.entries(fields).flatMap(([name, { schema }]) => {
-    if (schema.kind === "boolean" && /^(is|has|show|can|should)|ed$|ing$|^(open|active|selected|loading|compact)$/.test(name)) return [[name, [false, true]]];
+/** Booleans that change how a thing looks, by name. */
+const STATE = /^(is|has|show|can|should)[A-Z]|ed$|ing$|^(open|active|selected|loading|compact|invalid|visible|interactive|fullWidth)$/;
+/** Open things are typically open, or there would be nothing to look at. */
+const OPEN = /^(open|isOpen|visible|isVisible)$/;
+
+/** What changes a look most comes first, so it is what stays when there are too many to show. */
+const FIRST = [/variant$/i, /size$/i, /(colou?r|status|state|tone|type|kind)$/i];
+const rank = (name: string, values: Value[]) => {
+  const at = FIRST.findIndex((pattern) => pattern.test(name));
+  return at >= 0 ? at : FIRST.length + (typeof values[0] === "boolean" ? 0 : 1);
+};
+
+/** Props with a short list of values, such as a status. The first value of each is the typical one. */
+function choices(fields: Fields): [string, Value[]][] {
+  return Object.entries(fields).flatMap(([name, { schema }]): [string, Value[]][] => {
+    if (schema.kind === "boolean" && STATE.test(name)) return [[name, OPEN.test(name) ? [true, false] : [false, true]]];
     return schema.kind === "literal" && schema.values.length > 1 ? [[name, schema.values]] : [];
-  });
+  }).sort(([a, some], [b, other]) => rank(a, some) - rank(b, other));
 }
 
-/** How many variations show something new: enough for every value of the longest choice, and one for a component without props. */
+/** Whether any prop holds something of this kind, however deep. */
+function holds(schema: Schema, wanted: (schema: Schema, name: string) => boolean, name = "", depth = 0): boolean {
+  if (wanted(schema, name)) return true;
+  if (depth >= DEEPEST) return false;
+  const inside: [Schema, string][] = schema.kind === "object" ? Object.entries(schema.fields).map(([key, field]) => [field.schema, key])
+    : schema.kind === "union" ? schema.options.map((option) => [option, name])
+    : schema.kind === "tuple" ? schema.items.map((item) => [item, name])
+    : schema.kind === "array" || schema.kind === "record" || schema.kind === "set" || schema.kind === "map" ? [[schema.of, name]] : [];
+  return inside.some(([next, key]) => holds(next, wanted, key, depth + 1));
+}
+
+/** Text a person reads, as opposed to ids, classes and addresses. */
+const isText = (schema: Schema, name: string) => (schema.kind === "node" || schema.kind === "string") && !/(class(name)?|^id|Id|_id|[kK]ey|ur[il]|href|src)$/.test(name);
+const isList = (schema: Schema) => schema.kind === "array" || schema.kind === "set" || schema.kind === "map" || schema.kind === "record";
+
+/**
+ * The variations worth a picture each: the typical one, one for every other value of every choice, changing only that,
+ * then content at its extremes, for a component that has content which can show it.
+ */
+function variations(fields: Fields): { listed: Variation[]; varies: boolean } {
+  const chosen = choices(fields);
+  const typical: [string, Value][] = chosen.map(([name, values]) => [name, values[0] as Value]);
+  const listed: Variation[] = [{ style: "typical", set: typical, label: "typical" }];
+  for (const [name, values] of chosen) {
+    for (const value of values.slice(1)) {
+      const label = value === true ? name : `${name}: ${value ?? "none"}`;
+      listed.push({ style: "typical", set: typical.map(([each, usual]) => [each, each === name ? value : usual]), label });
+    }
+  }
+  const content: Schema = { kind: "object", fields: Object.fromEntries(Object.entries(fields).filter(([name]) => !chosen.some(([each]) => each === name))) };
+  const text = holds(content, isText);
+  const lists = holds(content, isList);
+  const optional = Object.entries(fields).some(([name, field]) => field.optional && field.schema.kind !== "function" && field.schema.kind !== "external" && !chosen.some(([each]) => each === name));
+  if (optional) listed.push({ style: "minimal", set: typical, label: "minimal" });
+  if (text) listed.push({ style: "long text", set: typical, label: "long text" });
+  if (lists) listed.push({ style: "empty lists", set: typical, label: "empty lists" });
+  return { listed, varies: text || lists || holds(content, (schema) => schema.kind === "number" || schema.kind === "date") };
+}
+
+/** How many variations show something new: all of the listed ones, then random content up to `wanted`. */
 export function countVariations(fields: Fields, wanted: number): number {
-  if (Object.values(fields).every(({ schema }) => schema.kind === "function" || schema.kind === "nothing")) return 1;
-  return Math.max(wanted, Math.min(MOST_VARIATIONS, ...[Math.max(0, ...choices(fields).map(([, values]) => values.length))]));
+  const { listed, varies } = variations(fields);
+  return Math.min(MOST_VARIATIONS, varies ? Math.max(wanted, listed.length) : listed.length);
 }
 
-/** What one variation shows, in a few words: `long text, status: done`. */
+/** What one variation shows that the typical one does not: `variant: ghost`. */
 export function describeVariation(fields: Fields, seed: number): string {
-  const chosen = choices(fields).slice(0, 2).map(([name, values]) => {
-    const value = values[seed % values.length];
-    return typeof value === "boolean" ? (value ? name : null) : `${name}: ${value}`;
-  });
-  return [styleOf(seed), ...chosen.filter((text) => text !== null)].join(", ");
+  const { listed } = variations(fields);
+  const label = listed[seed]?.label ?? "random";
+  const left = listed.length - MOST_VARIATIONS;
+  return left > 0 && seed === MOST_VARIATIONS - 1 ? `${label} (${left} more left out)` : label;
 }
 
 export function makeProps(fields: Fields, seed: number): Record<string, unknown> {
-  const chosen = new Map(choices(fields).map(([name, values]) => [name, values[seed % values.length]]));
-  return makeObject(fields, new Maker(`${seed}`, styleOf(seed)), 0, chosen);
+  const listed = variations(fields).listed[seed];
+  const set = listed?.set ?? choices(fields).map(([name, values]): [string, Value] => [name, values[seed % values.length] as Value]);
+  return makeObject(fields, new Maker(`${seed}`, listed?.style ?? "random"), 0, new Map(set));
 }
 
-export const makeAnswer = (schema: Schema, seed: number, name: string): unknown => new Maker(`${seed}/${name}`, styleOf(seed)).make(schema, name, 1);
+export const makeAnswer = (schema: Schema, seed: number, name: string): unknown => new Maker(`${seed}/${name}`, ANSWER_STYLES[seed] ?? "random").make(schema, name, 1);
 
 function makeObject(fields: Fields, maker: Maker, depth: number, chosen?: Map<string, unknown>): Record<string, unknown> {
   const made: Record<string, unknown> = {};
   for (const [name, { schema, optional }] of Object.entries(fields)) {
-    if (chosen?.has(name)) made[name] = chosen.get(name);
+    if (name === "asChild") continue;
+    else if (chosen?.has(name)) made[name] = chosen.get(name);
+    else if (optional && !known(schema)) continue;
     else if (!optional || maker.keepsOptional(depth)) made[name] = maker.make(schema, name, depth + 1);
   }
   return made;
@@ -109,13 +188,28 @@ class Maker {
     switch (schema.kind) {
       case "string": return this.#text(name, schema.format);
       case "number": return this.#number(name);
-      case "boolean": return this.#random() < 0.5;
+      // Things are mostly there to be used. Saying they are not takes a reason that was not made up with it.
+      case "boolean": return name === "available" || this.#random() < 0.5;
       case "literal": return this.#pick(schema.values);
-      case "array": return depth >= DEEPEST ? [] : Array.from({ length: this.#count() }, () => this.make(schema.of, singular(name), depth + 1));
+      case "array": return depth >= DEEPEST || !known(schema.of) ? [] : Array.from({ length: this.#count() }, () => this.make(schema.of, singular(name), depth + 1));
       case "tuple": return schema.items.map((item) => this.make(item, name, depth + 1));
       case "object": return makeObject(schema.fields, this, depth);
-      case "record": return depth >= DEEPEST ? {} : Object.fromEntries(Array.from({ length: this.#count() }, () => [this.#pick(WORDS), this.make(schema.of, name, depth + 1)]));
-      case "union": return this.make(this.#option(schema.options, depth), name, depth);
+      case "record": {
+        if (depth >= DEEPEST || !known(schema.of)) return {};
+        const keys = knowledge().recordKeys?.[name] ?? Array.from({ length: this.#count() }, () => this.#pick(WORDS));
+        return Object.fromEntries(keys.map((key) => [key, this.make(schema.of, name, depth + 1)]));
+      }
+      case "map": return new Map(depth >= DEEPEST || !known(schema.of) ? [] : Array.from({ length: this.#count() }, () => [this.make(schema.key, "key", depth + 1), this.make(schema.of, name, depth + 1)] as const));
+      case "set": return new Set(depth >= DEEPEST || !known(schema.of) ? [] : Array.from({ length: this.#count() }, () => this.make(schema.of, singular(name), depth + 1)));
+      case "external": {
+        const make = factory(schema.name);
+        return make ? make(schema.args.map((arg) => this.make(arg, name, depth + 1)), this.#count()) : this.#anything(name);
+      }
+      case "union": {
+        const options = schema.options.filter(known);
+        if (options.length === 0) return this.#anything(name);
+        return options.length === 1 ? this.make(options[0] as Schema, name, depth) : this.make(this.#option(options, depth), name, depth);
+      }
       case "function": {
         const { returns } = schema;
         return () => (returns.kind === "nothing" ? undefined : this.make(returns, name, depth + 1));
@@ -133,8 +227,10 @@ class Maker {
   #anything(name: string): unknown {
     if (/^(href|to|url|link|src)$/i.test(name)) return "/sample";
     if (/^(children|title|label|text|name|content|description)$/i.test(name)) return this.#text(name);
+    // Plain data, which components turn into text. A function would become nothing.
+    if (/^(data|json|payload|metadata)$/i.test(name)) return {};
     const say = (key?: unknown) => (typeof key === "string" ? words(key) : this.#title());
-    return Object.assign(say, { rich: say, markup: say, has: () => true, raw: () => [] });
+    return Object.assign(say, { rich: say, markup: say, has: () => true, raw: () => [], toJSON: () => ({}) });
   }
 
   /** Prefers something to show over null, except in the minimal variation. */
@@ -156,7 +252,11 @@ class Maker {
     if (/timestamp|_ms$|At$|epoch/.test(name)) return this.#time();
     if (/percent|progress/i.test(name)) return Math.round(this.#random() * 100);
     if (/threshold|opacity|ratio|amount|volume|intensity|share|^(lat|lng|latitude|longitude)$/i.test(name)) return Math.round(this.#random() * 100) / 100;
-    if (/decimals|digits|precision|radius|gap|padding/i.test(name)) return Math.floor(this.#random() * 3);
+    if (/decimals|places|digits|precision|radius|gap|padding/i.test(name)) return Math.floor(this.#random() * 3);
+    // A position in a list of the same component, so within what the shortest list made here holds.
+    if (/index$/i.test(name)) return Math.floor(this.#random() * (this.#style === "typical" || this.#style === "long text" ? 3 : 1));
+    // Points on a map. Latitude ends at 90.
+    if (/^(center|coordinates?)$/i.test(name)) return Math.round(this.#random() * 6000) / 100;
     if (/delay|duration|interval|timeout/i.test(name)) return /^(delay|duration)$/.test(name) ? 0.3 : 300;
     if (/(size|width|height)$/i.test(name)) return 24;
     // How many of something to draw. A big one would draw for ever.
@@ -169,11 +269,13 @@ class Maker {
   }
 
   #text(name: string, format?: string): string {
-    if (format === "date" || format === "date-time" || /(_at|At|date|Date|_time|timestamp|deadline)$|^(time|when|day|start|end|since|until|created|updated|published|modified|expires|due|joined)$|(last|next)_?(run|seen|used|active|sync)/i.test(name)) {
+    if (format === "date" || format === "date-time" || /(_at|At|date|Date|dateTime|DateTime|_time|timestamp|deadline)$|^(time|when|day|start|end|since|until|created|updated|published|modified|expires|due|joined)$|(last|next)_?(run|seen|used|active|sync)/i.test(name)) {
       const text = new Date(this.#time()).toISOString();
       return format === "date" ? text.slice(0, 10) : text;
     }
-    if (/^(id|key|uuid|slug)$|(_id|Id|_key|Key)$/.test(name)) return Math.floor(this.#random() * 0xffffffffff).toString(16).padStart(12, "0");
+    if (/^(id|key|uuid|slug)$|(_id|Id|_key|Key)$/.test(name)) return Math.floor(this.#random() * 0xffffffffff).toString(16).padStart(DATABASE_ID_LENGTH, "0");
+    // Markdown renderers read the language from the class. A class no style knows changes nothing elsewhere.
+    if (/^className$/.test(name)) return "language-typescript";
     if (/class(name)?$/i.test(name)) return "";
     if (/currency/i.test(name)) return "USD";
     if (/^(language|lang)$/i.test(name)) return "typescript";

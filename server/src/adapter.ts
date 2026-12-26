@@ -1,4 +1,14 @@
+import type { ComponentType, ReactElement } from "react";
+import type { Knowledge } from "../runtime/props.ts";
 import type { Barrel } from "./barrels.ts";
+
+/** A wrapper for the parts of a family that only work inside a parent. `name` is the part's export. */
+export type Parent = ComponentType<{ name: string; children: ReactElement }>;
+/**
+ * What a codebase knows that only its page can use. The `providers` module sets these on `globalThis.__EASEL__`.
+ * `parents` is by the end of a source file's path.
+ */
+export type PageKnowledge = Knowledge & { parents?: Record<string, Parent> };
 
 /** What Easel must know about a codebase to draw its components. One folder per codebase in server/adapters/. */
 export type Adapter = {
@@ -18,7 +28,7 @@ export type Adapter = {
   wholePackages: string[];
   /** Big index files, such as an icon library, that designs should import one file at a time from. */
   barrels(app: string): Barrel[];
-  /** A component that wraps every design with the app's providers. */
+  /** A module whose default export wraps every design with the app's providers. It also sets any PageKnowledge. */
   providers: string;
   /** Replaces `process.env.X`, so the code reads values that make sense here. */
   env: Record<string, string>;
