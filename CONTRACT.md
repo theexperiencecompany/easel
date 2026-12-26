@@ -7,7 +7,8 @@ Easel is a local Mac app where coding agents design with a codebase's real React
 | Core | `core/` | Blood | Reading and writing projects, starting the server, HTTP calls |
 | Command line | `cli/` | Blood | The `easel` command. The only writer of `canvas.json` |
 | App | `app/` | Blood + one Objective-C file | Window, glass sidebar, tabs, home page, the web views, taking pictures |
-| Server | `server/` | Node 24, TypeScript, Vite | Compiling designs, sample data, comments. The only writer of `comments.json` |
+| Server | `serve/` | Blood | Pages, comments, pictures, what changed. The only writer of `comments.json`. Part of the `easel` command |
+| Compiler | `server/` | Node 24, TypeScript | Compiling designs, sample data, catalogs. Runs only while it is needed |
 | Canvas | `canvas/` | React, Agentation | Pan, zoom, live frames and pictures, comments |
 
 Blood is pinned to 0.0.24.
@@ -55,7 +56,9 @@ Optional fields:
 
 ## Server
 
-`http://127.0.0.1:4777` (`EASEL_PORT` overrides). Started with `node <home>/server/src/main.ts`, detached, by whichever of the CLI or app needs it first.
+`http://127.0.0.1:4777` (`EASEL_PORT` overrides). Started with `<home>/build/easel serve`, detached, by whichever of the CLI or app needs it first. It ends after ten minutes without a page or a request.
+
+It has two halves. `serve/` is always on and does everything that is not compiling, in a few MB. The compiler (`server/src/compile-service.ts`, Node) is started on a unix socket in `$TMPDIR` when a page needs code, a catalog or a picture of a component, and ended after 60 s without a request (`EASEL_REST_MS`). `/w`, `/frame`, `/data`, `why` and `catalog` are passed on to it as they are. While it rests `serve/` hears of saves itself: old pictures are named as always, and pages that show the saved code start again. A page made by an earlier run of the compiler starts again on the next save too, since only the run that made it can patch it.
 
 | Call | Answer |
 |---|---|
@@ -75,7 +78,7 @@ Pages: `/canvas/<id>` is what the person sees. `/render` is a hidden page that d
 
 Both pages call `window.webkit.messageHandlers.easel.postMessage(...)`:
 
-- `{ "type": "snaps", "job": "abc", "width": 480, "height": 5200, "png": false, "pieces": [{ "y": 0, "height": 310, "path": "/Users/me/.easel/shots/<id>/v1.png" }] }`: the app takes one look at the top left of the page and cuts the pieces from it, each as wide as the page. It writes each piece as a PNG at 2x with its three small versions (only under `~/.easel/shots/`), or without the PNG when `png` is `false`, which is twice as fast. Then it runs `window.easelSnapped("abc", null)`, or `window.easelSnapped("abc", "what went wrong")`, once for all. Up to 8000 high.
+- `{ "type": "snaps", "job": "abc", "width": 480, "height": 5200, "png": false, "pieces": [{ "y": 0, "height": 310, "path": "/Users/me/.easel/shots/<id>/v1.png" }] }`: the app takes one look at the top left of the page and cuts the pieces from it, each as wide as the page. It writes each piece as a PNG at 2x with its three small versions (only under `~/.easel/shots/`), or without the PNG when `png` is `false`, which is twice as fast. Then it runs `window.easelSnapped("abc", null, 212)`, or `window.easelSnapped("abc", "what went wrong", 212)`, once for all; the number is how many megabytes the page's process holds. Up to 8000 high.
 - `{ "type": "restart" }` from `/render`: it has drawn enough and has no work left. End its web content process and load `/render` again in a new one. WebKit gives the memory back only that way.
 - `{ "type": "size", "width": 1440, "height": 900, "scale": 1 }` from `/render`: resize the hidden web view and paint at that scale (1 when only JPEGs are wanted: a quarter of the memory), then run `window.easelSized()`.
 

@@ -5,6 +5,8 @@ namespace easel.serve
 const RENDERER: str = "renderer"
 const COVER: str = "cover"
 const TIMEOUT_MS: u64 = 15_000
+/// Components never need long. One that hangs stops all others until it is given up.
+const COMPONENTS_TIMEOUT_MS: u64 = 5_000
 const NEVER_CAME_BACK: str = "It never finished drawing"
 const COVER_DELAY_MS: u64 = 1_500
 const KEEP_MS: u64 = 500
@@ -33,8 +35,12 @@ struct Drawn {
 struct Job {
     name: str
     started: i64
+    /// When it was ready to send, after the server's own share. 0 before that.
+    sent: i64 = 0
     wanted: Vec<Wanted>
     png: bool
+    /// The connection of the picture page it goes to.
+    page: u64
     /// What failed before the renderer was asked.
     broken: Map<str, str> = Map.new()
     /// The renderer is through, and the compiler is being asked what the pictures are made of.
@@ -65,6 +71,12 @@ struct Pictures {
     suspects: Set<str> = Set.new()
     /// Jobs the renderer was drawing when it went away.
     lost: Vec<str> = []
+    /// The connection of the picture page that came last. It gets the work.
+    page: u64 = 0
+    /// The page is about to start over, and takes no new work.
+    leaving: bool = false
+    /// No pictures are to be taken at all.
+    off: bool = false
     /// Something changed, so see what can start.
     look: bool = false
 }
@@ -108,6 +120,12 @@ fn Pictures.busy(q: Pictures) -> u64 {
     n
 }
 
+/// Whether everything asked for is done.
+fn Pictures.is_idle(q: Pictures) -> bool { q.jobs.is_empty() && q.asked.is_empty() && q.seen.is_empty() }
+
+/// How long the renderer may take for a job, in milliseconds.
+fn Job.limit(job: Job) -> u64 { if job.wanted[0].settings.component.is_some() { COMPONENTS_TIMEOUT_MS } else { TIMEOUT_MS } }
+
 fn Pictures.job(q: Pictures, name: str) -> Option<u64> {
     for i in 0..q.jobs.len() { if q.jobs[i].name == name { return .Some(i) } }
     .None
@@ -126,12 +144,18 @@ fn Pictures.want(mut q: Pictures, id: str, frames: Vec<str>, png: bool) {
 }
 
 /// Starts what can be started.
-fn Server.start_pictures(mut s: Server) needs { std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Unix, std.sys.Poll, std.sys.Net, std.sys.Process, std.sys.Stdio, std.sys.Random } {
+fn Server.start_pictures(mut s: Server) needs { std.sys.Fs, std.sys.Clock, std.sys.Unix, std.sys.Poll, std.sys.Net, std.sys.Process, std.sys.Stdio } {
     for name in move std.mem.take(mut s.pictures.lost) { s.fail_job(name, NEVER_CAME_BACK) }
     s.pictures.look = false
-    while s.pictures.busy() < AT_ONCE && s.net.has(RENDERER) {
+    s.watch_first()
+    if s.net.find(s.pictures.page).is_none() {
+        // The newest left. An older one may still be there.
+        for i in 0..s.net.list.len() { if s.net.list[i].role is .Page && s.net.list[i].topic == RENDERER { s.pictures.page = s.net.token(i) } }
+    }
+    while !s.pictures.leaving && !s.pictures.off && s.pictures.busy() < AT_ONCE && s.net.find(s.pictures.page).is_some() {
         let asked: Vec<Wanted> = [w.clone() for w in s.pictures.asked if !s.pictures.is_running(w.id, w.frame)]
-        let wanted = s.pictures.batch(together(asked, std.u64.MAX))
+        let suspect = asked.find_index({ w => s.pictures.suspects.contains("${w.id}/${w.frame}") })
+        let wanted: Vec<Wanted> = if suspect is .Some(k) { [asked[k].clone()] } else { together(asked, TOGETHER) }
         // Agents look at the PNG. For the canvas the smaller ones do, and they are four times quicker to write.
         let png = true
         if wanted.is_empty() {
@@ -142,7 +166,7 @@ fn Server.start_pictures(mut s: Server) needs { std.sys.Fs, std.sys.Clock, std.s
         if wanted.is_empty() { return }
         s.pictures.count += 1
         let name = "${s.started}-${s.pictures.count}"
-        s.pictures.jobs.push(Job { name: name.clone(), started: now_ms(), wanted, png })
+        s.pictures.jobs.push(Job { name: name.clone(), started: now_ms(), wanted, png, page: s.pictures.page })
         s.start_job(name)
     }
 }
@@ -197,7 +221,7 @@ priv fn Server.old(mut s: Server, i: u64, names: Vec<str>, png: bool) -> Vec<str
     out
 }
 
-priv fn Server.start_job(mut s: Server, name: str) needs { std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Unix, std.sys.Poll, std.sys.Net, std.sys.Process, std.sys.Stdio, std.sys.Random } {
+priv fn Server.start_job(mut s: Server, name: str) needs { std.sys.Fs, std.sys.Clock, std.sys.Unix, std.sys.Poll, std.sys.Net, std.sys.Process, std.sys.Stdio } {
     let .Some(at) = s.pictures.job(name) else { return }
     let first = s.pictures.jobs[at].wanted[0].clone()
     std.sys.Fs.make_dir_all("${s.state}/shots/${first.id}") catch {
@@ -224,11 +248,27 @@ fn Server.send_job(mut s: Server, name: str, items: str, needs_json: str) needs 
     let url = if first.frame == COVER { "/canvas/${first.id}?cover" } else { "/frame/${first.id}/${if f.component.is_some() { GALLERY } else { first.frame.clone() }}?theme=${easel.core.theme_name(f.theme)}&still&run=${s.compiler.run}" }
     let height = if f.height is .Some(h) { "$h" } else { "null" }
     let path = "${s.state}/shots/${first.id}/${first.frame}.png"
-    s.net.tell(RENDERER, "{\"job\":${std.json.encode(name)},\"url\":${std.json.encode(url)},\"frame\":${std.json.encode(first.frame)},\"width\":${f.width},\"height\":$height,\"path\":${std.json.encode(path)},\"items\":$items,\"needs\":$needs_json,\"png\":${s.pictures.jobs[at].png}}")
-    s.after(TIMEOUT_MS, .Late(name.clone()))
+    let .Some(page) = s.net.find(s.pictures.jobs[at].page) else { return }
+    s.net.say(page, "{\"job\":${std.json.encode(name)},\"url\":${std.json.encode(url)},\"frame\":${std.json.encode(first.frame)},\"width\":${f.width},\"height\":$height,\"path\":${std.json.encode(path)},\"items\":$items,\"needs\":$needs_json,\"png\":${s.pictures.jobs[at].png}}", "message")
+    s.pictures.jobs[at].sent = now_ms()
+    s.watch_first()
 }
 
-fn Server.fail_job(mut s: Server, name: str, why: str) needs { std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Unix, std.sys.Poll, std.sys.Net, std.sys.Process, std.sys.Stdio, std.sys.Random } {
+/// Gives a job up when it takes too long. The clock runs from when the page can work on it, not
+/// while it waits behind another.
+priv fn Server.watch_first(mut s: Server) needs { std.sys.Clock } {
+    for job in s.pictures.jobs {
+        if job.done { continue }
+        let due: Due = .Late(job.name.clone())
+        if job.sent > 0 && !s.is_due(due) {
+            let limit = job.limit()
+            s.after(limit, due)
+        }
+        return
+    }
+}
+
+fn Server.fail_job(mut s: Server, name: str, why: str) needs { std.sys.Fs, std.sys.Clock, std.sys.Unix, std.sys.Poll, std.sys.Net, std.sys.Process, std.sys.Stdio } {
     let .Some(at) = s.pictures.job(name) else { return }
     let results: Map<str, Drawn> = Map.new()
     for w in s.pictures.jobs[at].wanted { results.insert(w.frame.clone(), Drawn { height: .None, error: .Some(why.clone()) }) }
@@ -236,7 +276,7 @@ fn Server.fail_job(mut s: Server, name: str, why: str) needs { std.sys.Fs, std.s
 }
 
 /// The renderer is through with a job.
-fn Server.finish_job(mut s: Server, name: str, results: Map<str, Drawn>) needs { std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Unix, std.sys.Poll, std.sys.Net, std.sys.Process, std.sys.Stdio, std.sys.Random } {
+fn Server.finish_job(mut s: Server, name: str, results: Map<str, Drawn>) needs { std.sys.Fs, std.sys.Clock, std.sys.Unix, std.sys.Poll, std.sys.Net, std.sys.Process, std.sys.Stdio } {
     let .Some(at) = s.pictures.job(name) else { return }
     if s.pictures.jobs[at].done { return }
     s.timers.retain { t => t.due != .Late(name.clone()) }
@@ -257,7 +297,7 @@ fn Server.finish_job(mut s: Server, name: str, results: Map<str, Drawn>) needs {
     let first = s.pictures.jobs[at].wanted[0].clone()
     let slug = first.id[..std.num.max(first.id.len(), 7) - 7].clone()
     let bad = if failed > 0 { ", $failed failed" } else { "" }
-    std.sys.Stdio.eprintln("$slug/${first.frame}: ${frames.len()} in ${now_ms() - s.pictures.jobs[at].started} ms$bad")
+    std.sys.Stdio.eprintln("$slug/${first.frame}: ${frames.len()} in ${now_ms() - s.pictures.jobs[at].started} ms, ${s.pictures.jobs[at].sent - s.pictures.jobs[at].started} of it here$bad")
     if first.frame == COVER { s.settle_job(name, Map.new()) } else {
         s.ask(.Parts { job: name.clone() }, "parts", "{\"project\":${std.json.encode(first.id)},\"frames\":${std.json.encode(frames)}}")
     }
@@ -334,13 +374,13 @@ fn Server.tell_news(mut s: Server) needs { std.sys.Clock } {
     }
 }
 
-/// The renderer went away: nothing will answer what is waiting.
-fn Server.renderer_gone(mut s: Server) {
+/// A picture page went away. It was restarted because it hung or grew large, or the app closed:
+/// either way what it was drawing did not finish. The next page is often there already, so what
+/// counts is whose work it was. What the person is looking at stays, for when a page is back.
+fn Server.renderer_gone(mut s: Server, page: u64) {
+    for job in s.pictures.jobs { if !job.done && job.page == page { s.pictures.lost.push(job.name.clone()) } }
+    s.pictures.look = true
     if s.net.has(RENDERER) { return }
     for call in mut s.pictures.calls { for f in call.frames.clone() { if !call.answers.contains(f) { call.answers.insert(f.clone(), .Some("The Easel app closed before it took this picture")) } } }
     s.pictures.asked = []
-    // The page was restarted because it hung, or the app closed. Either way what it was drawing did
-    // not finish. What the person is looking at stays, for when it is back.
-    for job in s.pictures.jobs { if !job.done { s.pictures.lost.push(job.name.clone()) } }
-    s.pictures.look = true
 }

@@ -118,14 +118,14 @@ pub fn ensure_server() needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys
     let url = base_url()
     if is_up(url)? { return }
     let state = state_dir()
-    let main = "${home(state)?}/server/src/main.ts"
-    if !std.sys.Fs.exists(main)? { fail problem("Easel's server is missing: $main. Run install.sh in the Easel folder again.") }
+    let easel = "${home(state)?}/build/easel"
+    if !std.sys.Fs.exists(easel)? { fail problem("The easel command is missing: $easel. Run install.sh in the Easel folder again.") }
     // Two commands that both find it down must not both start it.
     let lock = std.sys.Fs.lock_path_within("$state/server", std.time.seconds(START_SECONDS.to_i64() + 5))?
     defer std.sys.Fs.Lock.release(move lock)
     if is_up(url)? { return }
     let log = "$state/server.log"
-    start(node(state), main, log)?
+    start(easel, log)?
     let end = std.sys.Clock.now() + START_SECONDS * SECOND
     while std.sys.Clock.now() < end {
         if is_up(url)? { return }
@@ -142,15 +142,16 @@ priv fn is_up(url: str) -> bool needs { http.Client } fails { Problem } {
     }
 }
 
-/// The Node that `install.sh` found. An app opened from Finder has no `PATH` to look it up on.
+/// The Node that `install.sh` found, for the compiler. An app opened from Finder has no `PATH` to look it up on.
 pub fn node(state: str) -> str needs { std.sys.Fs } {
     let path = (std.sys.Fs.read_text("$state/node") ?? "").trim()
     if !path.is_empty() && (std.sys.Fs.exists(path) ?? false) { path } else { "node" }
 }
 
-priv fn start(node: str, main: str, log: str) needs { std.sys.Process } fails { Problem, std.sys.IoError } {
-    let cmd = std.sys.command(node)
-    std.sys.arg(mut cmd, main)
+/// Leaves `easel serve` running on its own.
+priv fn start(easel: str, log: str) needs { std.sys.Process } fails { std.sys.IoError } {
+    let cmd = std.sys.command(easel)
+    std.sys.arg(mut cmd, "serve")
     let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions {
         stdin: .Null,
         stdout: .File { path: log.clone(), append: true },
@@ -158,12 +159,7 @@ priv fn start(node: str, main: str, log: str) needs { std.sys.Process } fails { 
         own_group: true,
         reset_sigpipe: true,
         detached: true,
-    }) catch {
-        e => {
-            if e.kind is .NotFound { fail problem("Node is not on PATH, and Easel's server needs it. Install Node 24, then run install.sh in the Easel folder again.") }
-            fail e
-        }
-    }
+    })?
     let freed = child.detach()
     match move freed {
         .Ok(_) => {}

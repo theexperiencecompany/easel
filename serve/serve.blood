@@ -31,6 +31,8 @@ pub fn serve() -> u8 needs { std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Uni
             rest_ms: std.num.parse_u64(std.sys.Env.var("EASEL_REST_MS") ?? "") ?? REST_MS,
         },
     }
+    // Measuring the canvas needs quiet: without this, pictures are drawn in the background all along.
+    s.pictures.off = std.sys.Env.var("EASEL_PICTURES") == .Some("off")
     let _ = s.adopt(move listener, .Listener)
     s.after(TIDY_MS, .Tidy)
     std.sys.Stdio.eprintln("Easel is on ${s.origin}")
@@ -48,7 +50,7 @@ pub fn serve() -> u8 needs { std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Uni
     0
 }
 
-priv fn run(mut s: Server, mut watches: Vec<std.sys.Thread<()>>) needs { std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Unix, std.sys.Poll, std.sys.Net, std.sys.Process, std.sys.Stdio, std.sys.Random, std.sys.Threads, std.os.Libc } fails { std.sys.IoError } {
+priv fn run(mut s: Server, mut watches: Vec<std.sys.Thread<()>>) needs { std.sys.Fs, std.sys.Clock, std.sys.Unix, std.sys.Poll, std.sys.Net, std.sys.Process, std.sys.Stdio, std.sys.Random, std.sys.Threads, std.os.Libc } fails { std.sys.IoError } {
     let ready: Vec<std.sys.PollEvent> = []
     loop {
         let _ = std.sys.Poll.wait(mut s.net.poller, mut ready, s.patience())?
@@ -67,7 +69,7 @@ priv fn Server.patience(s: Server) -> Option<u64> needs { std.sys.Clock } {
     .Some(next.saturating_sub(std.sys.Clock.now()))
 }
 
-priv fn Server.ready(mut s: Server, i: u64, e: std.sys.PollEvent) needs { std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Unix, std.sys.Poll, std.sys.Net, std.sys.Process, std.sys.Stdio, std.sys.Random } {
+priv fn Server.ready(mut s: Server, i: u64, e: std.sys.PollEvent) needs { std.sys.Fs, std.sys.Clock, std.sys.Unix, std.sys.Poll, std.sys.Net, std.sys.Process, std.sys.Stdio, std.sys.Random } {
     if s.net.list[i].role is .Listener {
         s.net.accept(i)
         return
@@ -86,7 +88,7 @@ priv fn Server.ready(mut s: Server, i: u64, e: std.sys.PollEvent) needs { std.sy
 }
 
 /// The other side of a connection ended.
-priv fn Server.gone(mut s: Server, i: u64) needs { std.sys.Fs, std.sys.Clock, std.sys.Poll, std.sys.Net, std.sys.Stdio } {
+priv fn Server.gone(mut s: Server, i: u64) needs { std.sys.Clock, std.sys.Poll, std.sys.Net, std.sys.Stdio } {
     let role = s.net.list[i].role
     let topic = s.net.list[i].topic.clone()
     let me = s.net.token(i)
@@ -108,7 +110,7 @@ priv fn Server.gone(mut s: Server, i: u64) needs { std.sys.Fs, std.sys.Clock, st
         .News => { if s.compiler.phase is .Awake { std.sys.Stdio.eprintln("The compiler ended"); s.compiler_gone("The compiler ended") } }
         .Saves => { let _ = s.watched.remove(topic) }
         .Page => {
-            if topic == RENDERER { s.renderer_gone() } else if !topic.starts_with("code-") && !s.net.has(topic) { s.pictures.want(topic, [], false) }
+            if topic == RENDERER { s.renderer_gone(me) } else if !topic.starts_with("code-") && !s.net.has(topic) { s.pictures.want(topic, [], false) }
             s.stop_unused_watches()
         }
         _ => {}
@@ -144,11 +146,15 @@ priv fn Server.start_watch(mut s: Server, root: str, mut watches: Vec<std.sys.Th
 }
 
 /// Files of a worktree were saved.
-priv fn Server.hear_saves(mut s: Server, i: u64) needs { std.sys.Clock } {
+priv fn Server.hear_saves(mut s: Server, i: u64) needs { std.sys.Clock, std.sys.Fs } {
     let root = s.net.list[i].topic.clone()
     let code: Vec<str> = s.saved.lookup(root) ?? []
     let before = code.len()
     for name in s.net.lines(i) {
+        if name == WATCHING {
+            s.catch_up(root)
+            continue
+        }
         let parts = name.split("/")
         if parts.len() == 3 && parts[0] == ".easel" {
             if parts[2] == "canvas.json" || parts[2] == "data.ts" {
@@ -166,8 +172,19 @@ priv fn Server.hear_saves(mut s: Server, i: u64) needs { std.sys.Clock } {
     s.after(BURST_MS, .Saved(root))
 }
 
+/// Tells the canvases of a worktree what was saved between their first look and the start of the watch.
+priv fn Server.catch_up(mut s: Server, root: str) needs { std.sys.Clock, std.sys.Fs } {
+    for k in 0..s.open.len() {
+        let id = s.open[k].project.id.clone()
+        if s.open[k].project.root != root || !s.net.has(id) { continue }
+        for name in ["canvas.json", "data.ts"] { if changed_at("${s.open[k].project.dir()}/$name") / MS >= s.open[k].joined { s.after(FILE_MS, .File { id: id.clone(), name: name.clone() }) } }
+        let stale = s.stale(k, s.names(k) ?? []) ?? []
+        if !stale.is_empty() { s.net.tell(id, "{\"type\":\"stale\",\"frames\":${std.json.encode(stale)}}") }
+    }
+}
+
 /// Does what is due. True when it is time to end.
-priv fn Server.run_timers(mut s: Server) -> bool needs { std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Unix, std.sys.Poll, std.sys.Net, std.sys.Process, std.sys.Stdio, std.sys.Random } {
+priv fn Server.run_timers(mut s: Server) -> bool needs { std.sys.Fs, std.sys.Clock, std.sys.Unix, std.sys.Poll, std.sys.Net, std.sys.Process, std.sys.Stdio, std.sys.Random } {
     let now = std.sys.Clock.now()
     let due: Vec<Due> = [t.due.clone() for t in s.timers if t.at <= now]
     if due.is_empty() { return false }
@@ -176,12 +193,20 @@ priv fn Server.run_timers(mut s: Server) -> bool needs { std.sys.Fs, std.sys.Clo
         match d {
             .Cover { id } => {
                 if !s.net.has(RENDERER) || (try s.project(id)).is_err() { continue }
+                // It needs a page of its own, and would cost the others the one they share. So it waits for its turn at the end.
+                if !s.pictures.is_idle() {
+                    s.after(COVER_DELAY_MS, .Cover(id.clone()))
+                    continue
+                }
                 s.pictures.asked.push(Wanted { id: id.clone(), frame: COVER, settings: easel.core.Frame.plain(1280, .Some(800)) })
                 s.pictures.look = true
             }
             .Waiting { id } => { if (try s.project(id)) is .Ok(at) { s.tell_waiting(at) } }
             .WaitOver { client } => s.stop_waiting(client)
-            .Late { job } => s.fail_job(job, "$NEVER_CAME_BACK, after ${TIMEOUT_MS / 1000} s")
+            .Late { job } => {
+                let .Some(at) = s.pictures.job(job) else { continue }
+                s.fail_job(job, "$NEVER_CAME_BACK, after ${s.pictures.jobs[at].limit() / 1000} s")
+            }
             .KeepTaken { id } => {
                 for o in s.open {
                     if o.project.id == id && !o.fresh.is_empty() { o.fresh[0].save() catch { e => std.sys.Stdio.eprintln("${e.path}: ${std.sys.IoKind.message(e.kind)}") } }
@@ -240,7 +265,7 @@ priv fn Server.project_file(mut s: Server, id: str, name: str) needs { std.sys.F
 }
 
 /// Follows up on everything that happened, until there is nothing left but to wait.
-priv fn Server.settle(mut s: Server) needs { std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Unix, std.sys.Poll, std.sys.Net, std.sys.Process, std.sys.Stdio, std.sys.Random } fails { std.sys.IoError } {
+priv fn Server.settle(mut s: Server) needs { std.sys.Fs, std.sys.Clock, std.sys.Unix, std.sys.Poll, std.sys.Net, std.sys.Process, std.sys.Stdio, std.sys.Random } fails { std.sys.IoError } {
     loop {
         while !s.replies.is_empty() || s.pictures.look {
             s.use_replies()

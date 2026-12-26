@@ -10,7 +10,7 @@ import { appendFileSync, existsSync, mkdirSync, openSync, readFileSync, renameSy
 import { get, request } from "node:http";
 import { createServer } from "node:net";
 import { dirname, join } from "node:path";
-import { after, before, test as nodeTest } from "node:test";
+import { after, afterEach, before, test as nodeTest } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { WebSocket } from "ws";
@@ -18,7 +18,7 @@ import { WebSocket } from "ws";
 const home = join(dirname(fileURLToPath(import.meta.url)), "..");
 const kind = process.env.EASEL_SERVER ?? "blood";
 const bin = process.env.EASEL_BIN ?? join(home, "build/easel");
-const tmp = join(home, ".tmp/server-test", kind);
+const tmp = join(home, ".tmp/server-test", `${kind}-${process.pid}`);
 const state = join(tmp, "state");
 const root = join(tmp, "root");
 const id = "p-aaaaaa";
@@ -29,6 +29,8 @@ const test = (name, run) => nodeTest(name, { timeout: 90_000 }, run);
 const testBlood = (name, run) => nodeTest(name, { timeout: 90_000, skip: kind === "node" && "Node stays up" }, run);
 let port;
 let server;
+/** Closed after each test, so one that fails does not disturb the next. */
+const open = new Set();
 
 const put = (file, text) => { mkdirSync(dirname(file), { recursive: true }); writeFileSync(`${file}.new`, text); renameSync(`${file}.new`, file); };
 const component = (name, seed = 0) => ({ width: 300, height: null, theme: "dark", component: { file: `apps/web/src/${name}.tsx`, export: name, seed, props: {} } });
@@ -64,6 +66,8 @@ const raw = (path, headers) => new Promise((done, fail) => { get({ port, host: "
 /** Listens to a topic, and waits for messages by type. */
 async function page(topic) {
   const socket = new WebSocket(`ws://127.0.0.1:${port}/events/${topic}`);
+  open.add(socket);
+  socket.on("close", () => open.delete(socket));
   const heard = [];
   const waiting = new Set();
   socket.on("message", (data) => {
@@ -93,6 +97,7 @@ const annotation = (name, comment, frame = "design") => ({ id: name, comment, el
 const agentation = (path) => url(`/agentation/${id}${path}`);
 const comments = async () => (await ask(api("/comments"))).body;
 
+afterEach(async () => { for (const socket of open) await new Promise((done) => { socket.once("close", done); socket.close(); }); });
 before(async () => {
   rmSync(tmp, { recursive: true, force: true });
   mkdirSync(join(state, "projects"), { recursive: true });
@@ -113,7 +118,10 @@ before(async () => {
   port = await new Promise((done) => { const s = createServer().listen(0, "127.0.0.1", () => { const { port } = s.address(); s.close(() => done(port)); }); });
   await start();
 });
-after(stop);
+after(async () => {
+  await stop();
+  if (!process.env.EASEL_KEEP) rmSync(tmp, { recursive: true, force: true });
+});
 
 test("only Easel's own pages and commands are answered", async () => {
   assert.deepEqual((await ask(url("/api/health"))).body, { ok: true });
@@ -139,6 +147,22 @@ test("pages, files and what is not there", async () => {
   const unknown = await ask(url("/api/projects/nope-aaaaaa/canvas"));
   assert.equal(unknown.status, 404);
   assert.match(unknown.body.error, /easel ls/);
+});
+
+test("many small pictures in one answer, and the stress signal", async () => {
+  mkdirSync(join(state, "shots", id), { recursive: true });
+  writeFileSync(join(state, "shots", id, "design.s.jpg"), "DESIGN");
+  writeFileSync(join(state, "shots", id, "tall.s.jpg"), "TALL");
+  const r = await fetch(url(`/small/${id}`), { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ names: ["design", "nope", "tall", "../../home"] }) });
+  const body = Buffer.from(await r.arrayBuffer());
+  assert.deepEqual([0, 4, 8, 12].map((at) => body.readUInt32LE(at)), [6, 0, 4, 0]);
+  assert.equal(body.subarray(16).toString(), "DESIGNTALL");
+  assert.deepEqual([(await post(api("/stress"))).status, (await post(api("/ready"))).status], [409, 409]);
+  const canvas = await page(id);
+  assert.equal((await post(api("/ready"))).status, 200);
+  assert.equal((await post(api("/stress"))).status, 200);
+  await canvas.next("stress");
+  await canvas.close();
 });
 
 test("the canvas: its layout as written, and what the server knows", async () => {
@@ -258,6 +282,9 @@ test("compiled files: right code, 304 the second time, and nothing outside the w
   assert.equal(Buffer.byteLength(code.body), Number(code.headers.get("content-length") ?? Buffer.byteLength(code.body)));
   // fetch would answer from what it keeps, so ask as a browser does the second time.
   assert.equal(await raw(path, { "if-none-match": code.headers.get("etag") }), 304);
+  // Browsers send these as they are.
+  put(join(root, "apps/web/src/[locale]/(a)/B.ts"), "export const b = 1;\n");
+  assert.equal(await raw(`/w/${key}/f${root}/apps/web/src/[locale]/(a)/B.ts`, {}), 200);
   assert.equal((await ask(url(`/w/${key}/f/etc/hosts`))).status, 403);
   assert.equal((await ask(url("/w/00000000/f/x"))).status, 404);
   assert.equal((await ask(url(`/frame/${id}/nope`))).status, 404);
@@ -301,7 +328,7 @@ async function renderer({ hold = false, fails = {} } = {}) {
     if (!job.items && job.frame !== "cover") await ask(url(job.url));
     return post(url(`/api/jobs/${job.job}`), { results: Object.fromEntries(names.map((name) => [name, fails[name] ? { error: fails[name] } : { height }])) });
   };
-  heard.socket.on("message", (data) => { const job = JSON.parse(data); jobs.push(job); if (!hold) void answer(job).catch(() => {}); });
+  heard.socket.on("message", (data) => { const job = JSON.parse(data); jobs.push(job); if (!hold || job.frame === "cover") void answer(job).catch(() => {}); });
   return { jobs, answer, close: heard.close };
 }
 
@@ -329,7 +356,8 @@ test("the queue draws alike components together, two jobs at a time, and says wh
   assert.equal(pictures.design.sharp, false);
   await app.answer(second);
   for (let i = 0; i < 400 && app.jobs.length < 4; i++) await sleep(25);
-  const [, , third, fourth] = app.jobs;
+  // Both were asked for at once, and the smaller can be ready first.
+  const [third, fourth] = app.jobs.filter(({ frame }) => frame !== "cover").slice(2, 4).sort((a, b) => b.items.length - a.items.length);
   assert.equal(third.items.length, 16);
   assert.match(third.url, new RegExp(`^/frame/${id}/GALLERY\\?theme=dark&still`));
   assert.deepEqual(Object.keys(third.items[0]).sort(), ["fields", "frame", "name", "path", "props", "seed", "url"]);
@@ -398,6 +426,75 @@ test("a batch that never comes back is drawn one by one, to find the one to blam
   assert.deepEqual(Object.keys((await ask(api("/canvas"))).body.failed).filter((f) => f === "card-4" || f === "card-5"), ["card-5"]);
   await again.close();
   await canvas.close();
+});
+
+test("a page that goes takes only its own work with it, also when the next one is already there", async () => {
+  const old = await renderer({ hold: true });
+  const lost = post(api("/shot"), { frames: ["design"] });
+  for (let i = 0; i < 400 && old.jobs.length === 0; i++) await sleep(10);
+  const next = await renderer({ hold: true });
+  const kept = post(api("/shot"), { frames: ["tall"] });
+  for (let i = 0; i < 400 && next.jobs.length === 0; i++) await sleep(10);
+  const at = performance.now();
+  await old.close();
+  assert.match((await lost).body[0].error, /never finished/);
+  assert.ok(performance.now() - at < 2000);
+  await next.answer(next.jobs.find(({ frame }) => frame === "tall"));
+  assert.equal((await kept).body[0].error, null);
+  await next.close();
+});
+
+test("a page that is leaving gets nothing new, and the next page goes on with the rest", async () => {
+  const old = await renderer({ hold: true });
+  const one = post(api("/shot"), { frames: ["design"] });
+  for (let i = 0; i < 400 && old.jobs.length === 0; i++) await sleep(10);
+  await post(url(`/api/jobs/${old.jobs[0].job}`), { results: { design: { height: 100 } }, leaving: true });
+  assert.equal((await one).body[0].error, null);
+  const two = post(api("/shot"), { frames: ["tall"] });
+  await sleep(200);
+  assert.equal(old.jobs.length, 1);
+  await old.close();
+  // With nobody there to draw, an agent is told so instead of being kept waiting.
+  const first = await two;
+  const next = await renderer();
+  const again = first.body[0].error === null ? first : await post(api("/shot"), { frames: ["tall"] });
+  assert.equal(again.body[0].error, null);
+  await next.close();
+});
+
+test("a project whose repo has no adapter fails by itself", async () => {
+  const other = join(tmp, "plain");
+  put(join(other, ".easel/q/canvas.json"), JSON.stringify({ title: "Q", api: "sample", sections: [], frames: { v1: { width: 480, height: null, theme: "dark" }, c1: component("Card") } }));
+  put(join(other, ".easel/q/v1.tsx"), "export default () => null;");
+  writeFileSync(join(state, "projects/q-bbbbbb.json"), JSON.stringify({ id: "q-bbbbbb", root: other, slug: "q" }));
+  const app = await renderer();
+  const canvas = await page("q-bbbbbb");
+  const html = await ask(url("/frame/q-bbbbbb/v1"));
+  assert.equal(html.status, 400);
+  assert.match(html.body.error, /no adapter/);
+  const { body } = await post(url("/api/projects/q-bbbbbb/shot"), { frames: ["c1"] });
+  assert.match(body[0].error, /no adapter/);
+  await post(url("/api/projects/q-bbbbbb/view"), { frames: ["v1", "c1"] });
+  await sleep(300);
+  assert.equal((await ask(url("/api/health"))).status, 200);
+  assert.equal((await post(api("/shot"), { frames: ["design"] })).body[0].error, null);
+  await app.close();
+  await canvas.close();
+});
+
+test("components that hang are given up after 5 s, and the clock waits while another is drawn", async () => {
+  const app = await renderer({ hold: true });
+  const at = performance.now();
+  const design = post(api("/shot"), { frames: ["design"] }).then((r) => [r, performance.now() - at]);
+  const card = post(api("/shot"), { frames: ["card-7"] }).then((r) => [r, performance.now() - at]);
+  for (let i = 0; i < 400 && app.jobs.length < 2; i++) await sleep(10);
+  await sleep(2000);
+  await app.answer(app.jobs.find(({ frame }) => frame === "design"));
+  const [r, ms] = await card;
+  assert.match(r.body[0].error, /never finished drawing, after 5 s/);
+  assert.ok(ms > 6500 && ms < 9000, `${ms} ms`);
+  assert.equal((await design)[0].body[0].error, null);
+  await app.close();
 });
 
 test("when the app closes, a waiting shot is told so", async () => {
@@ -470,6 +567,25 @@ testBlood("after the compiler rested, pages still hear of saves, and new ones ar
   // One from before cannot be patched by this compiler, so it starts again.
   await old.next("reload");
   for (const each of [canvas, old, fresh, app]) await each.close();
+});
+
+testBlood("while the compiler rests, a page starts again only for a file it can be made of", async () => {
+  await stop();
+  await start();
+  await ask(url(`/frame/${id}/tall?theme=dark`));
+  await ask(url(`/w/${key}/f${dir}/tall.tsx`));
+  const app = await renderer();
+  await post(api("/shot"), { frames: ["tall"] });
+  await app.close();
+  // No canvas is open, only this page.
+  const live = await page(`code-${key}`);
+  await sleep(REST_MS + 800);
+  live.heard.length = 0;
+  edit("Other.tsx", "export function Other({ n }: { n: number }) { return <b>{n}</b>; }\n");
+  await sleep(500);
+  assert.deepEqual(live.heard, []);
+  put(join(dir, "tall.tsx"), "export default function Tall() { return <p>Taller</p>; }\n");
+  await live.next("reload");
 });
 
 testBlood("a compiler that dies is replaced", async () => {

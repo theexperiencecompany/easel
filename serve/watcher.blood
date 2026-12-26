@@ -10,6 +10,8 @@ struct Watch.Job {
 /// Folders that change a lot and never hold code a design is made of.
 const SKIPPED: [str; 12] = ["node_modules", ".git", ".venv", "venv", "__pycache__", ".next", ".nx", ".turbo", ".open-next", "dist", "build", "coverage"]
 const CODE: [str; 10] = [".tsx", ".ts", ".jsx", ".js", ".mjs", ".cjs", ".mts", ".cts", ".css", ".json"]
+/// Said once saves are heard. No file has this name.
+const WATCHING: str = "/"
 /// How often an unused watch looks whether anyone still listens.
 const LOOK_MS: u64 = 30_000
 
@@ -38,7 +40,7 @@ fn run_watch(move job: Watch.Job) needs { std.sys.Net, std.sys.Fs, std.sys.Clock
     pass_saves(root, out) catch { std.sys.IoError { path, kind } => std.sys.Stdio.eprintln("Cannot watch $root: $path ${std.sys.IoKind.message(kind)}") }
 }
 
-priv fn pass_saves(root: str, out: std.os.Fd) needs { std.sys.Net, std.sys.Fs, std.sys.Clock, std.os.Libc, std.sys.Stdio } fails { std.sys.IoError } {
+priv fn pass_saves(root: str, out: std.os.Fd) needs { std.sys.Net, std.sys.Fs, std.sys.Clock, std.os.Libc } fails { std.sys.IoError } {
     let w = watch.Watch.open(watch.Config { ignore: [s.clone() for s in SKIPPED], coalesce_ms: 0, gitignore: false })?
     defer watch.Watch.close(move w)
     if w.attach(root).is_none() { fail std.sys.io(.NotFound, root) }
@@ -46,6 +48,7 @@ priv fn pass_saves(root: str, out: std.os.Fd) needs { std.sys.Net, std.sys.Fs, s
     let real = std.sys.pal_watch_darwin_canonical(root) ?? root.clone()
     let batch: Vec<watch.Event> = []
     let lost: Vec<watch.Overflow> = []
+    std.sys.Net.send(out, std.bytes.of_str("$WATCHING\n"))?
     std.sys.Net.set_nonblocking(out, true)?
     loop {
         let _ = w.next_batch(mut batch, LOOK_MS)?

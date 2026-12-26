@@ -25,6 +25,8 @@ struct News {
 struct Open {
     project: easel.core.Project
     used: u64 = 0
+    /// When a canvas last connected, in milliseconds since 1970.
+    joined: i64 = 0
     /// Each of these holds one, or none while it was not needed.
     comments: Vec<Comments> = []
     canvas: Vec<Canvas> = []
@@ -62,6 +64,9 @@ enum Due {
 
 struct Timer { at: u64, due: Due }
 
+@derive(Eq)
+struct Shown { id: str, frame: str }
+
 /// An agent waiting for comments.
 struct Waiter { client: u64, id: str }
 
@@ -87,6 +92,8 @@ struct Server {
     saved: Map<str, Vec<str>> = Map.new()
     /// Worktrees by the key in the addresses of their code.
     keys: Map<str, str> = Map.new()
+    /// Frames with a page of their own since the server started, by worktree.
+    shown: Map<str, Vec<Shown>> = Map.new()
     /// When pages of a key were last told to load something again.
     changed: Map<str, i64> = Map.new()
 }

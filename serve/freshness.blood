@@ -127,9 +127,10 @@ fn Freshness.reached(f: Freshness, p: easel.core.Project, frames: Map<str, easel
     out
 }
 
-/// Whether it is known for every frame which files it is made of.
-fn Freshness.knows_all(f: Freshness, p: easel.core.Project, frames: Map<str, easel.core.Frame>) -> bool {
-    let all = true
-    frames.for_each { name, frame => if !f.taken.uses.contains(source_of(p, name, frame)) { all = false } }
-    all
+/// Whether what is drawn from `source` may be made of one of these files. True when nothing is known about it.
+fn Freshness.is_made_of(f: Freshness, source: str, files: Vec<str>) -> bool {
+    if files.contains(source) || !f.taken.uses.contains(source) { return true }
+    let uses = f.taken.uses.lookup(source) ?? []
+    for file in files { if f.index.lookup(file) is .Some(i) && uses.contains(i) { return true } }
+    false
 }

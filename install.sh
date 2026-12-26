@@ -34,5 +34,17 @@ echo "$here" > "$state/home"
 echo "$node" > "$state/node"
 ln -sfn "$here/build/easel" "$link"
 
+# A server that is running keeps the old code. Open pages connect to the new one by themselves.
+port="${EASEL_PORT:-4777}"
+for pid in $(lsof -tiTCP:"$port" -sTCP:LISTEN 2>/dev/null || true); do
+    case "$(ps -o command= -p "$pid")" in
+        */build/easel\ serve | */server/src/main.ts)
+            kill "$pid"
+            while kill -0 "$pid" 2>/dev/null; do sleep 0.05; done
+            EASEL_DIR="$state" EASEL_PORT="$port" nohup "$here/build/easel" serve >> "$state/server.log" 2>&1 < /dev/null &
+            ;;
+    esac
+done
+
 echo "Installed. In a codebase, run: easel guide"
 case ":$PATH:" in *":$bin:"*) ;; *) echo "$bin is not on PATH yet. Add it to use the easel command." ;; esac

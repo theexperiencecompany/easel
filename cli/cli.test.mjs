@@ -87,9 +87,9 @@ const stopServer = () => { if (existsSync(join(state, "server.pid"))) { try { pr
 
 before(async () => {
   rmSync(tmp, { recursive: true, force: true });
-  for (const d of [state, repo, join(home, "server/src"), join(home, "build/Easel.app"), join(tmp, "bin")]) mkdirSync(d, { recursive: true });
-  writeFileSync(join(home, "server/src/main.ts"), SERVER);
-  writeFileSync(join(home, "package.json"), '{"type":"module"}');
+  for (const d of [state, repo, join(home, "build/Easel.app"), join(tmp, "bin")]) mkdirSync(d, { recursive: true });
+  writeFileSync(join(home, "server.mjs"), SERVER);
+  writeFileSync(join(home, "build/easel"), `#!/bin/sh\n[ "$1" = serve ] && exec "${process.execPath}" "${join(home, "server.mjs")}"\n`, { mode: 0o755 });
   writeFileSync(join(state, "home"), `${home}\n`);
   writeFileSync(join(tmp, "bin/open"), `#!/bin/sh\necho "$@" >> "${state}/opens"\ntouch "${state}/app"\n`, { mode: 0o755 });
   const port = await new Promise((done) => {

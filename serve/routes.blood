@@ -12,8 +12,6 @@ const PING_MS: u64 = 25_000
 
 struct Request {
     method: str
-    /// As it was asked for, with what follows the `?`.
-    target: str
     /// The parts of the path, decoded.
     parts: Vec<str>
     body: std.bytes.Bytes
@@ -40,6 +38,7 @@ priv fn reason(status: u64) -> str {
         400 => "Bad Request"
         403 => "Forbidden"
         404 => "Not Found"
+        409 => "Conflict"
         502 => "Bad Gateway"
         503 => "Service Unavailable"
         _ => "Error"
@@ -62,57 +61,90 @@ fn Server.finish(mut s: Server, i: u64) {
 const LARGEST_HEAD: u64 = 65_536
 const LARGEST_BODY: u64 = 67_108_864
 
+/// The head of a request. Read here and not by the http package, which refuses addresses with the
+/// `[` and `]` that browsers send as they are, and folders such as `[locale]` have.
+struct Head {
+    method: str = ""
+    target: str = ""
+    host: str = ""
+    origin: str = ""
+    length: u64 = 0
+    chunked: bool = false
+    last: bool = false
+    expects: bool = false
+    /// Of a page that wants to talk over a WebSocket.
+    socket_key: str = ""
+}
+
+/// `.None` for one that makes no sense.
+fn read_head(text: str) -> Option<Head> {
+    let lines = text.split("\r\n")
+    let first = lines[0].split(" ")
+    if first.len() != 3 || !first[1].starts_with("/") || !first[2].starts_with("HTTP/1.") { return .None }
+    let h = Head { method: first[0].clone(), target: first[1].clone(), last: first[2] == "HTTP/1.0" }
+    for i in 1..lines.len() {
+        let colon = lines[i].find(":") ?? continue
+        let value = lines[i][colon + 1..].trim()
+        match std.text.ascii_lower_str(lines[i][..colon].clone()).clone() {
+            "host" => { h.host = value }
+            "origin" => { h.origin = value }
+            "content-length" => { h.length = std.num.parse_u64(value) catch { std.Malformed { .. } | std.Overflow { .. } => return .None } }
+            "transfer-encoding" => { h.chunked = true }
+            "connection" => { if std.text.ascii_lower_str(value) == "close" { h.last = true } }
+            "expect" => { h.expects = true }
+            "sec-websocket-key" => { h.socket_key = value }
+            _ => {}
+        }
+    }
+    .Some(h)
+}
+
+/// Where the head of the next request ends, once it has all come in.
+priv fn Socket.head_end(mut c: Socket) -> Option<u64> {
+    let from = std.num.max(c.scanned, 3) - 3
+    let window = std.text.from_utf8_lossy(c.got.view_range(from, std.num.min(c.got.len(), LARGEST_HEAD)))
+    let at = window.find("\r\n\r\n")  catch { std.NotFound => { c.scanned = c.got.len(); return .None } }
+    .Some(from + at)
+}
+
 /// Answers the requests that have come in whole, one after the other.
-fn Server.read_requests(mut s: Server, i: u64) needs { std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Unix, std.sys.Poll, std.sys.Net, std.sys.Process, std.sys.Stdio, std.sys.Random } {
+fn Server.read_requests(mut s: Server, i: u64) needs { std.sys.Fs, std.sys.Clock, std.sys.Unix, std.sys.Poll, std.sys.Net, std.sys.Process, std.sys.Stdio, std.sys.Random } {
     while s.net.list[i].role is .Http && !s.net.list[i].busy && !s.net.list[i].closing && s.net.list[i].got.len() > 0 {
-        let scanned = s.net.list[i].scanned
-        let step = http.next_head(s.net.list[i].got, mut scanned, http.ConnLimits { max_head: LARGEST_HEAD })
-        s.net.list[i].scanned = scanned
-        match step {
-            .More => return
-            .Refused { status, .. } => {
-                s.net.list[i].last = true
-                s.refuse(i, refused(status, "Easel cannot read this request"))
-                return
-            }
-            .Whole { head, end } => {
-                if head.chunked || head.content_length > LARGEST_BODY {
-                    s.net.list[i].last = true
-                    s.refuse(i, refused(400, "Send the body with a content-length of at most 64 MB"))
-                    return
-                }
-                let whole = end + head.content_length
-                if s.net.list[i].got.len() < whole {
-                    if head.expect_continue && s.net.list[i].got.len() == end { s.net.list[i].out.push_str("HTTP/1.1 100 Continue\r\n\r\n") }
-                    return
-                }
-                let got = s.net.list[i].got.view_range(0, end)
-                let own = is_own(text_of(got, head, "host"), text_of(got, head, "origin"))
-                let target = http.target(got, head)
-                let r = Request { method: std.text.from_utf8_lossy(got[..std.num.min(got.len, 8)]).split(" ")[0].clone(), target, parts: parts_of(http.path(got, head)), body: std.bytes.Bytes.from_vec(std.slice.to_vec(s.net.list[i].got.view_range(end, whole))), head: std.text.from_utf8_lossy(got) }
-                let socket_key = if head.is_upgrade() { text_of(got, head, "sec-websocket-key") } else { "" }
-                s.net.list[i].got.consume(whole)
-                s.net.list[i].scanned = 0
-                s.net.list[i].last = !head.keep_alive
-                s.net.list[i].busy = true
-                s.last_request = std.sys.Clock.now()
-                if !own {
-                    s.refuse(i, refused(403, "Easel only answers its own pages and commands on this Mac"))
-                    continue
-                }
-                if !socket_key.is_empty() {
-                    s.join(i, r, socket_key)
-                    return
-                }
-                s.route(i, r) catch { Refused { status, message } => s.refuse(i, refused(status, message)) }
-            }
+        let end = s.net.list[i].head_end() ?? {
+            if s.net.list[i].got.len() > LARGEST_HEAD { s.give_up(i, "The head of this request is too long") }
+            return
+        }
+        let text = std.text.from_utf8_lossy(s.net.list[i].got.view_range(0, end))
+        let .Some(h) = read_head(text) else {
+            s.give_up(i, "Easel cannot read this request")
+            return
+        }
+        if h.chunked || h.length > LARGEST_BODY {
+            s.give_up(i, "Send the body with a content-length of at most 64 MB")
+            return
+        }
+        let start = end + 4
+        if s.net.list[i].got.len() < start + h.length {
+            if h.expects && s.net.list[i].got.len() == start { s.net.list[i].out.push_str("HTTP/1.1 100 Continue\r\n\r\n") }
+            return
+        }
+        let path = h.target[..h.target.find("?") ?? h.target.len()].clone()
+        let r = Request { method: h.method.clone(), parts: parts_of(path), body: std.bytes.Bytes.from_vec(std.slice.to_vec(s.net.list[i].got.view_range(start, start + h.length))), head: text }
+        s.net.list[i].got.consume(start + h.length)
+        s.net.list[i].scanned = 0
+        s.net.list[i].last = h.last
+        s.net.list[i].busy = true
+        s.last_request = std.sys.Clock.now()
+        if !is_own(h.host, h.origin) { s.refuse(i, refused(403, "Easel only answers its own pages and commands on this Mac")) } else if !h.socket_key.is_empty() { s.join(i, r, h.socket_key) } else {
+            s.route(i, r) catch { Refused { status, message } => s.refuse(i, refused(status, message)) }
         }
     }
 }
 
-priv fn text_of(got: [u8], head: http.RequestHead, name: str) -> str {
-    let span = http.header(got, head, name) catch { std.NotFound => return "" }
-    std.text.from_utf8_lossy(got[span.off.to_u64()..span.off.to_u64() + span.len.to_u64()])
+/// Refuses a request that leaves no telling where the next one starts.
+priv fn Server.give_up(mut s: Server, i: u64, why: str) {
+    s.net.list[i].last = true
+    s.refuse(i, refused(400, why))
 }
 
 priv fn is_local(host: str) -> bool {
@@ -140,7 +172,7 @@ priv fn parts_of(path: str) -> Vec<str> {
     out
 }
 
-priv fn Server.route(mut s: Server, i: u64, r: Request) needs { std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Unix, std.sys.Poll, std.sys.Net, std.sys.Process, std.sys.Stdio, std.sys.Random } fails { Refused } {
+priv fn Server.route(mut s: Server, i: u64, r: Request) needs { std.sys.Fs, std.sys.Clock, std.sys.Unix, std.sys.Poll, std.sys.Net, std.sys.Process, std.sys.Stdio, std.sys.Random } fails { Refused } {
     let pages = "${s.home}/canvas/dist"
     match r.part(0) {
         "canvas" | "render" => s.send_file(i, "$pages/index.html", NO_CACHE)?
@@ -149,6 +181,10 @@ priv fn Server.route(mut s: Server, i: u64, r: Request) needs { std.sys.Fs, std.
         "shots" => {
             let at = s.project(r.part(1))?
             s.send_file(i, "${s.shots(at)}/${last_part(r.part(2))}", FOREVER)?
+        }
+        "small" => {
+            let at = s.project(r.part(1))?
+            s.answer(i, 200, "application/octet-stream", "cache-control: no-store\r\n", small_pictures(s.shots(at), read_body<Names>(r)?.names))
         }
         "w" => {
             let key = r.part(1)
@@ -163,6 +199,11 @@ priv fn Server.route(mut s: Server, i: u64, r: Request) needs { std.sys.Fs, std.
         "frame" => {
             let at = s.project(r.part(1))?
             let _ = s.open[at].missing.remove(r.part(2))
+            let root = s.open[at].project.root.clone()
+            let shown = s.shown.lookup(root) ?? []
+            let page = Shown { id: s.open[at].project.id.clone(), frame: r.part(2) }
+            if !shown.contains(page) { shown.push(page) }
+            s.shown.insert(root, shown)
             s.pass(i, r, "")
         }
         "data" => {
@@ -176,6 +217,21 @@ priv fn Server.route(mut s: Server, i: u64, r: Request) needs { std.sys.Fs, std.
         "api" => s.api(i, r)?
         _ => fail refused(404, "Not found")
     }
+}
+
+/// The smallest size of many pictures in one answer: their lengths as 32 bit numbers, then the
+/// files after each other. 0 for one that is not there.
+priv fn small_pictures(folder: str, names: Vec<str>) -> std.bytes.Bytes needs { std.sys.Fs } {
+    let lengths = std.bytes.Bytes.with_capacity(names.len() * 4)
+    let files = std.bytes.Bytes.with_capacity(names.len() * 4096)
+    for name in names {
+        let before = files.len()
+        // One that is not there adds nothing, and that is what its length says.
+        if easel.core.is_name(name) { let _ = (try std.sys.Fs.read_into("$folder/$name.s.jpg", mut files)).is_ok() }
+        lengths.push_u32_le((files.len() - before).to_u32())
+    }
+    lengths.push_bytes(files)
+    lengths
 }
 
 /// The last part of a path, so an address cannot lead out of a folder.
@@ -237,19 +293,21 @@ priv fn read_body<T: std.Json>(r: Request) -> T fails { Refused } {
 @derive(std.Json)
 struct Say { frame: str = "", text: str = "" }
 @derive(std.Json)
+struct Names { names: Vec<str> = [] }
+@derive(std.Json)
 struct Look { frames: Vec<str> = [], sharp: bool = false }
 @derive(std.Json)
 struct ShotAsk { frames: Vec<str> = [] }
 @derive(std.Json)
 struct Closing { note: Option<str>, text: Option<str> }
 @derive(std.Json)
-struct Done { results: Map<str, Drawn> = Map.new() }
+struct Done { results: Map<str, Drawn> = Map.new(), leaving: bool = false }
 @derive(std.Json)
 struct Log { text: str = "" }
 @derive(std.Json)
 struct Found { component: Option<str>, compiled: Option<std.json.Value> }
 
-priv fn Server.api(mut s: Server, i: u64, r: Request) needs { std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Unix, std.sys.Poll, std.sys.Net, std.sys.Process, std.sys.Stdio, std.sys.Random } fails { Refused } {
+priv fn Server.api(mut s: Server, i: u64, r: Request) needs { std.sys.Fs, std.sys.Clock, std.sys.Unix, std.sys.Poll, std.sys.Net, std.sys.Process, std.sys.Stdio, std.sys.Random } fails { Refused } {
     let ok = "{\"ok\":true}"
     let post = r.method == "POST"
     match r.part(1) {
@@ -259,6 +317,7 @@ priv fn Server.api(mut s: Server, i: u64, r: Request) needs { std.sys.Fs, std.sy
         }
         "jobs" if post => {
             let done = read_body<Done>(r)?
+            if done.leaving { s.pictures.leaving = true }
             s.finish_job(r.part(2), done.results)
             s.reply(i, ok)
             return
@@ -304,6 +363,13 @@ priv fn Server.api(mut s: Server, i: u64, r: Request) needs { std.sys.Fs, std.sy
         "POST view" => {
             let look = read_body<Look>(r)?
             s.pictures.want(id, look.frames, look.sharp)
+            s.reply(i, ok)
+        }
+        "POST ready" => s.answer(i, if s.net.has(id) { 200 } else { 409 }, JSON, "", "{}")
+        // Runs the hard smoothness test in the open canvas. The results go to the log.
+        "POST stress" => {
+            if !s.net.has(id) { fail refused(409, "The project is not open in the app") }
+            s.net.tell(id, "{\"type\":\"stress\"}")
             s.reply(i, ok)
         }
         "POST send" => {
@@ -496,6 +562,8 @@ priv fn Server.join(mut s: Server, i: u64, r: Request, key: str) needs { std.sys
     s.net.list[i].role = .Page
     s.net.list[i].topic = topic.clone()
     if topic == RENDERER {
+        s.pictures.page = s.net.token(i)
+        s.pictures.leaving = false
         s.pictures.look = true
         return
     }
@@ -507,6 +575,7 @@ priv fn Server.join(mut s: Server, i: u64, r: Request, key: str) needs { std.sys
         return
     }
     let at = s.project(topic) catch { Refused { .. } => return }
+    s.open[at].joined = now_ms()
     s.watch(s.open[at].project.root.clone())
     if changed_at("${s.shots(at)}/$COVER.png") < changed_at(s.open[at].project.canvas()) { s.after(COVER_DELAY_MS, .Cover(topic)) }
 }

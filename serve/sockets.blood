@@ -103,7 +103,7 @@ fn Sockets.accept(mut n: Sockets, i: u64) needs { std.sys.Poll, std.sys.Net } {
         let guest = try std.sys.Net.accept_nonblocking(door)
         let _ = std.os.into_raw(move door)
         match move guest {
-            .Ok(fd) => { let _ = try n.add(move fd, .Http) }
+            .Ok(fd) => { if (try n.add(move fd, .Http)).is_err() { return } }
             .Err(_) => return
         }
     }
