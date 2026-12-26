@@ -4,6 +4,7 @@
 // Events are posted to NSApp's own queue, so they take the same way through Blood's event pump as
 // real ones. Each line written to $EASEL_DRIVE is a command; answers go to stderr.
 #import <AppKit/AppKit.h>
+#import <QuartzCore/QuartzCore.h>
 #import <WebKit/WebKit.h>
 #import <objc/runtime.h>
 #include <dlfcn.h>
@@ -70,6 +71,46 @@ static void key(NSString *chars, int code, NSEventModifierFlags mods) {
 - (BOOL)driver_isActive { return YES; }
 - (NSWindow *)driver_keyWindow { return window(); }
 @end
+
+// What would open in the browser is only written down.
+@interface NSWorkspace (Driver)
+@end
+@implementation NSWorkspace (Driver)
+- (BOOL)driver_openURL:(NSURL *)url {
+    fprintf(stderr, "browser %s\n", url.absoluteString.UTF8String);
+    return YES;
+}
+@end
+
+static NSSegmentedControl *tab_control(void) {
+    for (NSToolbarItem *item in window().toolbar.items) if ([item.view isKindOfClass:NSSegmentedControl.class]) return (NSSegmentedControl *)item.view;
+    return nil;
+}
+
+// Pulls the window's right and lower edge in and out for some seconds, a step for each refresh of a 120 Hz display.
+static void resize(double seconds) {
+    static dispatch_source_t timer;
+    __block int i = 0;
+    __block double all = 0, worst = 0;
+    NSRect from = window().frame;
+    int most = (int)(seconds * 120);
+    timer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, DISPATCH_TIMER_STRICT, dispatch_get_main_queue());
+    dispatch_source_set_timer(timer, DISPATCH_TIME_NOW, NSEC_PER_SEC / 120, 0);
+    dispatch_source_set_event_handler(timer, ^{
+        if (i++ >= most) {
+            [window() setFrame:from display:YES];
+            fprintf(stderr, "resize %d steps, %.1f ms each, worst %.1f\n", most, all / most, worst);
+            return dispatch_source_cancel(timer);
+        }
+        double by = 150 * (1 - cos(i / 120.0 * M_PI)), start = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) / 1e6;
+        [window() setFrame:NSMakeRect(from.origin.x, from.origin.y + by, from.size.width - by, from.size.height - by) display:YES];
+        [CATransaction flush];
+        double took = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) / 1e6 - start;
+        all += took;
+        worst = MAX(worst, took);
+    });
+    dispatch_resume(timer);
+}
 
 static void swap(Class c, SEL a, SEL b) { method_exchangeImplementations(class_getInstanceMethod(c, a), class_getInstanceMethod(c, b)); }
 
@@ -185,6 +226,9 @@ static void run(NSString *line) {
         class_replaceMethod(NSClassFromString(@"EaselWebView"), @selector(acceptsFirstMouse:), imp_implementationWithBlock(^BOOL(id self, NSEvent *e) { return YES; }), "B@:@");
         // Behind other windows the page counts as hidden and takes no mouse.
         [web(0) _setWindowOcclusionDetectionEnabled:NO];
+        // And without App Nap, which slows a covered app to five frames a second after half a minute.
+        static id awake;
+        awake = awake ?: [NSProcessInfo.processInfo beginActivityWithOptions:NSActivityUserInitiated | NSActivityLatencyCritical reason:@"measuring"];
         [NSNotificationCenter.defaultCenter postNotificationName:NSWindowDidBecomeKeyNotification object:window()];
         [NSNotificationCenter.defaultCenter postNotificationName:NSWindowDidBecomeMainNotification object:window()];
         [NSNotificationCenter.defaultCenter postNotificationName:NSApplicationDidBecomeActiveNotification object:NSApp];
@@ -228,12 +272,45 @@ static void run(NSString *line) {
     } else if ([what isEqual:@"back"]) {
         // Out of the person's way, behind every other window.
         [window() orderBack:nil];
+    } else if ([what isEqual:@"no-browser"]) {
+        swap(NSWorkspace.class, @selector(openURL:), @selector(driver_openURL:));
+    } else if ([what isEqual:@"middle"]) {
+        CGEventRef cg = CGEventCreateMouseEvent(NULL, kCGEventOtherMouseUp, CGPointZero, kCGMouseButtonCenter);
+        post_cg(cg, x, y);
+    } else if ([what isEqual:@"menu"]) {
+        // The menu a right click there would open, and with a third word, the item to choose from it.
+        NSEvent *e = [NSEvent mouseEventWithType:NSEventTypeRightMouseDown location:at(x, y) modifierFlags:0 timestamp:0 windowNumber:window().windowNumber
+                                         context:nil eventNumber:0 clickCount:1 pressure:1];
+        NSMenu *menu = [[window().contentView.superview hitTest:at(x, y)] menuForEvent:e];
+        [menu update];
+        for (NSMenuItem *item in menu.itemArray) fprintf(stderr, "menu %s %s\n", item.title.UTF8String, item.enabled ? "" : "(off)");
+        if (w.count > 3) [menu performActionForItemAtIndex:arg(3).intValue];
+    } else if ([what isEqual:@"overflow"]) {
+        for (NSToolbarItem *item in window().toolbar.items) {
+            if (item.view != tab_control()) continue;
+            fprintf(stderr, "overflow: in the bar %d, menu of %ld:", item.visible, (long)item.menuFormRepresentation.submenu.numberOfItems);
+            for (NSMenuItem *i in item.menuFormRepresentation.submenu.itemArray) fprintf(stderr, " %s%s", i.title.UTF8String, i.state ? "*" : "");
+            fprintf(stderr, "\n");
+            if (w.count > 1) [item.menuFormRepresentation.submenu performActionForItemAtIndex:arg(1).intValue];
+        }
+    } else if ([what isEqual:@"resize"]) {
+        resize(x);
     } else if ([what isEqual:@"no-pictures"]) {
         // Ends the picture page, so that only the canvas is measured.
         [web(1) _killWebContentProcessAndResetState];
     } else if ([what isEqual:@"front"]) {
         // Over the other windows, without taking the keyboard from the person.
         [window() orderFrontRegardless];
+    } else if ([what isEqual:@"edge"]) {
+        // Two lines of it at the bottom of the screen, over everything, deaf to the mouse. A window that is fully covered gets
+        // a slow clock from macOS, and this one is as good as out of sight without that.
+        NSRect screen = window().screen.frame;
+        window().ignoresMouseEvents = YES;
+        window().hasShadow = NO;
+        window().level = NSStatusWindowLevel;
+        window().collectionBehavior = NSWindowCollectionBehaviorCanJoinAllSpaces | NSWindowCollectionBehaviorStationary | NSWindowCollectionBehaviorIgnoresCycle;
+        [window() orderFrontRegardless];
+        [window() setFrameOrigin:NSMakePoint(NSMinX(screen) + 100, NSMinY(screen) + 2 - window().frame.size.height)];
     } else if ([what isEqual:@"cover"]) {
         // The page draws as if it were on screen, wherever the window is.
         [web(0) _setWindowOcclusionDetectionEnabled:NO];

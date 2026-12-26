@@ -165,7 +165,7 @@ export function Board({ canvas, cover, dataVersion }: { canvas: Canvas; cover: b
       const box = scene.current.placed.boxes.find((candidate) => candidate.title === title);
       if (box) show(box);
     };
-    window.easelStress = () => void stress({ bounds: scene.current.placed.bounds, view: viewSize(), move: moveCamera, forget: () => painter.current?.forget() });
+    window.easelStress = (only?: string) => void stress({ bounds: scene.current.placed.bounds, view: viewSize(), move: moveCamera, forget: () => painter.current?.forget(), isBusy: () => painter.current?.busy === true, takeLongest: () => painter.current?.takeLongest() ?? 0 }, only);
   }, [cover, show, moveCamera]);
 
   // Frames move when one is added or grows, so what is near can change without the camera moving.

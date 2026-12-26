@@ -112,8 +112,10 @@ async function api(req: IncomingMessage, res: ServerResponse, method: string, ar
       const { folder = ".", variations = 4 } = (await body(req)) as { folder?: string; variations?: number };
       return json(res, 200, await makeCatalog(open(project), folder, variations));
     }
+    case "POST ready": return json(res, hub.has(project.id) ? 200 : 409, {});
     // Runs the hard smoothness test in the open canvas. The results go to the log.
     case "POST stress":
+      if (!hub.has(project.id)) throw new UserError(409, "The project is not open in the app");
       hub.send(project.id, { type: "stress" });
       return json(res, 200, { ok: true });
     case "POST send":
@@ -401,6 +403,8 @@ function file(res: ServerResponse, name: string, forever = false) {
 }
 
 hub.attach(http, (topic) => {
+  // Measuring the canvas needs quiet: without this, pictures are drawn in the background all along.
+  if (topic === RENDERER && process.env.EASEL_PICTURES === "off") return () => {};
   if (topic === RENDERER) {
     const page = pictures.started();
     return () => pictures.stopped(page);

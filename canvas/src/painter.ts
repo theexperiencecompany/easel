@@ -28,14 +28,21 @@ const REST_MS = 110;
 /** What painting may cost in one frame. Pictures are counted too: the graphics chip has to draw them, which no clock on this side shows. */
 const SLICE_MS = 2.5;
 const SLICE_PICTURES = 50;
+/** At rest nothing on screen moves, so a longer frame cannot be seen, and filling the window soon can. */
+const REST_SLICE_MS = 10;
+const REST_SLICE_PICTURES = 600;
 /** While the camera moves, tiles are painted with one pixel for each of the page's own. Nobody can see more then, and it is a quarter of the work and memory. */
 const MOVING_RATIO = 1;
 /** The whole canvas in one small image, under everything else, so there is never nothing to see. */
 const OVERVIEW = 2048;
 /** Canvases kept for the next tiles, so not every one is new memory. */
-const MOST_SPARE = 6;
+const MOST_SPARE = 4;
+/** This much around the window is painted ahead, as a share of a tile. A tile on the page takes its memory twice, so not more than a slow pan needs. */
+const AHEAD = 0.25;
+/** Pictures that arrive within this time are painted together. Each round paints whole tiles again. */
+const GATHER_MS = 200;
 /** Tiles further out than this many windows are let go. */
-const KEEP_WINDOWS = 0.35;
+const KEEP_WINDOWS = 0.2;
 const FAMILY = "-apple-system, system-ui, sans-serif";
 
 export type Scene = { canvas: Canvas; placed: Placed; focused: string | null; labels: boolean };
@@ -71,19 +78,24 @@ export class Painter {
   #movedAt = 0;
   #frame = 0;
   #drawn = 0;
+  /** Pictures that arrived and are not painted yet. */
+  #new = new Set<string>();
+  #gathering: ReturnType<typeof setTimeout> | undefined;
+  #gatheredAt = 0;
+  #longest = 0;
 
   /** `latest` gives the scene, camera and window as they are at the moment of painting. */
   constructor(host: HTMLElement, latest: Latest) {
     this.#host = host;
     this.#latest = latest;
-    this.#pictures = new PictureCache(latest.scene().canvas.id, (names) => this.#changed(new Set(names)));
+    this.#pictures = new PictureCache(latest.scene().canvas.id, (names) => this.#arrived(names));
     const style = getComputedStyle(document.documentElement);
     const read = (name: string) => style.getPropertyValue(name).trim();
     this.#colors = { ground: read("--ground"), ink: read("--ink"), quiet: read("--quiet"), accent: read("--accent"), warning: read("--warning"), edge: read("--edge"), link: read("--link") };
   }
 
   get busy(): boolean {
-    return this.#pictures.busy || this.#frame !== 0;
+    return this.#pictures.busy || this.#frame !== 0 || this.#new.size > 0;
   }
 
   /** Lets go of every picture, as on the first visit. */
@@ -98,6 +110,7 @@ export class Painter {
 
   close() {
     cancelAnimationFrame(this.#frame);
+    clearTimeout(this.#gathering);
     this.#pictures.close();
     for (const layer of [this.#overview, this.#shown, this.#next]) layer?.element.remove();
   }
@@ -120,6 +133,19 @@ export class Painter {
     this.#wake();
   }
 
+  /** Pictures are there. They wait a little for others, unless these were the last. */
+  #arrived(names: string[]) {
+    for (const name of names) this.#new.add(name);
+    clearTimeout(this.#gathering);
+    this.#gathering = undefined;
+    const wait = this.#pictures.busy ? GATHER_MS - (performance.now() - this.#gatheredAt) : 0;
+    if (wait > 0) return void (this.#gathering = setTimeout(() => this.#arrived([]), wait));
+    this.#gatheredAt = performance.now();
+    const all = this.#new;
+    this.#new = new Set();
+    this.#changed(all);
+  }
+
   /** These frames look different now. */
   #changed(names: Set<string>) {
     for (const layer of [this.#overview, this.#shown, this.#next]) if (layer) markOld(layer, names);
@@ -131,10 +157,25 @@ export class Painter {
     this.#frame ||= requestAnimationFrame(this.#tick);
   }
 
+  /** The longest this page itself painted without a break, since last asked. */
+  takeLongest(): number {
+    const longest = this.#longest;
+    this.#longest = 0;
+    return longest;
+  }
+
   readonly #tick = () => {
+    const from = performance.now();
+    this.#paintSome();
+    this.#longest = Math.max(this.#longest, performance.now() - from);
+  };
+
+  #paintSome() {
     this.#frame = 0;
     this.#drawn = 0;
-    const until = performance.now() + SLICE_MS;
+    const isMoving = performance.now() - this.#movedAt < REST_MS;
+    const until = performance.now() + (isMoving ? SLICE_MS : REST_SLICE_MS);
+    const most = isMoving ? SLICE_PICTURES : REST_SLICE_PICTURES;
     do {
       this.#work ??= this.#findWork();
       if (!this.#work) {
@@ -143,9 +184,9 @@ export class Painter {
         return;
       }
       if (this.#work.steps.next().done) this.#work = null;
-    } while (performance.now() < until && this.#drawn < SLICE_PICTURES);
+    } while (performance.now() < until && this.#drawn < most);
     this.#wake();
-  };
+  }
 
   /** The most useful tile to paint now, or null when all is well. */
   #findWork(): Work | null {
@@ -183,7 +224,7 @@ export class Painter {
     if (!layer) return null;
     this.#letGo(layer, camera, view);
     // The ring around the window, for where the camera goes next.
-    const around = nearest(layer, camera, view, TILE * 0.75, (tile) => !tile || tile.isOld);
+    const around = nearest(layer, camera, view, TILE * AHEAD, (tile) => !tile || tile.isOld);
     return around ? this.#paintTile(layer, around) : null;
   }
 
@@ -274,7 +315,7 @@ export class Painter {
       this.#context = context;
       const at = onScreen(rect, camera);
       const label = isOverview ? 0 : textSize("label", zoom * rect.unit);
-      this.#draw(project, name, at, zoom, name === focused, label);
+      this.#draw(project, name, at, zoom, ratio, name === focused, label);
       if (labels && label) {
         const note = missingNote(project.missing[name]);
         this.#line(at.x, at.y - label * 0.7, at.width, label, [
@@ -371,11 +412,11 @@ export class Painter {
     }
   }
 
-  #draw(canvas: Canvas, name: string, at: Rect, zoom: number, focused: boolean, text: number) {
+  #draw(canvas: Canvas, name: string, at: Rect, zoom: number, ratio: number, focused: boolean, text: number) {
     const context = this.#context;
     const radius = RADIUS * zoom;
     const picture = canvas.pictures[name];
-    const image = picture && this.#pictures.get(name, picture.at, picture.sharp, zoom * devicePixelRatio);
+    const image = picture && this.#pictures.get(name, picture.at, picture.sharp, zoom * ratio);
     const failed = canvas.failed[name];
     if (image) {
       // Small corners cannot be seen, and clipping hundreds of frames would be the slowest part.

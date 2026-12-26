@@ -2,7 +2,7 @@ import type { Camera, Rect, View } from "./layout.ts";
 import { fit, zoomAt } from "./layout.ts";
 import { log } from "./log.ts";
 
-type Stage = { bounds: Rect; view: View; move(camera: Camera): void; forget(): void };
+type Stage = { bounds: Rect; view: View; move(camera: Camera): void; forget(): void; isBusy(): boolean; takeLongest(): number };
 type Scene = { name: string; seconds: number; cold?: boolean; camera(at: number, stage: Stage): Camera };
 
 const whole = ({ bounds, view }: Stage) => fit(bounds, view, 40);
@@ -20,12 +20,18 @@ const SCENES: Scene[] = [
 ];
 
 /** Drives the camera through the hard scenes and logs how each one ran. Moves every frame, as a trackpad does. */
-export async function stress(stage: Stage) {
-  for (const { name, seconds, cold, camera } of SCENES) {
+export async function stress(stage: Stage, only = "") {
+  stage.move(whole(stage));
+  stage.forget();
+  const from = performance.now();
+  do await new Promise(requestAnimationFrame); while (stage.isBusy());
+  log(`stress, everything in view with no picture loaded yet: complete after ${Math.round(performance.now() - from)} ms`);
+  for (const { name, seconds, cold, camera } of SCENES.filter((scene) => scene.name.includes(only))) {
     if (cold) stage.forget();
     stage.move(camera(0, stage));
     if (!cold) await new Promise((resolve) => setTimeout(resolve, 1500));
     const times: number[] = [];
+    stage.takeLongest();
     await new Promise<void>((resolve) => {
       let start = 0;
       let last = 0;
@@ -44,7 +50,7 @@ export async function stress(stage: Stage) {
     const share = (part: number) => (sorted[Math.floor(sorted.length * part)] ?? 0).toFixed(1);
     const median = sorted[sorted.length >> 1] ?? 0;
     const total = times.reduce((sum, time) => sum + time, 0);
-    log(`stress, ${name}: ${Math.round((times.length * 1000) / total)} fps, median ${share(0.5)} ms, slowest 1% ${share(0.99)} ms, worst ${share(0.9999)} ms, ${times.filter((time) => time > median * 1.5).length} of ${times.length} frames missed`);
+    log(`stress, ${name}: ${Math.round((times.length * 1000) / total)} fps, median ${share(0.5)} ms, slowest 1% ${share(0.99)} ms, worst ${share(0.9999)} ms, ${times.filter((time) => time > median * 1.5).length} of ${times.length} frames missed, longest painting ${stage.takeLongest().toFixed(1)} ms`);
   }
   log("stress, done");
 }

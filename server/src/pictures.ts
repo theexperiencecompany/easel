@@ -40,7 +40,7 @@ export class Pictures {
   /** Counts the picture pages that connected. The newest one gets the work. */
   #page = 0;
   /** The page is about to start over, and takes no new work. */
-  #isLeaving = false;
+  #isLeaving = process.env.EASEL_PICTURES === "off";
   /** Frames whose batch never came back. Each is drawn by itself, to find the one that is to blame. */
   readonly #suspects = new Set<string>();
 

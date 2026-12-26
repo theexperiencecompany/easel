@@ -3,11 +3,11 @@
 #   drive.sh start build/Easel.app   drive.sh send "click 100 80" "shot /tmp/a.png"   drive.sh log   drive.sh stop
 set -euo pipefail
 cd "$(dirname "$0")/../.."
-dir="$PWD/.tmp/app/drive"
+dir="${DRIVE_DIR:-$PWD/.tmp/app/drive}"
 mkdir -p "$dir"
 case "$1" in
 start)
-    clang -dynamiclib -fobjc-arc -Wall app/tests/driver.m -framework AppKit -framework WebKit -o "$dir/driver.dylib"
+    clang -dynamiclib -fobjc-arc -Wall app/tests/driver.m -framework AppKit -framework QuartzCore -framework WebKit -o "$dir/driver.dylib"
     rm -f "$dir/pipe" "$dir/err.log"
     open -g -n "$2" --stderr "$dir/err.log" --env "EASEL_DRIVE=$dir/pipe" --env "DYLD_INSERT_LIBRARIES=$dir/driver.dylib" \
         --env "EASEL_DIR=${EASEL_DIR:-$HOME/.easel}" --env "EASEL_PORT=${EASEL_PORT:-4777}" ${EASEL_DRIVE_TRACE:+--env EASEL_DRIVE_TRACE=1}
