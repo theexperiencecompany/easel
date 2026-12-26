@@ -62,7 +62,7 @@ static const CGFloat kOthers = 200;                  // What the buttons beside 
 - (void)fit {
     NSInteger n = self.segmentCount;
     if (n == 0) return;
-    CGFloat room = NSWidth(self.window ? self.window.contentLayoutRect : NSMakeRect(0, 0, 1240, 0)) - kOthers - sidebar_width();
+    CGFloat room = NSWidth(self.window ? self.window.contentLayoutRect : NSMakeRect(0, 0, 1240, 0)) - kOthers - side_widths();
     CGFloat most = MIN(kWidest, MAX(kNarrowest, room / n));
     for (NSInteger i = 0; i < n; i++) {
         CGFloat title = [[self labelForSegment:i] sizeWithAttributes:@{NSFontAttributeName : self.font ?: [NSFont systemFontOfSize:13]}].width;

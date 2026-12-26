@@ -8,7 +8,7 @@ import type { Hub } from "./events.ts";
 import { HOME, STATE } from "./paths.ts";
 import { Answers } from "./answers.ts";
 import { propsOf } from "./catalog.ts";
-import { type ComponentSource, designFile, type Frame, type Project, readCanvas, UserError } from "./projects.ts";
+import { type ComponentSource, designFile, type Project, readCanvas, UserError } from "./projects.ts";
 
 const ADAPTERS: Adapter[] = [gaia];
 const RUNTIME = path.join(HOME, "server/runtime");
@@ -103,19 +103,20 @@ export async function frameEntry(workspace: Workspace, project: Project, frame: 
   ];
   if (frame === GALLERY) lines.push("gallery(Providers);");
   else if (known?.component) {
-    const settings = await drawing(workspace, known.component);
-    lines.push(`import * as source from ${JSON.stringify(path.join(workspace.root, known.component.file))};`, `mount(component(source, ${JSON.stringify(settings)}), Providers);`);
+    const [item] = await galleryItems(workspace, [{ frame, component: known.component }]);
+    if (!item || "error" in item) throw new UserError(400, item?.error ?? "No component");
+    lines.push(`import * as source from ${JSON.stringify(path.join(workspace.root, known.component.file))};`, `mount(component(source, ${JSON.stringify(item)}), Providers);`);
   } else lines.push(`import Design from ${JSON.stringify(designFile(project, frame))};`, "mount(Design, Providers);");
   // Not a real file: the name the compiler knows this page's first script by.
   return compiler.link(path.join(project.dir, `${frame}.entry.js`), lines.join("\n"));
 }
 
-/** What the gallery needs to draw one component, or null when the frame is a design of its own. */
-export async function galleryItem(workspace: Workspace, frame: string, { component }: Frame) {
-  if (!component) return null;
-  return { frame, url: workspace.compiler.url(path.join(workspace.root, component.file)), ...(await drawing(workspace, component)) };
-}
-
-async function drawing(workspace: Workspace, component: ComponentSource) {
-  return { name: component.export, fields: await propsOf(workspace, component), seed: component.seed, props: component.props ?? {} };
+/** What the gallery needs to draw these components, or why one of them cannot be drawn. */
+export async function galleryItems(workspace: Workspace, wanted: { frame: string; component: ComponentSource }[]) {
+  const props = await propsOf(workspace, wanted.map(({ component }) => component));
+  return wanted.map(({ frame, component }) => {
+    const fields = props.get(`${component.file}#${component.export}`);
+    if (!fields || fields instanceof Error) return { frame, error: fields?.message ?? "No props" };
+    return { frame, url: workspace.compiler.url(path.join(workspace.root, component.file)), name: component.export, fields, seed: component.seed, props: component.props ?? {} };
+  });
 }

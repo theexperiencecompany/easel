@@ -4,7 +4,9 @@
 NSString *const kHome = @"home";
 NSNotificationName const kProjectsChanged = @"EaselProjectsChanged";
 NSNotificationName const kTabsChanged = @"EaselTabsChanged";
+NSNotificationName const kSectionsChanged = @"EaselSectionsChanged";
 NSNotificationName const kServerChanged = @"EaselServerChanged";
+NSNotificationName const kServerGone = @"EaselServerGone";
 NSArray<EaselProject *> *g_projects;
 NSArray<NSString *> *g_tabs;
 NSString *g_active;
@@ -21,7 +23,7 @@ static NSMutableDictionary<NSString *, NSString *> *g_section_text;
 
 NSArray<EaselSection *> *sections_of(NSString *ident) { return g_sections[ident] ?: @[]; }
 
-// One section a line: its group, or nothing, and its title.
+// One section a line: its group, or nothing, its title, and how many designs it has.
 void easel_sections(const uint8_t *ident, size_t ident_len, const uint8_t *rows, size_t rows_len) {
     NSString *project = text_of(ident, ident_len), *text = text_of(rows, rows_len);
     if ([g_section_text[project] isEqualToString:text]) return;
@@ -32,15 +34,16 @@ void easel_sections(const uint8_t *ident, size_t ident_len, const uint8_t *rows,
     NSMutableArray *all = [NSMutableArray new];
     for (NSString *row in [text componentsSeparatedByString:@"\n"]) {
         NSArray<NSString *> *f = [row componentsSeparatedByString:@"\t"];
-        if (f.count != 2) continue;
+        if (f.count != 3) continue;
         EaselSection *s = [EaselSection new];
         s.group = f[0];
         s.title = f[1];
+        s.designs = f[2].integerValue;
         [all addObject:s];
     }
     g_sections[project] = all;
     g_section_text[project] = text;
-    [NSNotificationCenter.defaultCenter postNotificationName:kProjectsChanged object:nil];
+    [NSNotificationCenter.defaultCenter postNotificationName:kSectionsChanged object:nil];
 }
 
 EaselProject *project_of(NSString *ident) {

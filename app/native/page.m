@@ -39,7 +39,7 @@ static bool is_web(NSURL *url) { return [@[ @"http", @"https", @"mailto" ] conta
 @property (nonatomic) NSURL *url;
 @property (nonatomic) BOOL loaded, dropped;
 @property (nonatomic) NSString *section;  // To go to once the page is there.
-@property (nonatomic) NSString *covered;  // Says how much of the page lies under the sidebar and the toolbar.
+@property (nonatomic) NSString *covered;  // Says how much of the page lies under the lists and the toolbar.
 @property (nonatomic) NSTimeInterval wait;
 @property (nonatomic) NSUInteger snaps;
 @end
@@ -65,8 +65,8 @@ static bool is_web(NSURL *url) { return [@[ @"http", @"https", @"mailto" ] conta
     [self.view loadRequest:[NSURLRequest requestWithURL:self.url cachePolicy:NSURLRequestReloadIgnoringLocalCacheData timeoutInterval:60]];
 }
 
-- (void)coverLeft:(CGFloat)left top:(CGFloat)top {
-    NSString *js = [NSString stringWithFormat:@"for (const [k, v] of [['left', %.0f], ['top', %.0f]]) document.documentElement.style.setProperty('--covered-' + k, v + 'px')", left, top];
+- (void)cover:(NSEdgeInsets)by {
+    NSString *js = [NSString stringWithFormat:@"for (const [k, v] of [['left', %.0f], ['top', %.0f], ['right', %.0f]]) document.documentElement.style.setProperty('--covered-' + k, v + 'px')", by.left, by.top, by.right];
     if ([js isEqualToString:self.covered]) return;
     self.covered = js;
     if (self.loaded) return [self.view evaluateJavaScript:js completionHandler:nil];
@@ -102,8 +102,9 @@ static bool is_web(NSURL *url) { return [@[ @"http", @"https", @"mailto" ] conta
 - (void)show:(NSString *)ident path:(NSString *)path {
     self.url = [NSURL URLWithString:[g_base stringByAppendingString:path]];
     self.section = nil;
-    if (self.loaded) [self.view evaluateJavaScript:[NSString stringWithFormat:@"window.easelShow(%@)", js_string(ident)] completionHandler:nil];
-    else [self load];
+    if (!self.loaded) return [self load];
+    [self.view evaluateJavaScript:[NSString stringWithFormat:@"window.easelShow(%@)", js_string(ident)] completionHandler:nil];
+    check_server();
 }
 
 - (void)goToSection:(NSString *)title {
@@ -145,8 +146,8 @@ static bool is_web(NSURL *url) { return [@[ @"http", @"https", @"mailto" ] conta
 - (void)userContentController:(WKUserContentController *)c didReceiveScriptMessage:(WKScriptMessage *)message {
     NSDictionary *m = message.body;
     if (![m isKindOfClass:NSDictionary.class]) return;
-    if ([m[@"type"] isEqual:@"snap"] || [m[@"type"] isEqual:@"snaps"]) {
-        snap(self.view, m);
+    if ([m[@"type"] isEqual:@"snaps"]) {
+        snaps(self.view, m);
         if (self.hidden) [self freshenLater];
     }
     if ([m[@"type"] isEqual:@"size"] && self.hidden) {
@@ -179,6 +180,8 @@ void go_to_section(NSString *title) { [g_canvas.web goToSection:title]; }
     self.view.wantsLayer = YES;
     self.view.layer.backgroundColor = ground().CGColor;
     [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(serverChanged) name:kServerChanged object:nil];
+    // What a page asked of a server that is gone never comes, so it starts over and waits for the new one.
+    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(serverGone) name:kServerGone object:nil];
 }
 
 - (void)showProject:(NSString *)ident {
@@ -201,8 +204,7 @@ void go_to_section(NSString *title) { [g_canvas.web goToSection:title]; }
 
 - (void)viewDidLayout {
     [super viewDidLayout];
-    NSEdgeInsets safe = self.view.safeAreaInsets;
-    [self.web coverLeft:safe.left top:safe.top];
+    [self.web cover:self.view.safeAreaInsets];
 }
 
 - (void)viewWillAppear {
@@ -219,6 +221,8 @@ void go_to_section(NSString *title) { [g_canvas.web goToSection:title]; }
         self.web = nil;
     });
 }
+
+- (void)serverGone { [self.web load]; }
 
 - (void)serverChanged {
     [self.message removeFromSuperview];

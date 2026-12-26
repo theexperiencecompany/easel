@@ -29,6 +29,8 @@ pub struct State {
     /// The one on screen, or `HOME`.
     pub active: str = HOME
     pub sidebar: bool = true
+    /// Whether the list of a canvas's sections is open.
+    pub sections: bool = false
 }
 
 /// What the app has to do about a line of news.
@@ -112,6 +114,7 @@ pub fn State.hear(mut s: State, line: str) -> Act {
         }
         "reveal" => if s.project(rest) is .Some(i) { .Reveal { dir: s.projects[i].dir.clone() } } else { .Nothing }
         "sidebar" => { s.sidebar = rest == "shown"; .Nothing }
+        "sections" => { s.sections = rest == "shown"; .Nothing }
         "server" => if rest == "up" { .ServerUp } else {
             .ServerFailed { why: if rest.len() > 7 { rest[7..].clone() } else { "It stopped without saying why." } }
         }
@@ -129,6 +132,7 @@ pub fn State.take_projects(mut s: State, move rows: Vec<Row>) {
 /// Opens the tabs of last time that still exist.
 pub fn State.restore(mut s: State, last: Session) {
     s.sidebar = last.sidebar
+    s.sections = last.sections
     for t in last.tabs { let _ = s.show(t) }
     if s.tab(last.active).is_some() { s.active = last.active.clone() } else { s.active = HOME.clone() }
 }
@@ -165,8 +169,9 @@ pub struct Session {
     pub tabs: Vec<str> = []
     pub active: str = ""
     pub sidebar: bool = true
+    pub sections: bool = false
 }
 
 pub fn State.session(s: State) -> Session {
-    Session { tabs: s.tabs.clone(), active: s.active.clone(), sidebar: s.sidebar }
+    Session { tabs: s.tabs.clone(), active: s.active.clone(), sidebar: s.sidebar, sections: s.sections }
 }

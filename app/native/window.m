@@ -1,7 +1,7 @@
 // The one window: sidebar, toolbar, and Home or the canvas beside them.
 #import "easel.h"
 
-static NSToolbarItemIdentifier const kSidebarItem = @"sidebar", kHomeItem = @"home", kTabsItem = @"tabs", kFinderItem = @"finder";
+static NSToolbarItemIdentifier const kSidebarItem = @"sidebar", kHomeItem = @"home", kTabsItem = @"tabs", kFinderItem = @"finder", kSectionsItem = @"sections";
 
 // Shows Home, or the canvas. The canvas outlives a visit to Home.
 @interface EaselMain : NSViewController
@@ -39,13 +39,14 @@ static NSToolbarItemIdentifier const kSidebarItem = @"sidebar", kHomeItem = @"ho
 @property (nonatomic) EaselSidebar *list;
 @property (nonatomic) EaselMain *main;
 @property (nonatomic) EaselTabs *tabs;
+@property (nonatomic) BOOL wantsSections;  // While a canvas is on screen. Home has none.
 @end
 
 static EaselWindow *g_window;
 
 @implementation EaselWindow
 
-- (instancetype)initWithSidebar:(bool)shown {
+- (instancetype)initWithSidebar:(bool)shown sections:(bool)sections {
     NSSplitViewController *split = [NSSplitViewController new];
     EaselSidebar *list = [EaselSidebar new];
     EaselMain *main = [EaselMain new];
@@ -57,7 +58,11 @@ static EaselWindow *g_window;
     content.minimumThickness = 420;
     // The canvas goes on under the floating sidebar and says to its page how much of it is covered.
     content.automaticallyAdjustsSafeAreaInsets = YES;
-    split.splitViewItems = @[ side, content ];
+    NSSplitViewItem *inspector = [NSSplitViewItem inspectorWithViewController:[EaselSections new]];
+    inspector.minimumThickness = 220;
+    inspector.maximumThickness = 340;
+    inspector.collapsed = YES;
+    split.splitViewItems = @[ side, content, inspector ];
     split.splitView.autosaveName = @"EaselSidebar";
     side.collapsed = !shown;
 
@@ -67,6 +72,7 @@ static EaselWindow *g_window;
     _list = list;
     _main = main;
     _tabs = [EaselTabs new];
+    _wantsSections = sections;
     w.delegate = self;
     w.styleMask |= NSWindowStyleMaskFullSizeContentView;
     w.tabbingMode = NSWindowTabbingModeDisallowed;
@@ -82,7 +88,7 @@ static EaselWindow *g_window;
     [w center];
     [w setFrameAutosaveName:@"Easel"];
     point_at_controls(w);
-    [side addObserver:self forKeyPath:@"collapsed" options:0 context:NULL];
+    for (NSSplitViewItem *item in @[ side, inspector ]) [item addObserver:self forKeyPath:@"collapsed" options:0 context:NULL];
     for (NSNotificationName name in @[ kProjectsChanged, kTabsChanged ]) {
         [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(refresh) name:name object:nil];
     }
@@ -99,6 +105,7 @@ static EaselWindow *g_window;
     // Nothing lies between the canvas and the buttons over it.
     self.window.titlebarAppearsTransparent = p != nil;
     [self.main showActive];
+    self.split.splitViewItems[2].collapsed = !p || !self.wantsSections;
     [self showItems];
 }
 
@@ -108,13 +115,17 @@ static EaselWindow *g_window;
     for (NSToolbarItem *item in self.window.toolbar.items) {
         // The sidebar has Home too.
         if ([item.itemIdentifier isEqualToString:kHomeItem]) item.hidden = !project || !self.split.splitViewItems[0].collapsed;
-        if ([item.itemIdentifier isEqualToString:kFinderItem]) item.hidden = !project;
+        if ([item.itemIdentifier isEqualToString:kFinderItem] || [item.itemIdentifier isEqualToString:kSectionsItem]) item.hidden = !project;
         if ([item.itemIdentifier isEqualToString:kTabsItem]) item.hidden = g_tabs.count == 0;
     }
 }
 
-- (void)observeValueForKeyPath:(NSString *)path ofObject:(NSSplitViewItem *)side change:(NSDictionary *)change context:(void *)context {
-    post(side.collapsed ? @"sidebar hidden" : @"sidebar shown");
+- (void)observeValueForKeyPath:(NSString *)path ofObject:(NSSplitViewItem *)item change:(NSDictionary *)change context:(void *)context {
+    if (item == self.split.splitViewItems[0]) post(item.collapsed ? @"sidebar hidden" : @"sidebar shown");
+    else if (![g_active isEqualToString:kHome] && item.collapsed == self.wantsSections) {
+        self.wantsSections = !item.collapsed;
+        post(item.collapsed ? @"sections hidden" : @"sections shown");
+    }
     [self showItems];
     [self.tabs fit];
 }
@@ -137,7 +148,7 @@ static EaselWindow *g_window;
 
 - (NSArray<NSToolbarItemIdentifier> *)toolbarDefaultItemIdentifiers:(NSToolbar *)bar {
     return @[ NSToolbarFlexibleSpaceItemIdentifier, kSidebarItem, NSToolbarSidebarTrackingSeparatorItemIdentifier, kHomeItem, kTabsItem,
-              NSToolbarFlexibleSpaceItemIdentifier, kFinderItem ];
+              NSToolbarFlexibleSpaceItemIdentifier, kFinderItem, NSToolbarInspectorTrackingSeparatorItemIdentifier, NSToolbarFlexibleSpaceItemIdentifier, kSectionsItem ];
 }
 - (NSArray<NSToolbarItemIdentifier> *)toolbarAllowedItemIdentifiers:(NSToolbar *)bar { return [self toolbarDefaultItemIdentifiers:bar]; }
 
@@ -151,25 +162,35 @@ static EaselWindow *g_window;
         item.menuFormRepresentation = self.tabs.overflow;
         return item;
     }
-    bool home = [ident isEqualToString:kHomeItem], side = [ident isEqualToString:kSidebarItem];
+    NSDictionary<NSString *, NSArray *> *all = @{
+        kSidebarItem : @[ @"Sidebar", @"sidebar.leading", self.split, NSStringFromSelector(@selector(toggleSidebar:)) ],
+        kHomeItem : @[ @"Home", @"house", self, NSStringFromSelector(@selector(goHome:)) ],
+        kFinderItem : @[ @"Show in Finder", @"folder", self, NSStringFromSelector(@selector(showInFinder:)) ],
+        kSectionsItem : @[ @"Sections", @"sidebar.trailing", self.split, NSStringFromSelector(@selector(toggleInspector:)) ],
+    };
+    NSArray *is = all[ident];
+    if (!is) return nil;
     item.bordered = YES;
-    item.navigational = home;
-    item.label = item.toolTip = home ? @"Home" : side ? @"Sidebar" : @"Show in Finder";
-    item.image = [NSImage imageWithSystemSymbolName:home ? @"house" : side ? @"sidebar.leading" : @"folder" accessibilityDescription:item.label];
-    item.target = side ? self.split : self;
-    item.action = home ? @selector(goHome:) : side ? @selector(toggleSidebar:) : @selector(showInFinder:);
+    item.navigational = [ident isEqualToString:kHomeItem];
+    item.label = item.toolTip = is[0];
+    item.image = [NSImage imageWithSystemSymbolName:is[1] accessibilityDescription:is[0]];
+    item.target = is[2];
+    item.action = NSSelectorFromString(is[3]);
     return item;
 }
 @end
 
-CGFloat sidebar_width(void) {
-    NSSplitViewItem *side = g_window.split.splitViewItems.firstObject;
-    return !side || side.collapsed ? 0 : NSWidth(side.viewController.view.frame);
+CGFloat side_widths(void) {
+    CGFloat all = 0;
+    for (NSSplitViewItem *item in g_window.split.splitViewItems) {
+        if (item.behavior != NSSplitViewItemBehaviorDefault && !item.collapsed) all += NSWidth(item.viewController.view.frame);
+    }
+    return all;
 }
 
 // Opens the window. What it shows was said before, so it comes up whole.
-void easel_window(uint32_t sidebar) {
-    g_window = [[EaselWindow alloc] initWithSidebar:sidebar != 0];
+void easel_window(uint32_t sidebar, uint32_t sections) {
+    g_window = [[EaselWindow alloc] initWithSidebar:sidebar != 0 sections:sections != 0];
     [g_window refresh];
     [g_window.window makeKeyAndOrderFront:nil];
 }

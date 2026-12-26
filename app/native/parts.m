@@ -48,3 +48,103 @@ NSView *message_view(NSString *symbol, NSString *title, NSString *text, NSString
     stack.translatesAutoresizingMaskIntoConstraints = NO;
     return stack;
 }
+
+// ---- lists
+
+@implementation EaselCell
+
+- (instancetype)initHeading {
+    self = [super initWithFrame:NSZeroRect];
+    self.identifier = @"heading";
+    EaselLabel *title = label([NSFont systemFontOfSize:11 weight:NSFontWeightBold], NSColor.secondaryLabelColor);
+    self.textField = title;
+    [self fillWith:[NSStackView stackViewWithViews:@[ title ]]];
+    return self;
+}
+
+- (instancetype)initWithSymbol:(NSString *)symbol twoLines:(BOOL)two {
+    self = [super initWithFrame:NSZeroRect];
+    self.identifier = symbol;
+    EaselLabel *title = label([NSFont systemFontOfSize:13], NSColor.labelColor);
+    self.textField = title;
+    NSStackView *words = [NSStackView stackViewWithViews:@[ title ]];
+    words.orientation = NSUserInterfaceLayoutOrientationVertical;
+    words.alignment = NSLayoutAttributeLeading;
+    words.spacing = 1;
+    [words setHuggingPriority:NSLayoutPriorityDefaultLow - 1 forOrientation:NSLayoutConstraintOrientationHorizontal];
+    if (two) {
+        _below = label([NSFont systemFontOfSize:11], NSColor.secondaryLabelColor);
+        [words addArrangedSubview:_below];
+    }
+    NSImageView *icon = [NSImageView imageViewWithImage:[NSImage imageWithSystemSymbolName:symbol accessibilityDescription:nil]];
+    icon.symbolConfiguration = [NSImageSymbolConfiguration configurationWithPointSize:two ? 14 : 13 weight:NSFontWeightRegular];
+    [icon.widthAnchor constraintEqualToConstant:20].active = YES;
+    self.imageView = icon;
+    _count = [NSTextField labelWithString:@""];
+    _count.font = [NSFont monospacedDigitSystemFontOfSize:12 weight:NSFontWeightRegular];
+    _count.textColor = NSColor.secondaryLabelColor;
+    [_count setContentHuggingPriority:NSLayoutPriorityRequired forOrientation:NSLayoutConstraintOrientationHorizontal];
+    NSStackView *row = [NSStackView stackViewWithViews:@[ icon, words, _count ]];
+    row.spacing = 7;
+    [self fillWith:row];
+    return self;
+}
+
+- (void)fillWith:(NSStackView *)row {
+    row.translatesAutoresizingMaskIntoConstraints = NO;
+    [self addSubview:row];
+    [NSLayoutConstraint activateConstraints:@[
+        [row.leadingAnchor constraintEqualToAnchor:self.leadingAnchor constant:2], [row.trailingAnchor constraintEqualToAnchor:self.trailingAnchor constant:-4],
+        [row.centerYAnchor constraintEqualToAnchor:self.centerYAnchor],
+    ]];
+}
+
+- (void)show:(NSString *)title below:(NSString *)below count:(NSInteger)count means:(NSString *)means {
+    self.textField.stringValue = title;
+    self.below.stringValue = below;
+    self.below.hidden = below.length == 0;
+    self.count.stringValue = @(count).stringValue;
+    self.count.hidden = count == 0;
+    self.count.toolTip = self.count.accessibilityLabel = means;
+}
+@end
+
+@implementation EaselList
+
+- (instancetype)init {
+    self = [super init];
+    self.style = NSTableViewStyleSourceList;
+    self.headerView = nil;
+    self.floatsGroupRows = NO;
+    NSTableColumn *column = [[NSTableColumn alloc] initWithIdentifier:@"main"];
+    [self addTableColumn:column];
+    return self;
+}
+
+- (void)keyDown:(NSEvent *)e {
+    if ([e.charactersIgnoringModifiers isEqualToString:@"\r"]) [self sendAction:self.action to:self.target];
+    else [super keyDown:e];
+}
+
+- (void)resetCursorRects {
+    [super resetCursorRects];
+    point_at_rows(self);
+}
+@end
+
+void point_at_rows(NSTableView *list) {
+    NSRange rows = [list rowsInRect:list.visibleRect];
+    for (NSUInteger i = rows.location; i < NSMaxRange(rows); i++) {
+        NSView *cell = [list viewAtColumn:0 row:(NSInteger)i makeIfNecessary:NO];
+        if (cell && ![cell.identifier isEqualToString:@"heading"]) [list addCursorRect:[list rectOfRow:(NSInteger)i] cursor:NSCursor.pointingHandCursor];
+    }
+}
+
+NSScrollView *scroll_of(NSView *document) {
+    NSScrollView *scroll = [NSScrollView new];
+    scroll.drawsBackground = NO;
+    scroll.hasVerticalScroller = YES;
+    scroll.autohidesScrollers = YES;
+    scroll.documentView = document;
+    return scroll;
+}

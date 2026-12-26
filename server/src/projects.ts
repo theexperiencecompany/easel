@@ -28,8 +28,17 @@ export function getProject(id: string): Project {
   return { id, slug, root, dir };
 }
 
+const canvases = new Map<string, { at: number; canvas: Canvas }>();
+
+/** The layout, parsed again only after it changed: a big one is hundreds of KB, and it is asked for all the time. Not to be changed. */
 export function readCanvas(project: Project): Canvas {
-  return JSON.parse(readFileSync(path.join(project.dir, "canvas.json"), "utf8")) as Canvas;
+  const file = path.join(project.dir, "canvas.json");
+  const at = changedAt(file);
+  const known = canvases.get(file);
+  if (known?.at === at) return known.canvas;
+  const canvas = JSON.parse(readFileSync(file, "utf8")) as Canvas;
+  canvases.set(file, { at, canvas });
+  return canvas;
 }
 
 export function designFile(project: Project, frame: string): string {

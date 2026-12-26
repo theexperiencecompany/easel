@@ -22,6 +22,7 @@ void post(NSString *line) {
 
 @implementation EaselApp
 - (BOOL)applicationShouldTerminateAfterLastWindowClosed:(NSApplication *)app { return YES; }
+- (void)applicationDidBecomeActive:(NSNotification *)n { check_server(); }
 - (BOOL)applicationSupportsSecureRestorableState:(NSApplication *)app { return YES; }
 - (BOOL)applicationShouldHandleReopen:(NSApplication *)app hasVisibleWindows:(BOOL)visible { return YES; }
 @end
@@ -115,13 +116,15 @@ void add_menus(void) {
     [view addItem:NSMenuItem.separatorItem];
     item(view, @"Show Sidebar", @"sidebar.leading", @selector(toggleSidebar:), @"s", cmd | ctrl);
     quiet(item(view, @"Show Sidebar", nil, @selector(toggleSidebar:), @"b", cmd));
+    item(view, @"Show Sections", @"sidebar.trailing", @selector(toggleInspector:), @"0", cmd | NSEventModifierFlagOption);
     item(view, @"Enter Full Screen", @"arrow.up.left.and.arrow.down.right", @selector(toggleFullScreen:), @"f", cmd | ctrl);
 
     NSMenu *window = menu(@"Window");
     item(window, @"Minimize", nil, @selector(performMiniaturize:), @"m", cmd);
     item(window, @"Zoom", nil, @selector(performZoom:), @"", 0);
     [window addItem:NSMenuItem.separatorItem];
-    item(window, @"Show Previous Tab", @"chevron.backward", @selector(previousTab:), @"\t", ctrl | shift);
+    // Shift turns a tab into the back tab character, 0x19.
+    item(window, @"Show Previous Tab", @"chevron.backward", @selector(previousTab:), @"\x19", ctrl | shift);
     item(window, @"Show Next Tab", @"chevron.forward", @selector(nextTab:), @"\t", ctrl);
     for (int n = 1; n <= 9; n++) {
         NSString *key = [NSString stringWithFormat:@"%d", n];
@@ -154,4 +157,16 @@ void start_server(void) {
         });
     };
     if ([t launchAndReturnError:nil]) g_serve = t;
+}
+
+void check_server(void) {
+    NSURL *health = [NSURL URLWithString:[g_base stringByAppendingString:@"/api/health"]];
+    [[NSURLSession.sharedSession dataTaskWithURL:health completionHandler:^(NSData *data, NSURLResponse *answer, NSError *error) {
+        if (error.code != NSURLErrorCannotConnectToHost) return;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (g_serve) return;
+            start_server();
+            [NSNotificationCenter.defaultCenter postNotificationName:kServerGone object:nil];
+        });
+    }] resume];
 }

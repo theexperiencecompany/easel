@@ -3,7 +3,9 @@ import path from "node:path";
 import type { Result } from "./pictures.ts";
 import { type Canvas, changedAt, type Frame, type Project, pictureFile, sourceFile } from "./projects.ts";
 
-type Taken = { looks: Record<string, string>; times: Record<string, number>; ratios: Record<string, number>; sharp: Record<string, true>; failed: Record<string, string>; files: string[]; uses: Record<string, number[]> };
+/** Pictures recorded in an older form are taken again. */
+const FORMAT = 2;
+type Taken = { format: number; looks: Record<string, string>; times: Record<string, number>; ratios: Record<string, number>; sharp: Record<string, true>; failed: Record<string, string>; files: string[]; uses: Record<string, number[]> };
 
 /** `sharp` when there is a PNG at twice the size too. */
 export type Picture = { at: number; ratio: number; sharp: boolean };
@@ -24,7 +26,8 @@ export class Freshness {
   constructor(project: Project) {
     this.#project = project;
     this.#file = path.join(path.dirname(pictureFile(project, "x")), "taken.json");
-    this.#taken = existsSync(this.#file) ? (JSON.parse(readFileSync(this.#file, "utf8")) as Taken) : { looks: {}, times: {}, ratios: {}, sharp: {}, failed: {}, files: [], uses: {} };
+    const saved = existsSync(this.#file) ? (JSON.parse(readFileSync(this.#file, "utf8")) as Taken) : null;
+    this.#taken = saved?.format === FORMAT ? saved : { format: FORMAT, looks: {}, times: {}, ratios: {}, sharp: {}, failed: {}, files: [], uses: {} };
     this.#index = new Map(this.#taken.files.map((file, index) => [file, index]));
   }
 

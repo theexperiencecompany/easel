@@ -10,8 +10,9 @@ Package {
         symbols: ["easel_*"]
         common: Link { include_dirs: ["native"] }
         macos: Link {
-            c_sources: ["native/app.m", "native/files.m", "native/home.m", "native/page.m", "native/parts.m", "native/pictures.m", "native/pointer.m", "native/project.m", "native/sidebar.m", "native/tabs.m", "native/window.m"]
-            c_flags: ["-std=c23", "-fobjc-arc", "-Wall", "-Wextra", "-Wno-unused-parameter"]
+            c_sources: ["native/app.m", "native/files.m", "native/home.m", "native/page.m", "native/parts.m", "native/pictures.m", "native/pointer.m", "native/project.m", "native/sections.m", "native/sidebar.m", "native/tabs.m", "native/window.m"]
+            // Blood builds for macOS 15 and up; Info.plist asks for 26, so what came since needs no guards.
+            c_flags: ["-Wno-unguarded-availability-new", "-std=c23", "-fobjc-arc", "-Wall", "-Wextra", "-Wno-unused-parameter"]
             frameworks: ["Accelerate", "AppKit", "CoreServices", "ImageIO", "QuartzCore", "UniformTypeIdentifiers", "WebKit"]
         }
     }

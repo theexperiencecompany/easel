@@ -74,8 +74,9 @@ Pages: `/canvas/<id>` is what the person sees. `/render` is a hidden page that d
 
 Both pages call `window.webkit.messageHandlers.easel.postMessage(...)`:
 
-- `{ "type": "snap", "job": "abc", "x": 0, "y": 0, "width": 480, "height": 720, "path": "/Users/me/.easel/shots/<id>/v1.png" }`: the app takes that part of the page as a PNG at 2x, writes it (only under `~/.easel/shots/`), then runs `window.easelSnapped("abc", null)` or `window.easelSnapped("abc", "what went wrong")`.
-- `{ "type": "snaps", "job": "abc", "width": 480, "height": 5200, "pieces": [{ "y": 0, "height": 310, "path": "..." }] }`: many pictures from one snapshot of the page. Each piece is as wide as the page and gets the same four files. One answer for all: `window.easelSnapped("abc", null)`.
+- `{ "type": "snaps", "job": "abc", "width": 480, "height": 5200, "png": false, "pieces": [{ "y": 0, "height": 310, "path": "/Users/me/.easel/shots/<id>/v1.png" }] }`: the app takes one look at the top left of the page and cuts the pieces from it, each as wide as the page. It writes each piece as a PNG at 2x with its three small versions (only under `~/.easel/shots/`), or without the PNG when `png` is `false`, which is twice as fast. Then it runs `window.easelSnapped("abc", null)`, or `window.easelSnapped("abc", "what went wrong")`, once for all. Up to 8000 high.
 - `{ "type": "size", "width": 1440, "height": 900 }` from `/render`: resize the hidden web view, then run `window.easelSized()`.
 
-The app runs `window.easelShow("<id>")` on `/canvas/...` to switch project without a page load.
+On `/canvas/...` the app runs `window.easelShow("<id>")` to switch project without a page load, and `window.easelGo("<section title>")` to pan to a section. The page lies under the app's glass: `--covered-left`, `--covered-top` and `--covered-right` on the root element say how many points of it are covered, before the page's own code runs and whenever that changes.
+
+The app keeps its open tabs in `~/.easel/app.json`, and removes `~/.easel/open` once it has read it.

@@ -36,16 +36,25 @@ export async function makeCatalog(workspace: Workspace, folder: string, variatio
   return catalog;
 }
 
-/** The props of one component, read again only when its file changed. */
-export async function propsOf(workspace: Workspace, { file, export: exported }: ComponentSource): Promise<Fields> {
-  const full = path.join(workspace.root, file);
-  if (!existsSync(full)) throw new UserError(404, `No file ${file}`);
-  const saved = cacheFile(workspace, full);
-  let known = existsSync(saved) ? (JSON.parse(readFileSync(saved, "utf8")) as Known) : null;
-  if (known?.at !== changedAt(full)) [known = null] = await describe(workspace, [full]);
-  const component = known?.components.find((candidate) => candidate.export === exported);
-  if (!component) throw new UserError(404, `${file} exports no component "${exported}". It has: ${known?.components.map((each) => each.export).join(", ") || known?.reason}`);
-  return component.props;
+/** The props of these components, by `file#export`. Files are read again only when they changed, and all together. */
+export async function propsOf(workspace: Workspace, components: ComponentSource[]): Promise<Map<string, Fields | Error>> {
+  const files = new Map<string, Known | null>();
+  for (const { file } of components) {
+    const full = path.join(workspace.root, file);
+    if (files.has(full) || !existsSync(full)) continue;
+    const saved = cacheFile(workspace, full);
+    const known = existsSync(saved) ? (JSON.parse(readFileSync(saved, "utf8")) as Known) : null;
+    files.set(full, known?.at === changedAt(full) ? known : null);
+  }
+  const unread = [...files].filter(([, known]) => !known).map(([file]) => file);
+  if (unread.length > 0) for (const known of await describe(workspace, unread)) files.set(known.file, known);
+
+  return new Map(components.map(({ file, export: exported }) => {
+    const known = files.get(path.join(workspace.root, file));
+    const component = known?.components.find((candidate) => candidate.export === exported);
+    const problem = known ? `${file} exports no component "${exported}". It has: ${known.components.map((each) => each.export).join(", ") || known.reason}` : `No file ${file}`;
+    return [`${file}#${exported}`, component ? component.props : new UserError(404, problem)];
+  }));
 }
 
 async function describe(workspace: Workspace, targets: string[]): Promise<Known[]> {

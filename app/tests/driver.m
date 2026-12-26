@@ -126,6 +126,17 @@ static void shot(NSString *path) {
     CGImageRelease(cg);
 }
 
+// Milliseconds since the process was started.
+static double age(void) {
+    struct kinfo_proc p;
+    size_t n = sizeof p;
+    int mib[4] = {CTL_KERN, KERN_PROC, KERN_PROC_PID, getpid()};
+    sysctl(mib, 4, &p, &n, NULL, 0);
+    struct timeval now, t = p.kp_proc.p_starttime;
+    gettimeofday(&now, NULL);
+    return (now.tv_sec - t.tv_sec) * 1000.0 + (now.tv_usec - t.tv_usec) / 1000.0;
+}
+
 static void tree(NSView *v, int depth, int most) {
     fprintf(stderr, "%*s%s %s%s\n", depth * 2, "", NSStringFromClass(v.class).UTF8String, NSStringFromRect(v.frame).UTF8String, v.hidden ? " hidden" : "");
     if (depth < most) for (NSView *s in v.subviews) tree(s, depth + 1, most);
@@ -179,7 +190,8 @@ static void run(NSString *line) {
         if ([m containsString:@"cmd"]) mods |= NSEventModifierFlagCommand;
         if ([m containsString:@"ctrl"]) mods |= NSEventModifierFlagControl;
         if ([m containsString:@"shift"]) mods |= NSEventModifierFlagShift;
-        key([arg(1) isEqual:@"tab"] ? @"\t" : arg(1), arg(2).intValue, mods);
+        if ([m containsString:@"opt"]) mods |= NSEventModifierFlagOption;
+        key([arg(1) isEqual:@"tab"] ? (mods & NSEventModifierFlagShift ? @"\x19" : @"\t") : arg(1), arg(2).intValue, mods);
     } else if ([what isEqual:@"size"]) {
         NSRect f = window().frame;
         [window() setFrame:NSMakeRect(f.origin.x, NSMaxY(f) - y, x, y) display:YES];
@@ -217,6 +229,23 @@ static void run(NSString *line) {
                 fprintf(stderr, "info tabs%s shown %d at %s\n", tabs.UTF8String, item.visible, NSStringFromRect([c convertRect:c.bounds toView:nil]).UTF8String);
             }
         }
+    } else if ([what isEqual:@"sections"]) {
+        // How long the list takes to follow a canvas with this many sections in groups of 26, of which one is new.
+        void (*tell)(const char *, size_t, const char *, size_t) = (void (*)(const char *, size_t, const char *, size_t))dlsym(RTLD_DEFAULT, "easel_sections");
+        const char *project = arg(1).UTF8String;
+        for (int round = 0; tell && round < 4; round++) {
+            NSMutableString *text = [NSMutableString new];
+            for (int i = 0; i < arg(2).intValue + round; i++) [text appendFormat:@"Group %02d\tComponent %d\t%d\n", (i * 7) % 40, i, round];
+            double before = age();
+            tell(project, strlen(project), text.UTF8String, strlen(text.UTF8String));
+            [window().contentView layoutSubtreeIfNeeded];
+            fprintf(stderr, "sections %d %.1f ms\n", arg(2).intValue + round, age() - before);
+        }
+    } else if ([what isEqual:@"type"]) {
+        for (NSUInteger i = 1; i < w.count; i++) {
+            for (NSUInteger c = 0; c < w[i].length; c++) key([w[i] substringWithRange:NSMakeRange(c, 1)], 0, 0);
+            if (i + 1 < w.count) key(@" ", 49, 0);
+        }
     } else if ([what isEqual:@"tree"]) {
         tree(window().contentView.superview, 0, arg(1).intValue);
     } else if ([what isEqual:@"pids"]) {
@@ -225,17 +254,6 @@ static void run(NSString *line) {
                 [any respondsToSelector:@selector(_gpuProcessIdentifier)] ? any._gpuProcessIdentifier : 0,
                 [any respondsToSelector:@selector(_networkProcessIdentifier)] ? any._networkProcessIdentifier : 0);
     } else if ([what isEqual:@"quit"]) [NSApp terminate:nil];
-}
-
-// Milliseconds since the process was started.
-static double age(void) {
-    struct kinfo_proc p;
-    size_t n = sizeof p;
-    int mib[4] = {CTL_KERN, KERN_PROC, KERN_PROC_PID, getpid()};
-    sysctl(mib, 4, &p, &n, NULL, 0);
-    struct timeval now, t = p.kp_proc.p_starttime;
-    gettimeofday(&now, NULL);
-    return (now.tv_sec - t.tv_sec) * 1000.0 + (now.tv_usec - t.tv_usec) / 1000.0;
 }
 
 static void time_launch(void) {

@@ -11,6 +11,8 @@ void post(NSString *line);
 NSString *text_of(const uint8_t *bytes, size_t len);
 // Starts the server unless a start is under way.
 void start_server(void);
+// Starts it if it does not answer, and says so with `kServerGone`.
+void check_server(void);
 void add_menus(void);
 
 extern NSString *g_state;  // ~/.easel
@@ -31,6 +33,7 @@ extern NSString *g_active;              // The one on screen.
 // A part of a project's canvas.
 @interface EaselSection : NSObject
 @property (nonatomic, copy) NSString *group, *title;
+@property (nonatomic) NSInteger designs;
 @end
 
 extern NSArray<EaselProject *> *g_projects;
@@ -38,9 +41,11 @@ extern NSString *g_problem;         // Why they cannot be listed, or empty.
 extern NSString *g_server_problem;  // Why the server did not start, or empty.
 extern NSNotificationName const kProjectsChanged;
 extern NSNotificationName const kTabsChanged;
+extern NSNotificationName const kSectionsChanged;
 extern NSNotificationName const kServerChanged;
+extern NSNotificationName const kServerGone;
 EaselProject *project_of(NSString *ident);
-// The sections of a project that has a tab.
+// The sections of a project that was on screen. A new array only when they changed.
 NSArray<EaselSection *> *sections_of(NSString *ident);
 
 // ---- parts.m: small views used in more than one place
@@ -53,9 +58,26 @@ EaselLabel *label(NSFont *font, NSColor *color);
 NSView *message_view(NSString *symbol, NSString *title, NSString *text, NSString *command);
 NSColor *ground(void);  // The canvas page's own colour.
 
+// A row of a list: a symbol, a title with perhaps a quiet line below it, and a count at the end.
+@interface EaselCell : NSTableCellView
+@property (nonatomic, readonly) EaselLabel *below;
+@property (nonatomic, readonly) NSTextField *count;
+- (instancetype)initHeading;
+- (instancetype)initWithSymbol:(NSString *)symbol twoLines:(BOOL)two;  // The symbol is its identifier too.
+- (void)show:(NSString *)title below:(NSString *)below count:(NSInteger)count means:(NSString *)means;
+@end
+
+@interface EaselList : NSTableView
+@end
+void point_at_rows(NSTableView *list);
+NSScrollView *scroll_of(NSView *document);
+
 // ---- the window and what is in it
 
 @interface EaselSidebar : NSViewController
+@end
+
+@interface EaselSections : NSViewController
 @end
 
 @interface EaselTabs : NSSegmentedControl
@@ -73,7 +95,7 @@ NSColor *ground(void);  // The canvas page's own colour.
 @end
 
 void go_to_section(NSString *title);  // On the canvas on screen.
-CGFloat sidebar_width(void);          // 0 while it is hidden.
+CGFloat side_widths(void);            // Of the sidebar and the section list, while they are open.
 void point_at_controls(NSWindow *window);
 NSString *js_string(NSString *s);
 
@@ -85,9 +107,9 @@ NSString *js_string(NSString *s);
 - (void)load;
 - (void)show:(NSString *)ident path:(NSString *)path;
 - (void)goToSection:(NSString *)title;
-- (void)coverLeft:(CGFloat)left top:(CGFloat)top;
+- (void)cover:(NSEdgeInsets)by;  // Tells the page how much of it lies under something.
 - (void)drop;
 @end
 
-// Answers a page's `snap` or `snaps` message: takes the picture, writes it and tells the page.
-void snap(WKWebView *view, NSDictionary *message);
+// Answers a page's `snaps` message: takes the pictures, writes them and tells the page.
+void snaps(WKWebView *view, NSDictionary *message);

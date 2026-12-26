@@ -81,12 +81,14 @@ test "launch opens the last tabs that still exist" {
     assert t.show("") is .Nothing && t.active == HOME
 }
 
-test "the sidebar is remembered as it was left" {
+test "the lists are remembered as they were left" {
     let s = with_tabs("a")
     let _ = s.hear("sidebar hidden")
     assert !s.session().sidebar
     let _ = s.hear("sidebar shown")
-    assert s.session().sidebar
+    assert s.session().sidebar && !s.session().sections
+    let _ = s.hear("sections shown")
+    assert s.session().sections
 }
 
 test "a server that failed says why" {
@@ -118,6 +120,6 @@ test "only comments that are open count" {
 }
 
 test "sections come with their group, when they have one" {
-    assert section_lines("{\"title\":\"T\",\"sections\":[{\"title\":\"Buttons\",\"group\":\"Kit\",\"columns\":[[\"a\"]]},{\"title\":\"Rest\",\"columns\":[]}]}")? == "Kit\tButtons\n\tRest\n"
+    assert section_lines("{\"title\":\"T\",\"sections\":[{\"title\":\"Buttons\",\"group\":\"Kit\",\"columns\":[[\"a\",\"b\"],[\"c\"]]},{\"title\":\"Rest\",\"columns\":[]}]}")? == "Kit\tButtons\t3\n\tRest\t0\n"
     assert section_lines("{}")? == ""
 }

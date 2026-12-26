@@ -4,6 +4,7 @@ import { existsSync, readFileSync, utimesSync } from "node:fs";
 import { readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
+import { ResolverFactory } from "oxc-resolver";
 import { STATE } from "./paths.ts";
 
 export type Wanted = Record<string, { names: string[]; whole: boolean }>;
@@ -40,6 +41,7 @@ export class Libraries {
   #folder = "";
   #building: Promise<void> | null = null;
   #missing: Wanted = {};
+  readonly #resolver = new ResolverFactory({ conditionNames: ["browser", "import", "module", "development", "default"], mainFields: ["browser", "module", "main"], extensions: [".mjs", ".js", ".cjs", ".json"] });
 
   constructor(settings: Omit<LibraryBuild, "folder" | "wanted">, lockfile: string, ownFiles: string[], onRebuilt: () => void) {
     this.#settings = settings;
@@ -54,14 +56,14 @@ export class Libraries {
 
   /** The library, once it is built with these names in it. */
   async get(name: string, names: string[], whole: boolean): Promise<Library | null> {
-    if (!this.#has(name, names, whole)) {
+    // Shared code names modules that are no package here, such as Node's own. A build takes seconds and would not find them.
+    if (!this.#has(name, names, whole) && this.#exists(name)) {
       const missing = (this.#missing[name] ??= { names: [], whole: false });
       missing.names.push(...names);
       missing.whole ||= whole;
       // Several files are compiled at once, and each may miss something: wait a moment and build for all of them.
       this.#building ??= new Promise((resolve) => setTimeout(resolve, 30)).then(() => this.#build()).finally(() => { this.#building = null; });
       await this.#building;
-      if (!this.#has(name, names, whole)) return this.#index.libraries[name] ?? null;
     }
     return this.#index.libraries[name] ?? null;
   }
@@ -81,19 +83,25 @@ export class Libraries {
     return library !== undefined && (library.whole || (!whole && names.every((wanted) => library.names.includes(wanted))));
   }
 
+  #exists(name: string): boolean {
+    if (name in this.#index.libraries) return true;
+    return this.#settings.from.some((folder) => /\.[cm]?js$/.test(this.#resolver.sync(folder, name).path ?? ""));
+  }
+
   async #build() {
     const wanted: Wanted = Object.fromEntries(Object.entries(this.#index.libraries).map(([name, { names, whole }]) => [name, { names, whole }]));
     for (const [name, { names, whole }] of Object.entries(this.#missing)) wanted[name] = { names: [...new Set([...(wanted[name]?.names ?? []), ...names])], whole: whole || (wanted[name]?.whole ?? false) };
     this.#missing = {};
     const first = this.#folder === "";
-    const folder = path.join(STATE, "libraries", this.#lock, createHash("sha256").update(JSON.stringify(wanted)).digest("hex").slice(0, 12));
+    const folder = path.join(STATE, "libraries", this.#lock, createHash("sha256").update(JSON.stringify(Object.entries(wanted).map(([name, { names, whole }]) => [name, whole, [...names].sort()]).sort())).digest("hex").slice(0, 12));
     if (!existsSync(path.join(folder, "index.json"))) {
       const build: LibraryBuild = { ...this.#settings, scan: first ? this.#settings.scan : [], folder, wanted };
       await run(process.execPath, [path.join(import.meta.dirname, "build-libraries.ts"), JSON.stringify(build)], { maxBuffer: 1e8 });
     }
     await writeFile(path.join(STATE, "libraries", this.#lock, "latest"), path.basename(folder));
+    const before = this.#folder;
     this.#open(path.basename(folder));
-    if (!first) this.#onRebuilt();
+    if (!first && this.#folder !== before) this.#onRebuilt();
   }
 
   #open(name: string) {

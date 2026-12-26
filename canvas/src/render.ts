@@ -79,8 +79,12 @@ async function drawAlone(pages: Pages, { job, url, width, height, path, png }: J
   return { error };
 }
 
-/** Two frames: one for a change to reach the design, one for it to be drawn. */
-const onScreen = () => new Promise<void>((resolve) => { requestAnimationFrame(() => requestAnimationFrame(() => resolve())); });
+const DRAWN_MS = 60;
+/** Two frames: one for a change to reach the design, one for it to be drawn. A page nobody sees may get none, and then a moment has to do. */
+const onScreen = () => new Promise<void>((resolve) => {
+  setTimeout(resolve, DRAWN_MS);
+  requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
+});
 
 let viewSize = "";
 async function size(frame: HTMLIFrameElement, width: number, height: number) {

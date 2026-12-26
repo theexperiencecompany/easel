@@ -3,7 +3,7 @@ import { mkdirSync } from "node:fs";
 import path from "node:path";
 import type { Hub } from "./events.ts";
 import { type Frame, type Project, pictureFile, readCanvas, UserError } from "./projects.ts";
-import { GALLERY, galleryItem, type Workspaces } from "./workspace.ts";
+import { GALLERY, galleryItems, type Workspaces } from "./workspace.ts";
 
 export const RENDERER = "renderer";
 export const COVER = "cover";
@@ -78,8 +78,12 @@ export class Pictures {
   stopped() {
     if (this.#hub.has(RENDERER)) return;
     for (const { finish } of this.#asked.splice(0)) finish("The Easel app closed before it took this picture");
-    this.#seen.clear();
+    // What the person is looking at stays, for when it is back.
     this.#current = null;
+  }
+
+  started() {
+    this.#next();
   }
 
   #next() {
@@ -122,30 +126,23 @@ export class Pictures {
     const file = pictureFile(project, frame);
     mkdirSync(path.dirname(file), { recursive: true });
     const workspace = this.#workspaces.open(project.root);
-    const items = [];
-    const results: Results = {};
-    if (settings.component) {
-      for (const each of job.wanted) {
-        // One component that is gone must not take the others with it.
-        const item = await galleryItem(workspace, each.frame, each.settings).catch((error: unknown) => { results[each.frame] = { error: error instanceof Error ? error.message : String(error) }; return null; });
-        if (item) items.push({ ...item, path: pictureFile(each.project, each.frame) });
-      }
-      if (items.length === 0) return this.finished(job.id, results);
-      this.#broken.set(job.id, results);
-    }
+    const drawn = await galleryItems(workspace, job.wanted.flatMap(({ frame: name, settings: { component } }) => (component ? [{ frame: name, component }] : [])));
+    // One component that is gone must not take the others with it.
+    const broken: Results = Object.fromEntries(drawn.flatMap((item) => ("error" in item ? [[item.frame, { error: item.error ?? "" }]] : [])));
+    const items = drawn.flatMap((item) => ("error" in item ? [] : [{ ...item, path: pictureFile(project, item.frame) }]));
+    if (drawn.length > 0 && items.length === 0) return this.finished(job.id, broken);
+    this.#broken = broken;
     const url = frame === COVER ? `/canvas/${project.id}?cover` : `/frame/${project.id}/${settings.component ? GALLERY : frame}?theme=${settings.theme}`;
     this.#hub.send(RENDERER, { job: job.id, url, frame, width: settings.width, height: settings.height, path: file, items: settings.component ? items : null, png: job.png });
     setTimeout(() => this.#fail(job, `No picture after ${TIMEOUT_MS / 1000} s`), TIMEOUT_MS).unref();
   }
 
-  /** Frames of a job that could not even be sent. */
-  readonly #broken = new Map<string, Results>();
+  /** Frames of the current job that could not even be sent. */
+  #broken: Results = {};
 
   /** The renderer's answer, with what was never sent added. */
   answered(id: string, results: Results) {
-    const broken = this.#broken.get(id);
-    this.#broken.delete(id);
-    this.finished(id, { ...results, ...broken });
+    this.finished(id, { ...results, ...this.#broken });
   }
 }
 

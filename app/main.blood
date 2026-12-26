@@ -34,7 +34,7 @@ priv fn app() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Clock, Native } {
     s.restore(last_session(dir))
     let _ = s.show(asked_for(dir))
     show_tabs(s)
-    Native.window(if s.sidebar { 1 } else { 0 })
+    Native.window(if s.sidebar { 1 } else { 0 }, if s.sections { 1 } else { 0 })
     Native.render()
 
     let saved = ""
@@ -68,7 +68,7 @@ priv fn show_tabs(s: State) needs { std.sys.Fs, Native } {
     Native.tabs(std.text.join(s.tabs, "\n"), s.active)
 }
 
-/// Lists what is on the canvas on screen under its project in the sidebar. An unreadable canvas
+/// Lists the sections of the canvas on screen. An unreadable canvas
 /// lists nothing: its page says what is wrong.
 priv fn show_sections(s: State) needs { std.sys.Fs, Native } {
     let .Some(i) = s.project(s.active) else { return }
@@ -132,12 +132,20 @@ pub fn count_open(text: str) -> u64 fails { std.json.Bad } {
     n
 }
 
-/// A line for each section of a `canvas.json`: its group, or nothing, and its title.
+/// A line for each section of a `canvas.json`: its group, or nothing, its title, and how many designs it has.
 pub fn section_lines(text: str) -> str fails { std.json.Bad } {
     let out = ""
     let .Some(list) = std.json.Cursor.new(text).opt_field("sections")? else { return out }
     while list.next_elem()? is .Some(one) {
-        out.push("${plain(one.opt_str("group")? ?? "")}\t${plain(one.str_or("title", "")?)}\n")
+        let designs: u64 = 0
+        if one.opt_field("columns")? is .Some(all) {
+            let columns = all
+            while columns.next_elem()? is .Some(column) {
+                let frames = column
+                while frames.next_elem()? is .Some(_) { designs += 1 }
+            }
+        }
+        out.push("${plain(one.opt_str("group")? ?? "")}\t${plain(one.str_or("title", "")?)}\t$designs\n")
     }
     out
 }

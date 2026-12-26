@@ -10,7 +10,7 @@ import type { Annotation } from "agentation";
 import { Comments } from "./comments.ts";
 import { makeCatalog } from "./catalog.ts";
 import { Hub, isOwnPage } from "./events.ts";
-import { Freshness } from "./freshness.ts";
+import { Freshness, type Picture } from "./freshness.ts";
 import { HOME, ORIGIN, PORT } from "./paths.ts";
 import { COVER, Pictures, RENDERER, type Result } from "./pictures.ts";
 import { changedAt, getProject, type Project, pictureFile, readCanvas, sourceFile, UserError, watchProject } from "./projects.ts";
@@ -40,6 +40,7 @@ const missing = new Map<string, Map<string, Set<string>>>();
 const coverTimers = new Map<string, NodeJS.Timeout>();
 const freshness = new Map<string, Freshness>();
 const openCanvases = new Set<string>();
+const taken = new Map<string, { type: "taken"; pictures: Record<string, Picture | null>; failed: Record<string, string> }>();
 let lastRequest = Date.now();
 let quiet: NodeJS.Timeout | undefined;
 
@@ -280,9 +281,16 @@ function pictureTaken(project: Project, name: string, result: Result, png: boole
   const frame = readCanvas(project).frames[name];
   if (!frame) return;
   freshnessOf(project).took(name, frame, open(project).compiler.parts(sourceFile(project, name, frame)), result, png);
-  if ("error" in result) return hub.send(project.id, { type: "failed", frame: name, error: result.error });
-  hub.send(project.id, { type: "picture", frame: name, picture: freshnessOf(project).picture(name) });
-  coverSoon(project);
+  const news = taken.get(project.id) ?? { type: "taken" as const, pictures: {}, failed: {} };
+  if ("error" in result) news.failed[name] = result.error;
+  else news.pictures[name] = freshnessOf(project).picture(name);
+  // Pictures come many at a time, and one message is one redraw.
+  if (!taken.has(project.id)) queueMicrotask(() => {
+    taken.delete(project.id);
+    hub.send(project.id, news);
+    coverSoon(project);
+  });
+  taken.set(project.id, news);
 }
 
 /** The home page's picture of a project, once its canvas has stopped changing. */
@@ -364,7 +372,10 @@ function file(res: ServerResponse, name: string, forever = false) {
 }
 
 hub.attach(http, (topic) => {
-  if (topic === RENDERER) return () => pictures.stopped();
+  if (topic === RENDERER) {
+    pictures.started();
+    return () => pictures.stopped();
+  }
   if (topic.startsWith("code-")) return () => {};
   try {
     return watchCanvas(getProject(topic));

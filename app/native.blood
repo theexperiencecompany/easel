@@ -13,8 +13,8 @@ pub extern service Native {
     fn sections(project: [u8], rows: [u8]) = "easel_sections"
     /// The open projects, one id per line, and which is on screen: an id, or `home`.
     fn tabs(ids: [u8], active: [u8]) = "easel_tabs"
-    /// Opens the window.
-    fn window(sidebar: u32) = "easel_window"
+    /// Opens the window, with the list of projects and that of sections open or not.
+    fn window(sidebar: u32, sections: u32) = "easel_window"
     fn quit() = "easel_quit"
     /// Why the server did not start, or nothing once it runs.
     fn server_problem(text: [u8]) = "easel_server_problem"

@@ -4,8 +4,7 @@ import type { Canvas, Picture } from "./layout.ts";
 
 type Event =
   | { type: "canvas"; canvas: Canvas }
-  | { type: "picture"; frame: string; picture: Picture }
-  | { type: "failed"; frame: string; error: string }
+  | { type: "taken"; pictures: Record<string, Picture>; failed: Record<string, string> }
   | { type: "stale"; frames: string[] }
   | { type: "missing"; missing: Canvas["missing"] }
   | { type: "waiting"; waiting: boolean }
@@ -38,8 +37,12 @@ export function useProject(id: string, follow: boolean) {
       const event = message as Event;
       switch (event.type) {
         case "canvas": return setCanvas(event.canvas);
-        case "failed": return setCanvas((canvas) => canvas && { ...canvas, failed: { ...canvas.failed, [event.frame]: event.error }, stale: canvas.stale.filter((name) => name !== event.frame) });
-        case "picture": return setCanvas((canvas) => canvas && { ...canvas, failed: Object.fromEntries(Object.entries(canvas.failed).filter(([name]) => name !== event.frame)), pictures: { ...canvas.pictures, [event.frame]: event.picture }, stale: canvas.stale.filter((name) => name !== event.frame) });
+        case "taken": return setCanvas((canvas) => {
+          if (!canvas) return canvas;
+          const { pictures, failed } = event;
+          const others = Object.entries(canvas.failed).filter(([name]) => !(name in pictures));
+          return { ...canvas, pictures: { ...canvas.pictures, ...pictures }, failed: { ...Object.fromEntries(others), ...failed }, stale: canvas.stale.filter((name) => !(name in pictures) && !(name in failed)) };
+        });
         case "stale": return setCanvas((canvas) => canvas && { ...canvas, stale: [...new Set([...canvas.stale, ...event.frames])] });
         case "missing": return change({ missing: event.missing });
         case "waiting": return change({ waiting: event.waiting });

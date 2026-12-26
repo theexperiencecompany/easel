@@ -166,26 +166,17 @@ static void take(WKWebView *view, NSString *job, CGRect rect, NSArray<EaselPiece
     }];
 }
 
-static EaselPiece *piece(NSDictionary *from, NSString *y) {
-    EaselPiece *p = [EaselPiece new];
-    p.y = [from[y] doubleValue];
-    p.height = [from[@"height"] doubleValue];
-    p.path = [from[@"path"] isKindOfClass:NSString.class] ? from[@"path"] : @"";
-    return p;
-}
-
-void snap(WKWebView *view, NSDictionary *m) {
-    NSString *job = [m[@"job"] isKindOfClass:NSString.class] ? m[@"job"] : @"";
-    CGRect rect = CGRectMake([m[@"x"] doubleValue], [m[@"y"] doubleValue], [m[@"width"] doubleValue], [m[@"height"] doubleValue]);
+void snaps(WKWebView *view, NSDictionary *m) {
+    bool small = [m[@"png"] isEqual:@NO];
     NSMutableArray *pieces = [NSMutableArray new];
-    // `snaps` names its pieces from the page's top left; `snap` is one piece wherever it says.
-    if ([m[@"type"] isEqual:@"snaps"]) {
-        rect.origin = CGPointZero;
-        for (NSDictionary *one in m[@"pieces"]) {
-            EaselPiece *p = piece(one, @"y");
-            p.small = [m[@"png"] isEqual:@NO];
-            [pieces addObject:p];
-        }
-    } else [pieces addObject:piece(m, @"-")];
-    take(view, job, rect, pieces);
+    for (NSDictionary *one in [m[@"pieces"] isKindOfClass:NSArray.class] ? m[@"pieces"] : @[]) {
+        EaselPiece *p = [EaselPiece new];
+        p.y = [one[@"y"] doubleValue];
+        p.height = [one[@"height"] doubleValue];
+        p.path = [one[@"path"] isKindOfClass:NSString.class] ? one[@"path"] : @"";
+        p.small = small;
+        [pieces addObject:p];
+    }
+    NSString *job = [m[@"job"] isKindOfClass:NSString.class] ? m[@"job"] : @"";
+    take(view, job, CGRectMake(0, 0, [m[@"width"] doubleValue], [m[@"height"] doubleValue]), pieces);
 }
