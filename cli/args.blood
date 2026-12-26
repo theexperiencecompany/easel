@@ -127,8 +127,24 @@ pub enum Command {
     }
     @cli.Command(help: "Choose where frames get API data")
     Api { @cli.Command(positional: true, value_name: "sample|URL") source: str }
+    @cli.Command(help: "Read from private services, with their secrets kept in the Keychain")
+    Source { action: SourceAction }
     @cli.Command(help: "Show the project in the Easel app")
     Open
     @cli.Command(hidden: true, help: "Run the local server. Other commands start it when they need it")
     Serve
+}
+
+@derive(cli.Command)
+pub enum SourceAction {
+    @cli.Command(help: "Add a service that designs read at /source/<name>/, or change it. Asks for its secret without showing it")
+    Add {
+        @cli.Command(positional: true, help: "what designs call it, such as library") name: str
+        @cli.Command(positional: true, help: "where it is, such as https://api.example.com/v1") url: str
+        @cli.Command(help: "read the secret from the input, for when nobody can type it") secret_stdin: bool
+    }
+    @cli.Command(help: "List the services, never their secrets")
+    Ls { @cli.Command(help: "print JSON") json: bool }
+    @cli.Command(help: "Remove a service, and its secret from the Keychain")
+    Rm { @cli.Command(positional: true) name: str }
 }

@@ -1,0 +1,261 @@
+/// Private services: `/source/<name>/<path>` is passed on to one with its secret, which no page,
+/// file or log ever sees. macOS' own curl makes the connection, in a thread for each request.
+namespace easel.serve
+
+/// Marks the connections that carry what a source answers.
+const SOURCE: str = "source"
+/// Headers of a page's request that say what it wants. The others are nobody else's business.
+const ASKED: [str; 7] = ["accept", "accept-language", "range", "if-range", "if-none-match", "if-modified-since", "last-event-id"]
+/// Headers of an answer that a page may see, besides those that start with `x-`. No cookies, and nothing that changes how the browser treats Easel.
+const TOLD: [str; 14] = ["content-type", "content-range", "content-encoding", "content-language", "content-disposition", "accept-ranges", "etag", "last-modified", "cache-control", "expires", "age", "date", "retry-after", "link"]
+/// An answer opened by itself must not run as one of Easel's pages.
+const FENCE: str = "x-content-type-options: nosniff\r\ncontent-security-policy: sandbox\r\ncross-origin-resource-policy: same-origin\r\n"
+const MOST_REDIRECTS: u64 = 5
+/// A source that says nothing for this long is given up.
+const SILENT_MS: u64 = 60_000
+/// How often a quiet request looks whether the page is still there.
+const GLANCE_MS: u64 = 500
+
+struct Fetch {
+    client: u64
+    name: str
+    url: str
+    /// Only the head of the answer is wanted.
+    head: bool
+    headers: Vec<str>
+}
+
+struct Fetch.Job {
+    fetch: Fetch
+    keychain: Option<str>
+    out: std.os.Fd
+}
+
+/// Why a source gave no answer, for the page.
+struct Lost { message: str }
+
+fn Server.read_source(mut s: Server, i: u64, r: Request) needs { std.sys.Fs } fails { Refused } {
+    if r.method != "GET" && r.method != "HEAD" {
+        s.answer(i, 405, JSON, "allow: GET, HEAD\r\n", std.json.encode(Refusal { error: "Designs can only read from a source, with GET or HEAD" }))
+        return
+    }
+    let name = r.part(1)
+    let source = easel.core.source(s.state, name) catch { easel.core.Problem { message, .. } => fail refused(404, message) }
+    for part in r.parts { for step in part.replace("\\", "/").split("/") { if step == ".." { fail refused(400, "An address of a source cannot have .. in it") } } }
+    let target = r.head.split(" ")[1].clone()
+    let start = "/$SOURCE/$name"
+    if !target.starts_with(start) { fail refused(404, "Not found") }
+    let url = std.url.parse("${source.url}${target[start.len()..]}") catch { std.Malformed { .. } => fail refused(400, "This is not an address of source \"$name\"") }
+    // What follows the name must not lead to another place than the source itself.
+    if !url.href().starts_with(source.url) { fail refused(400, "This is not an address of source \"$name\"") }
+    let headers: Vec<str> = []
+    for line in r.head.split("\r\n") { if is_one_of(std.text.ascii_lower_str(line[..line.find(":") ?? 0].clone()).clone(), ASKED) { headers.push(line.clone()) } }
+    s.to_fetch.push(Fetch { client: s.net.token(i), name, url: url.href(), head: r.method == "HEAD", headers })
+}
+
+fn Server.start_fetch(mut s: Server, wanted: Fetch, keychain: Option<str>, mut threads: Vec<std.sys.Thread<()>>) needs { std.sys.Unix, std.sys.Threads, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Clock, std.sys.Stdio } {
+    let i = s.net.find(wanted.client) ?? return
+    let started = try fetch_apart(wanted, keychain)
+    match move started {
+        .Ok(pair) => {
+            let (fd, thread) = move pair
+            threads.push_linear(move thread)
+            let at = s.adopt(move fd, .Upstream) ?? { s.refuse(i, refused(502, "Too much is going on at once")); return }
+            s.net.list[at].peer = wanted.client
+            s.net.list[at].topic = SOURCE
+            s.net.list[at].bodiless = wanted.head
+        }
+        .Err(e) => s.refuse(i, refused(502, "Easel could not ask source \"${wanted.name}\": ${std.sys.IoKind.message(e.kind)}"))
+    }
+}
+
+/// Starts the request. A whole HTTP answer comes out of the returned socket, and closing that ends the request.
+priv fn fetch_apart(fetch: Fetch, keychain: Option<str>) -> (std.os.Fd, std.sys.Thread<()>) needs { std.sys.Unix, std.sys.Threads, std.sys.Net, std.sys.Process, std.sys.Clock } fails { std.sys.IoError } {
+    let (mine, theirs) = std.sys.Unix.pair()?
+    let job = Fetch.Job { fetch: fetch.clone(), keychain: keychain.clone(), out: move theirs }
+    let started = std.sys.Thread.spawn(move job, std.sys.Thread.Options { name: .Some("easel source"), stack_bytes: .Some(524_288) }, { move job => run_fetch(move job) })
+    match move started {
+        .Ok(thread) => (move mine, move thread)
+        .Err(failed) => {
+            std.sys.Net.close_quiet(move mine)
+            let std.sys.Thread.SpawnError { arg, error } = move failed
+            let Fetch.Job { out, .. } = move arg
+            std.sys.Net.close_quiet(move out)
+            fail error
+        }
+    }
+}
+
+priv fn run_fetch(move job: Fetch.Job) needs { std.sys.Net, std.sys.Process, std.sys.Clock } {
+    let Fetch.Job { fetch, keychain, out } = move job
+    defer std.sys.Net.close_quiet(move out)
+    fetch_source(fetch, keychain, out) catch {
+        Lost { message } => {
+            let body = std.json.encode(Refusal { error: "Source \"${fetch.name}\": $message" })
+            std.sys.Net.send(out, "HTTP/1.1 502 Bad Gateway\r\ncontent-type: $JSON\r\ncontent-length: ${body.len()}\r\n\r\n$body") ?? ()
+        }
+        // The page is gone, so nobody needs to know.
+        std.sys.IoError { .. } => return
+    }
+}
+
+priv fn fetch_source(fetch: Fetch, keychain: Option<str>, out: std.os.Fd) needs { std.sys.Net, std.sys.Process, std.sys.Clock } fails { Lost, std.sys.IoError } {
+    let secret = easel.core.secret_of(fetch.name, keychain) catch {
+        easel.core.Problem { message, .. } => fail Lost { message }
+        std.sys.IoError { kind, .. } => fail Lost { message: "the Keychain did not answer: ${std.sys.IoKind.message(kind)}" }
+    }
+    let url = fetch.url.clone()
+    for _ in 0..MOST_REDIRECTS + 1 {
+        let next = ask_source(fetch, url, secret, out)? ?? return
+        let from = std.url.parse(url) catch { std.Malformed { .. } => fail Lost { message: "a redirect that makes no sense" } }
+        let to = from.resolve(next) catch { std.Malformed { .. } => fail Lost { message: "it redirects to something that is not an address" } }
+        // The secret is for one place only.
+        if to.origin() != from.origin() { fail Lost { message: "it redirects to ${to.origin()}. Easel does not follow that, since the secret is not for there" } }
+        url = to.href()
+    }
+    fail Lost { message: "it redirects in circles" }
+}
+
+/// Text in quotes, as curl's settings have it.
+priv fn quoted(text: str) -> str { "\"${text.replace("\\", "\\\\").replace("\"", "\\\"")}\"" }
+
+/// What curl is told, on its input: anyone on this Mac can read what a command was started with.
+priv fn settings(fetch: Fetch, url: str, secret: Option<str>) -> str {
+    let lines: Vec<str> = ["silent", "show-error", "include", "no-buffer", "globoff", "http1.1", "connect-timeout = 10", "user-agent = \"Easel\"", "proto = \"=${if url.starts_with("https:") { "https" } else { "http" }}\"", "url = ${quoted(url)}"]
+    let text = std.text.join(lines, "\n")
+    if fetch.head { text.push("\nhead") }
+    for h in fetch.headers { text.push("\nheader = ${quoted(h)}") }
+    if secret is .Some(key) { text.push("\nheader = ${quoted("Authorization: Bearer $key")}") }
+    text.push("\n")
+    text
+}
+
+@derive(Copy)
+enum Part { More, End, Gone }
+
+/// Waits for the next bytes, for as long as the page does.
+priv fn next_part(mut child: std.sys.IoChild, mut into: std.bytes.Bytes, out: std.os.Fd) -> Part needs { std.sys.Net, std.sys.Clock } fails { Lost, std.sys.IoError } {
+    let since = std.sys.Clock.now()
+    loop {
+        let got = try child.read_stdout_within(mut into, GLANCE_MS * MILLI)
+        match got {
+            .Ok(count) => return if count > 0 { .More } else { .End },
+            .Err(e) => { if !(e.kind is .TimedOut) { fail e } }
+        }
+        // Nothing is ever sent this way, so news from there is that nobody listens any more.
+        std.sys.Net.set_nonblocking(out, true)?
+        let news = std.bytes.Bytes.new()
+        let heard = try std.sys.Net.recv_upto(out, mut news, 1)
+        std.sys.Net.set_nonblocking(out, false)?
+        if heard is .Ok(_) || heard is .Err(e) && !(e.kind is .WouldBlock) { return .Gone }
+        if std.sys.Clock.now() - since > SILENT_MS * MILLI { fail Lost { message: "it said nothing for ${SILENT_MS / 1000} seconds" } }
+    }
+}
+
+/// Asks once, and writes the answer to `out` as it comes. Returns where to ask instead, if it says so.
+priv fn ask_source(fetch: Fetch, url: str, secret: Option<str>, out: std.os.Fd) -> Option<str> needs { std.sys.Net, std.sys.Process, std.sys.Clock } fails { Lost, std.sys.IoError } {
+    let cmd = std.sys.command("/usr/bin/curl")
+    // Without the person's own settings, and without variables that make curl write down keys or go through someone else.
+    for a in ["-q", "--config", "-"] { std.sys.arg(mut cmd, a) }
+    cmd.env = .Some(["PATH=/usr/bin:/bin"])
+    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped()) catch { std.sys.IoError { kind, .. } => fail Lost { message: "curl did not start: ${std.sys.IoKind.message(kind)}" } }
+    child.write_all(settings(fetch, url, secret)) catch { e => { child.abort(); fail e } }
+    child.close_stdin()
+    let passed: Passed = pass_answer(mut child, out) catch {
+        Lost { message } => .Lost(message)
+        // The page went, or curl did.
+        std.sys.IoError { .. } => .Done
+    }
+    match passed {
+        .Next { to } => { child.abort(); .Some(to) }
+        .Done => { child.abort(); .None }
+        .Lost { why } => { child.abort(); fail Lost { message: why } }
+        .Silent => {
+            let said = child.close()?
+            let why = said.stderr.trim()
+            fail Lost { message: if why.starts_with("curl: (") { why[(why.find(")") ?? 0) + 1..].trim() } else { "it did not answer" } }
+        }
+    }
+}
+
+enum Passed {
+    /// All that can be written is.
+    Done
+    /// It says to ask at another address.
+    Next { to: str }
+    /// It ended without an answer.
+    Silent
+    Lost { why: str }
+}
+
+priv fn pass_answer(mut child: std.sys.IoChild, out: std.os.Fd) -> Passed needs { std.sys.Net, std.sys.Clock } fails { Lost, std.sys.IoError } {
+    let got = std.bytes.Bytes.new()
+    let head = ""
+    loop {
+        let end = std.text.from_utf8_lossy(got.view_range(0, std.num.min(got.len(), LARGEST_HEAD))).find("\r\n\r\n") ?? {
+            if got.len() > LARGEST_HEAD { fail Lost { message: "the head of its answer is too long" } }
+            match next_part(mut child, mut got, out)? {
+                .More => continue
+                .End => return .Silent
+                .Gone => return .Done
+            }
+        }
+        head = std.text.from_utf8_lossy(got.view_range(0, end))
+        got.consume(end + 4)
+        // One that starts with 1 only says that the answer is on its way.
+        if !status_of(head).starts_with("1") { break }
+    }
+    let status = status_of(head)
+    let (told, length, location) = answer_head(head)
+    if is_one_of(status, ["301", "302", "303", "307", "308"]) && !location.is_empty() { return .Next(location) }
+    let bare = status == "204" || status == "304"
+    let chunked = length.is_empty() && !bare
+    std.sys.Net.send(out, "HTTP/1.1 $status ${reason(std.num.parse_u64(status) ?? 0)}\r\n${told}${if chunked { "transfer-encoding: chunked\r\n" } else if bare { "" } else { "content-length: $length\r\n" }}${FENCE}\r\n")?
+    loop {
+        if got.len() > 0 {
+            if chunked { std.sys.Net.send(out, "${hex(got.len())}\r\n")? }
+            std.sys.Net.send(out, got)?
+            if chunked { std.sys.Net.send(out, "\r\n")? }
+            got.clear()
+        }
+        match next_part(mut child, mut got, out)? {
+            .More => {}
+            .Gone => return .Done
+            .End => break
+        }
+    }
+    // Only a whole answer gets its end. One that broke off must not look complete.
+    let went_well = child.wait_within(5_000 * MILLI)? == .Some(.Code(0))
+    if chunked && went_well { std.sys.Net.send(out, "0\r\n\r\n")? }
+    .Done
+}
+
+priv fn status_of(head: str) -> str { head.split("\r\n")[0].split(" ").get_cloned(1) ?? "" }
+
+/// The headers of an answer that a page gets, its length, and where it redirects to.
+fn answer_head(head: str) -> (str, str, str) {
+    let told = ""
+    let length = ""
+    let location = ""
+    for line in head.split("\r\n") {
+        let colon = line.find(":") ?? continue
+        let name = std.text.ascii_lower_str(line[..colon].clone()).clone()
+        let value = line[colon + 1..].trim()
+        if name == "content-length" { length = value } else if name == "location" { location = value } else if is_one_of(name, TOLD) || name.starts_with("x-") && name != "x-content-type-options" { told.push("$name: $value\r\n") }
+    }
+    (told, length, location)
+}
+
+fn hex(n: u64) -> str {
+    let out = easel.core.HEX[n % 16..n % 16 + 1].clone()
+    let left = n / 16
+    while left > 0 {
+        out = "${easel.core.HEX[left % 16..left % 16 + 1]}$out"
+        left /= 16
+    }
+    out
+}
+
+test "chunk lengths" {
+    assert hex(0) == "0" && hex(15) == "f" && hex(16) == "10" && hex(262_144) == "40000"
+}

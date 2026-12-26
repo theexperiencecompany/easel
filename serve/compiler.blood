@@ -136,7 +136,7 @@ fn Server.compiler_gone(mut s: Server, why: str) {
 /// Ends the compiler if nobody uses it. It goes when its news connection does.
 fn Server.rest_compiler(mut s: Server) needs { std.sys.Clock, std.sys.Poll, std.sys.Net, std.sys.Stdio } {
     if !(s.compiler.phase is .Awake) { return }
-    for c in s.net.list { if c.role is .Upstream | .Ask { s.after(s.compiler.rest_ms, .Sleep); return } }
+    for c in s.net.list { if c.role is .Ask || c.role is .Upstream && c.topic != SOURCE { s.after(s.compiler.rest_ms, .Sleep); return } }
     for i in 0..s.net.list.len() { if s.net.list[i].role is .News { s.net.close(i) } }
     s.compiler.phase = .Asleep
     s.compiler.watching = []
@@ -212,7 +212,7 @@ fn Server.end_ask(mut s: Server, i: u64) {
     }
 }
 
-/// Passes on what the compiler answers to a page, as it comes.
+/// Passes on what the compiler or a source answers to a page, as it comes.
 fn Server.pass_on(mut s: Server, i: u64) {
     let .Some(client) = s.net.find(s.net.list[i].peer) else {
         s.net.list[i].closing = true
@@ -229,7 +229,7 @@ fn Server.pass_on(mut s: Server, i: u64) {
             s.net.list[client].out.push_str(line)
             s.net.list[client].out.push_str("\r\n")
         }
-        if head.starts_with("HTTP/1.1 304") || head.starts_with("HTTP/1.1 204") { s.net.list[i].length = .Some(0) }
+        if s.net.list[i].bodiless || head.starts_with("HTTP/1.1 304") || head.starts_with("HTTP/1.1 204") { s.net.list[i].length = .Some(0) }
         s.net.list[client].out.push_str(if s.net.list[client].last { "connection: close\r\n\r\n" } else { "connection: keep-alive\r\n\r\n" })
         s.net.list[i].got.consume(end + 4)
         s.net.list[i].headed = true
@@ -252,10 +252,10 @@ fn Server.pass_on(mut s: Server, i: u64) {
     }
 }
 
-/// The compiler closed a connection that carried an answer to a page.
+/// The compiler or a source closed a connection that carried an answer to a page.
 fn Server.end_pass(mut s: Server, i: u64) {
     let .Some(client) = s.net.find(s.net.list[i].peer) else { return }
-    if !s.net.list[i].headed { s.refuse(client, refused(502, "The compiler stopped. Reload the page")) } else if s.net.list[i].length.is_none() && s.net.list[i].tail == "0\r\n\r\n" { s.finish(client) } else { s.net.list[client].closing = true }
+    if !s.net.list[i].headed { s.refuse(client, refused(502, if s.net.list[i].topic == SOURCE { "The source broke off" } else { "The compiler stopped. Reload the page" })) } else if s.net.list[i].length.is_none() && s.net.list[i].tail == "0\r\n\r\n" { s.finish(client) } else { s.net.list[client].closing = true }
 }
 
 @derive(std.Json)

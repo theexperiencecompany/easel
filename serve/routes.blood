@@ -22,10 +22,10 @@ struct Request {
     range: str = ""
 }
 
-priv fn Request.part(r: Request, i: u64) -> str { r.parts.get_cloned(i) ?? "" }
+fn Request.part(r: Request, i: u64) -> str { r.parts.get_cloned(i) ?? "" }
 
 /// Queues an answer and is ready for the next request.
-priv fn Server.answer(mut s: Server, i: u64, status: u64, kind: str, headers: str, body: [u8]) {
+fn Server.answer(mut s: Server, i: u64, status: u64, kind: str, headers: str, body: [u8]) {
     let how = if s.net.list[i].last { "close" } else { "keep-alive" }
     let length = if status == 204 { "" } else { "content-length: ${body.len}\r\n" }
     s.net.list[i].out.push_str("HTTP/1.1 $status ${reason(status)}\r\ncontent-type: $kind\r\n$headers${length}connection: $how\r\n\r\n")
@@ -33,7 +33,7 @@ priv fn Server.answer(mut s: Server, i: u64, status: u64, kind: str, headers: st
     s.finish(i)
 }
 
-priv fn reason(status: u64) -> str {
+fn reason(status: u64) -> str {
     match status {
         200 => "OK"
         201 => "Created"
@@ -74,6 +74,8 @@ struct Head {
     target: str = ""
     host: str = ""
     origin: str = ""
+    /// Where the page that asks is from, as the browser says it.
+    site: str = ""
     length: u64 = 0
     chunked: bool = false
     last: bool = false
@@ -95,6 +97,7 @@ fn read_head(text: str) -> Option<Head> {
         match std.text.ascii_lower_str(lines[i][..colon].clone()).clone() {
             "host" => { h.host = value }
             "origin" => { h.origin = value }
+            "sec-fetch-site" => { h.site = value }
             "content-length" => { h.length = std.num.parse_u64(value) catch { std.Malformed { .. } | std.Overflow { .. } => return .None } }
             "transfer-encoding" => { h.chunked = true }
             "connection" => { if std.text.ascii_lower_str(value) == "close" { h.last = true } }
@@ -143,7 +146,7 @@ fn Server.read_requests(mut s: Server, i: u64) needs { std.sys.Fs, std.sys.Clock
         s.net.list[i].last = h.last
         s.net.list[i].busy = true
         s.last_request = std.sys.Clock.now()
-        if !is_own(h.host, h.origin) { s.refuse(i, refused(403, "Easel only answers its own pages and commands on this Mac")) } else if !h.socket_key.is_empty() { s.join(i, r, h.socket_key) } else {
+        if !is_own(h, s.origin) { s.refuse(i, refused(403, "Easel only answers its own pages and commands on this Mac")) } else if !h.socket_key.is_empty() { s.join(i, r, h.socket_key) } else {
             s.route(i, r) catch { Refused { status, message } => s.refuse(i, refused(status, message)) }
         }
     }
@@ -155,19 +158,19 @@ priv fn Server.give_up(mut s: Server, i: u64, why: str) {
     s.refuse(i, refused(400, why))
 }
 
-priv fn is_local(host: str) -> bool {
-    let name = host[..host.find(":") ?? host.len()].clone()
-    let port = host[std.num.min(name.len() + 1, host.len())..].clone()
-    (name == "127.0.0.1" || name == "localhost") && (host.len() == name.len() || is_number(port))
+/// Any site a person visits can reach a server on this Mac, and would read their private sources
+/// through it. So only Easel's own pages and commands are answered: under its own address, since a
+/// site can give this Mac a name of its own, and from no other page, also not one on another port.
+fn is_own(h: Head, origin: str) -> bool {
+    let port = origin[origin.rfind(":") ?? 0..].clone()
+    let known = ["127.0.0.1$port", "localhost$port"]
+    is_one_of(h.host, known) && (h.origin.is_empty() || h.origin.starts_with("http://") && is_one_of(h.origin[7..].clone(), known)) && (h.site.is_empty() || h.site == "same-origin" || h.site == "none")
 }
 
-priv fn is_number(text: str) -> bool {
-    for i in 0..text.len() { if text.byte(i) < '0' || text.byte(i) > '9' { return false } }
-    !text.is_empty()
+fn is_one_of(text: str, all: [str]) -> bool {
+    for each in all { if each == text { return true } }
+    false
 }
-
-/// Other sites can reach a server on this Mac too, so only requests from Easel's own pages and commands count.
-fn is_own(host: str, origin: str) -> bool { is_local(host) && (origin.is_empty() || is_local(if origin.starts_with("http://") { origin[7..].clone() } else { origin.clone() })) }
 
 priv fn parts_of(path: str) -> Vec<str> {
     let out: Vec<str> = []
@@ -194,6 +197,7 @@ priv fn Server.route(mut s: Server, i: u64, r: Request) needs { std.sys.Fs, std.
             let at = s.project(r.part(1))?
             s.stream_file(i, r, "${s.open[at].project.dir()}/${easel.core.MEDIA_FOLDER}/${last_part(r.part(2))}")?
         }
+        "source" => s.read_source(i, r)?
         "small" => {
             let at = s.project(r.part(1))?
             s.answer(i, 200, "application/octet-stream", "cache-control: no-store\r\n", small_pictures(s.shots(at), read_body<Names>(r)?.names))

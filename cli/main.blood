@@ -7,6 +7,7 @@ const SECOND: u64 = 1_000_000_000
 const MOST_VARIATIONS: u64 = 50
 /// How long the app may take to open before a picture is given up on.
 const APP_SECONDS: u64 = 30
+const LONGEST_INPUT: u64 = 65_536
 
 struct Context {
     state: str
@@ -106,8 +107,51 @@ priv fn await_comments(id: str, minutes: Option<u64>) -> Option<Vec<easel.core.C
     }
 }
 
+@derive(std.Json)
+struct ListedSource {
+    name: str
+    url: str
+    secret: bool
+}
+
+priv fn sources(state: str, action: SourceAction) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Tty } fails { easel.core.Problem, std.sys.IoError } {
+    match action {
+        .Add { name, url, secret_stdin } => {
+            // Before anyone types a secret for nothing.
+            easel.core.check_source_name(name)?
+            let _ = easel.core.check_source_url(url)?
+            let secret = read_secret(name, secret_stdin)?
+            easel.core.add_source(state, easel.core.Source { name: name.clone(), url: url.clone() }, secret)?
+            print("${if secret.is_empty() { "Added $name, without a secret" } else { "Added $name. Its secret is in the Keychain" }}.\nDesigns read it at /source/$name/...\n")?
+        }
+        .Ls { json } => {
+            let all: Vec<ListedSource> = []
+            for s in easel.core.sources(state)? { all.push(ListedSource { name: s.name.clone(), url: s.url.clone(), secret: easel.core.has_secret(s.name)? }) }
+            if json { print("${std.json.encode(all)}\n")? } else if all.is_empty() { print("No sources. Add one with: easel source add library https://api.example.com/v1\n")? }
+            if !json { for s in all { print("/source/${s.name}/  ${s.url}${if s.secret { "" } else { "  no secret" }}\n")? } }
+        }
+        .Rm { name } => {
+            easel.core.remove_source(state, name)?
+            print("Removed $name, and its secret from the Keychain\n")?
+        }
+    }
+}
+
+/// The secret, typed without being shown, or from the input. Never from the command line, which others can read.
+priv fn read_secret(name: str, piped: bool) -> str needs { std.sys.Stdio, std.sys.Tty } fails { easel.core.Problem, std.sys.IoError } {
+    let typed = if piped { std.sys.Stdio.read_all_bytes(LONGEST_INPUT)? } else {
+        std.sys.Tty.prompt_no_echo("Secret for $name (it is not shown; just press Enter if it needs none): ", LONGEST_INPUT) catch {
+            std.sys.IoError { kind, .. } if kind == .UnexpectedEof || kind == .Other(std.os.EINTR) => fail easel.core.problem("Nothing was saved."),
+            std.sys.IoError { kind: .Invalid, .. } => fail easel.core.problem("That is too long for a secret. Nothing was saved."),
+            _ => fail easel.core.misuse("Nobody can type the secret here. A person runs this in a terminal, or give it on the input: ... | easel source add $name <url> --secret-stdin"),
+        }
+    }
+    defer typed.zeroize()
+    std.text.from_utf8_lossy(typed).trim()
+}
+
 priv fn run(a: Args) -> u8
-    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Unix, std.sys.Poll, std.sys.Net, std.sys.Random, std.sys.Threads, std.os.Libc, http.Client }
+    needs { std.sys.Tty, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Unix, std.sys.Poll, std.sys.Net, std.sys.Random, std.sys.Threads, std.os.Libc, http.Client }
     fails { easel.core.Problem, std.sys.IoError, std.Malformed, http.ClientError } {
     if a.command is .Serve { return easel.serve.serve()? }
     if a.command is .Guide {
@@ -282,6 +326,7 @@ priv fn run(a: Args) -> u8
             let l = c.choose()?.edit { l => l.api = if source.ends_with("/") { source[..source.len() - 1].clone() } else { source.clone() } }?
             print("Frames now get data from ${l.api}\n")?
         }
+        .Source { action } => sources(c.state, action)?
         .Open => {
             let p = c.choose()?
             p.show(c.state)?

@@ -4,30 +4,25 @@ namespace easel.cli
 const GUIDE: str = """
 Easel puts designs made of this codebase's real React components on a canvas.
 A person looks, tries them and comments. You write the files and fix what they say.
+Run every command from inside the codebase. They start all they need by themselves.
+
+THE LOOP
 
 1. Make a project, once per idea:
      easel new "Todo sidebar"
-2. Add frames. Say where relative to other frames, there are no coordinates:
-     easel add v1                          right of the last frame
-     easel add v2 --after v1 --copy v1     a variation, starting from v1's file
-     easel add v2-phone --under v2 --size phone
-     easel add empty error --section "States"
-   One section for each thing you compare, its variations inside, and --group for
-   the feature it belongs to. easel section renames, describes and moves them.
-   Screens that lead to each other are a flow. It lays itself out, with arrows:
-     easel flow "Sign in" login home --size desktop
-     easel add signup --section "Sign in" --size desktop
-     easel link login signup --label "No account"     a branch
-   When only props change, use --component instead of writing a file:
-     easel add done --component src/TodoItem.tsx --props '{"completed": true}'
-     easel add a b c --component src/TodoItem.tsx     three made-up looks
-   Every component of a folder, or of the whole codebase, in one go:
-     easel catalog src/features/todo --variations 4
+2. Add a frame for each version. The command prints the file to edit:
+     easel add v1
+     easel add v2 --copy v1
 3. Edit .easel/<project>/<frame>.tsx. Its default export is a component with no
    props. Import components exactly as the app does, and never redraw one that
-   exists. Saving updates the canvas at once.
+   exists:
+     import { TodoItem } from "@/features/todo/components/TodoItem";
+     export default function V1() {
+       return <TodoItem title="Water the plants" completed />;
+     }
+   Saving updates the canvas at once. There is nothing to build or restart.
 4. Look at your work before anyone else does, and fix what is wrong:
-     easel shot v2          prints the picture's path. Open the picture.
+     easel shot v1 v2       prints each picture's path. Open the pictures.
    A frame that fails prints its error instead.
 5. Show it, once:
      easel open
@@ -42,13 +37,70 @@ A person looks, tries them and comments. You write the files and fix what they s
 8. Always go back to 6. Comments arrive one at a time while the person looks, so
    you are finished only when they tell you so.
 
-Lost your place? This prints every comment still open: easel comments
+WHERE THINGS GO
 
-Real data: frames get sample data. Describe it in .easel/<project>/data.ts, or
-use a running API with: easel api http://localhost:8000
+Say where a frame goes relative to others. There are no coordinates:
+     easel add v3 --after v1            also --before, and --under for below it
+     easel add v1-phone --under v1 --size phone
+     easel add empty error --section "States"
+One section for each thing you compare, its variations inside, and --group for
+the feature it belongs to. easel section renames, describes and moves them.
+Screens that lead to each other are a flow. It lays itself out, with arrows:
+     easel flow "Sign in" login home --size desktop
+     easel add signup --section "Sign in" --size desktop
+     easel link login signup --label "No account"       a branch
+See where everything is: easel layout
+Change or remove: easel set v1 --size 720x400 --theme light, easel move, easel rm
 
-See where everything is: easel layout, or easel layout --section "States"
+COMPONENTS WITHOUT WRITING A FILE
+
+     easel add done --component src/TodoItem.tsx --props '{"completed": true}'
+     easel add a b c --component src/TodoItem.tsx       three made-up looks
+     easel catalog src/features/todo --variations 4     every one of a folder
+
+IMAGES AND VIDEOS
+
+One frame each, copied into the project, as large as they are up to 480 wide:
+     easel add --media ~/clips/*.mp4 --section "Clips"
+     easel add intro --media intro.mov --label "Second cut" --size 720
+     easel add --media '/source/library/clips/12.mp4'   from a source, see below
+A video plays when the person presses play in it. They comment on it as on a design.
+
+DATA
+
+Calls to the app's own API get sample data. Describe it in
+.easel/<project>/data.ts, or use a running API: easel api http://localhost:8000
+easel shot names the calls that have no sample yet.
+
+To read a private service, add it as a source, once per machine:
+     easel source add library https://api.example.com/v1
+It asks for the service's secret, so let the person run it. Never ask them for the
+secret yourself, and never put one in a file: Easel keeps it in the Keychain and
+adds it on the way out, as "Authorization: Bearer ...". Designs then read
+/source/library/<path>, and can only read. This one refreshes every minute:
+     import { useEffect, useState } from "react";
+     export default function Clips() {
+       const [clips, setClips] = useState([]);
+       useEffect(() => {
+         const read = async () => {
+           const answer = await fetch("/source/library/clips");
+           if (answer.ok) setClips(await answer.json());
+         };
+         read();
+         const timer = setInterval(read, 60_000);
+         return () => clearInterval(timer);
+       }, []);
+       return clips.map((clip) => (
+         <video key={clip.id} src={`/source/library/clips/$${clip.id}.mp4`} controls />
+       ));
+     }
+When a source fails, the frame says so and why.
+
+GOOD TO KNOW
+
+Lost your place? Every comment still open: easel comments
 Several projects in one worktree: add -p <project>, or set EASEL_PROJECT.
 Nothing in .easel/ is committed. Move a design you keep into the app yourself.
+Every command and flag: easel --help, easel add --help
 
 """

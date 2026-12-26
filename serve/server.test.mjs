@@ -3,11 +3,12 @@
 //   blood build easel.cli.main -o build/easel && node --test serve/server.test.mjs
 // The renderer is a stand-in that takes no pictures. Pages are stand-ins that load no code by themselves.
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { appendFileSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, utimesSync, writeFileSync } from "node:fs";
-import { get, request } from "node:http";
+import { createServer as createService, get, request } from "node:http";
 import { createServer } from "node:net";
+import { networkInterfaces } from "node:os";
 import { dirname, join } from "node:path";
 import { after, afterEach, before, test as nodeTest } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -23,6 +24,10 @@ const id = "p-aaaaaa";
 const dir = join(root, ".easel/p");
 const key = createHash("sha256").update(root).digest("hex").slice(0, 8);
 const REST_MS = 2500;
+/** A keychain of its own, so the person's is never touched. */
+const keychain = join(tmp, "test.keychain");
+const security = (...args) => execFileSync("/usr/bin/security", args, { stdio: "ignore" });
+const easel = (args, input) => execFileSync(bin, args, { cwd: tmp, input, encoding: "utf8", env: { ...process.env, EASEL_DIR: state, EASEL_KEYCHAIN: keychain } });
 const test = (name, run) => nodeTest(name, { timeout: 90_000 }, run);
 let port;
 let server;
@@ -37,7 +42,7 @@ const writeCanvas = (more = {}) => put(canvasFile, `${JSON.stringify({ title: "P
 
 async function start() {
   const log = openSync(join(tmp, "server.log"), "a");
-  server = spawn(bin, ["serve"], { cwd: tmp, env: { ...process.env, EASEL_DIR: state, EASEL_PORT: String(port), EASEL_REST_MS: String(REST_MS) }, stdio: ["ignore", log, log] });
+  server = spawn(bin, ["serve"], { cwd: tmp, env: { ...process.env, EASEL_DIR: state, EASEL_PORT: String(port), EASEL_REST_MS: String(REST_MS), EASEL_KEYCHAIN: keychain }, stdio: ["ignore", log, log] });
   for (let i = 0; i < 200; i++) {
     if (await fetch(url("/api/health")).then((r) => r.ok, () => false)) return;
     await sleep(25);
@@ -57,7 +62,13 @@ async function ask(address, { method = "GET", body, headers = {} } = {}) {
 }
 const post = (address, body = {}) => ask(address, { method: "POST", body });
 /** Headers that fetch does not allow to set. */
-const raw = (path, headers) => new Promise((done, fail) => { get({ port, host: "127.0.0.1", path, headers, agent: false }, (r) => { r.resume(); done(r.statusCode); }).on("error", fail); });
+const rawAnswer = (path, headers = {}, method = "GET") => new Promise((done, fail) => {
+  request({ port, host: "127.0.0.1", path, headers, method, agent: false }, (r) => {
+    let body = "";
+    r.setEncoding("utf8").on("data", (part) => { body += part; }).on("error", fail).on("end", () => done({ status: r.statusCode, headers: r.headers, body }));
+  }).on("error", fail).end();
+});
+const raw = async (path, headers) => (await rawAnswer(path, headers)).status;
 
 /** Listens to a topic, and waits for messages by type. */
 async function page(topic) {
@@ -97,6 +108,9 @@ afterEach(async () => { for (const socket of open) await new Promise((done) => {
 before(async () => {
   rmSync(tmp, { recursive: true, force: true });
   mkdirSync(join(state, "projects"), { recursive: true });
+  security("create-keychain", "-p", "test", keychain);
+  security("unlock-keychain", "-p", "test", keychain);
+  security("set-keychain-settings", keychain);
   writeFileSync(join(state, "home"), home);
   writeFileSync(join(state, "node"), process.execPath);
   writeFileSync(join(state, `projects/${id}.json`), JSON.stringify({ id, root, slug: "p" }));
@@ -116,6 +130,7 @@ before(async () => {
 });
 after(async () => {
   await stop();
+  security("delete-keychain", keychain);
   if (!process.env.EASEL_KEEP) rmSync(tmp, { recursive: true, force: true });
 });
 
@@ -123,7 +138,19 @@ test("only Easel's own pages and commands are answered", async () => {
   assert.deepEqual((await ask(url("/api/health"))).body, { ok: true });
   assert.equal(await raw("/api/health", { host: "evil.com" }), 403);
   assert.equal(await raw("/api/health", { origin: "http://evil.com" }), 403);
-  assert.equal(await raw("/api/health", { origin: "http://localhost:3000", host: `localhost:${port}` }), 200);
+  const own = `127.0.0.1:${port}`;
+  for (const headers of [{ origin: `http://${own}` }, { host: `localhost:${port}`, origin: `http://localhost:${port}` }, { "sec-fetch-site": "same-origin" }, { "sec-fetch-site": "none" }]) assert.equal(await raw("/api/health", headers), 200, JSON.stringify(headers));
+  // A site can name this Mac as it likes, and any other page here is not Easel's either.
+  for (const headers of [{ host: "evil.com" }, { host: `evil.com:${port}` }, { host: "127.0.0.1" }, { host: "127.0.0.1:1" }, { host: `127.0.0.1.evil.com:${port}` },
+    { origin: "http://localhost:3000" }, { origin: "http://127.0.0.1" }, { origin: `https://${own}` }, { origin: "null" }, { origin: `http://${own}.evil.com` },
+    { "sec-fetch-site": "cross-site" }, { "sec-fetch-site": "same-site" }]) {
+    for (const path of ["/api/health", "/source/library/items", `/canvas/${id}`]) assert.equal(await raw(path, headers), 403, `${path} ${JSON.stringify(headers)}`);
+  }
+  // Only this Mac can connect at all.
+  for (const { address, internal, family } of Object.values(networkInterfaces()).flat()) {
+    if (internal || family !== "IPv4") continue;
+    await assert.rejects(new Promise((done, fail) => get({ host: address, port, path: "/api/health", timeout: 2000 }, done).on("error", fail).on("timeout", function () { this.destroy(new Error("silent")); })), address);
+  }
   const socket = new WebSocket(`ws://127.0.0.1:${port}/events/${id}`, { origin: "http://evil.com" });
   assert.equal(await new Promise((done) => { socket.once("open", () => done("open")); socket.once("error", () => done("refused")); }), "refused");
 });
@@ -367,6 +394,141 @@ test("an image or video has a page of its own, and streams in parts, without the
   await canvas.close();
   writeCanvas();
 });
+
+const SECRET = 'k3y-"quoted"\\\\-of-the-library';
+/** A stand-in for a private service, that remembers what it was asked. */
+async function service(run) {
+  const asks = [];
+  const film = Buffer.alloc(3_000_000, "film");
+  let elsewhere;
+  let sent = 0;
+  let left = false;
+  const answer = (req, res) => {
+    asks.push({ method: req.method, url: req.url, headers: req.headers });
+    if (req.headers.authorization !== `Bearer ${SECRET}`) { res.writeHead(401, { "content-type": "application/json", "www-authenticate": "Bearer" }); return res.end('{"error":"Who are you?"}'); }
+    const path = req.url.replace(/^\/v1/, "");
+    if (path.startsWith("/items")) { res.writeHead(200, { "content-type": "application/json", "set-cookie": "session=1", "x-total": "2", "access-control-allow-origin": "*", "clear-site-data": '"*"', etag: '"a"' }); return res.end('[{"id":1},{"id":2}]'); }
+    if (path === "/film") {
+      const [, from, to] = /bytes=(\d+)-(\d*)/.exec(req.headers.range ?? "") ?? [];
+      const part = from === undefined ? film : film.subarray(+from, to ? +to + 1 : undefined);
+      res.writeHead(from === undefined ? 200 : 206, { "content-type": "video/mp4", "accept-ranges": "bytes", "content-length": part.length, ...(from !== undefined && { "content-range": `bytes ${from}-${+from + part.length - 1}/${film.length}` }) });
+      return res.end(req.method === "HEAD" ? undefined : part);
+    }
+    if (path === "/same") return res.writeHead(req.headers["if-none-match"] === '"a"' ? 304 : 200, { etag: '"a"' }).end();
+    if (path === "/slow") { res.writeHead(200, { "content-type": "text/plain" }); res.write("one "); return setTimeout(() => res.end("two"), 400); }
+    if (path === "/broken") { res.writeHead(200, { "content-type": "text/plain" }); res.write("half"); return setTimeout(() => res.destroy(), 100); }
+    if (path === "/endless") { res.writeHead(200, { "content-type": "video/mp4" }); res.on("close", () => { left = true; }); const more = () => { while (!res.destroyed && res.write(film.subarray(0, 65_536))) sent += 65_536; }; res.on("drain", more); return more(); }
+    if (path === "/quiet") { res.on("close", () => { left = true; }); return; }
+    if (path === "/moved") return res.writeHead(302, { location: "items?moved=1" }).end();
+    if (path === "/away") return res.writeHead(302, { location: `http://127.0.0.1:${elsewhere.address().port}/items` }).end();
+    if (path === "/round") return res.writeHead(302, { location: "/v1/round" }).end();
+    res.writeHead(404, { "content-type": "application/json" });
+    res.end('{"error":"No such item"}');
+  };
+  const listen = (handler) => new Promise((done) => { const s = createService(handler).listen(0, "127.0.0.1", () => done(s)); });
+  const main = await listen(answer);
+  const stolen = [];
+  elsewhere = await listen((req, res) => { stolen.push(req.headers); res.end("[]"); });
+  try {
+    await run({ at: `http://127.0.0.1:${main.address().port}/v1`, asks, stolen, film, sent: () => sent, left: () => left, forget: () => { left = false; } });
+  } finally {
+    for (const s of [main, elsewhere]) { s.closeAllConnections(); s.close(); }
+  }
+}
+const until = async (what, fits) => { for (let i = 0; i < 100; i++) { if (fits()) return; await sleep(50); } assert.fail(what); };
+
+test("a source is read with its secret, which nobody else ever sees", () => service(async ({ at, asks, stolen, film }) => {
+  const said = easel(["source", "add", "library", at, "--secret-stdin"], `${SECRET}\n`);
+  assert.match(said, /\/source\/library\//);
+  const items = await ask(url("/source/library/items?of=me&q=a%20b"));
+  assert.deepEqual([items.status, items.body], [200, [{ id: 1 }, { id: 2 }]]);
+  assert.equal(asks.at(-1).url, "/v1/items?of=me&q=a%20b");
+  for (const gone of ["set-cookie", "access-control-allow-origin", "clear-site-data"]) assert.equal(items.headers.get(gone), null, gone);
+  assert.deepEqual(["x-total", "etag", "content-type", "content-security-policy", "x-content-type-options"].map((h) => items.headers.get(h)), ["2", '"a"', "application/json", "sandbox", "nosniff"]);
+  // What the browser knows about the page and the person stays here.
+  await ask(url("/source/library/items"), { headers: { cookie: "a=b", authorization: "Bearer mine", referer: url("/"), "x-other": "1", accept: "application/json" } });
+  assert.deepEqual(["cookie", "referer", "x-other", "accept", "authorization"].map((h) => asks.at(-1).headers[h]), [undefined, undefined, undefined, "application/json", `Bearer ${SECRET}`]);
+
+  const whole = await fetch(url("/source/library/film"));
+  assert.ok(Buffer.from(await whole.arrayBuffer()).equals(film));
+  const part = await fetch(url("/source/library/film"), { headers: { range: "bytes=1000001-1500000" } });
+  assert.deepEqual([part.status, part.headers.get("content-range"), part.headers.get("accept-ranges")], [206, "bytes 1000001-1500000/3000000", "bytes"]);
+  assert.ok(Buffer.from(await part.arrayBuffer()).equals(film.subarray(1_000_001, 1_500_001)));
+  const head = await rawAnswer("/source/library/film", {}, "HEAD");
+  assert.deepEqual([head.status, head.headers["content-length"], head.body, asks.at(-1).method], [200, "3000000", "", "HEAD"]);
+  assert.equal((await rawAnswer("/source/library/same", { "if-none-match": '"a"' })).status, 304);
+
+  const before = asks.length;
+  for (const method of ["POST", "PUT", "DELETE", "PATCH", "OPTIONS"]) assert.equal((await ask(url("/source/library/items"), { method })).status, 405, method);
+  for (const path of ["/source/library/%2e%2e/secret", "/source/library/a/..%2f..%2fsecret", "/source/library/../../secret", "/source/library/%5c..%5cx"]) assert.equal(await raw(path), 400, path);
+  assert.equal(await raw("/source/librarian/items"), 404);
+  assert.equal(await raw("/source/library.evil.com/items"), 404);
+  assert.equal(asks.length, before, "none of these reached the service");
+
+  assert.deepEqual((await ask(url("/source/library/moved"))).body, [{ id: 1 }, { id: 2 }]);
+  const away = await ask(url("/source/library/away"));
+  assert.equal(away.status, 502);
+  assert.match(away.body.error, /"library".*redirects to http:\/\/127/);
+  assert.match((await ask(url("/source/library/round"))).body.error, /in circles/);
+  assert.deepEqual(stolen, [], "nothing went to the other host");
+
+  // The secret is in the keychain and nowhere else.
+  assert.doesNotMatch(said, /k3y/);
+  assert.deepEqual(JSON.parse(easel(["source", "ls", "--json"])), [{ name: "library", url: at, secret: true }]);
+  assert.deepEqual(JSON.parse(readFileSync(join(state, "sources.json"), "utf8")), { library: { url: at } });
+  assert.throws(() => execFileSync("grep", ["-rlE", `k3y-|${Buffer.from("k3y-").toString("hex")}`, state, join(tmp, "server.log")]), { status: 1 });
+}));
+
+test("a source streams as it comes, and stops when the page is gone", () => service(async ({ at, sent, left, forget }) => {
+  easel(["source", "add", "library", at, "--secret-stdin"], SECRET);
+  const start = performance.now();
+  const slow = (await fetch(url("/source/library/slow"))).body.getReader();
+  assert.equal(new TextDecoder().decode((await slow.read()).value), "one ");
+  assert.ok(performance.now() - start < 390, "the first part did not wait for the second");
+  assert.equal(new TextDecoder().decode((await slow.read()).value), "two");
+  assert.equal((await slow.read()).done, true);
+  await assert.rejects(fetch(url("/source/library/broken")).then((r) => r.text()), "half an answer must not look whole");
+
+  const leave = new AbortController();
+  await fetch(url("/source/library/endless"), { signal: leave.signal });
+  await sleep(1000);
+  const held = sent();
+  await sleep(500);
+  assert.equal(sent(), held, "a page that does not read does not fill the server");
+  assert.ok(held < 20_000_000, `${held} bytes were taken in`);
+  assert.equal(await raw("/api/health"), 200);
+  leave.abort();
+  await until("the endless one was not ended", left);
+  forget();
+  const quiet = new AbortController();
+  const waiting = fetch(url("/source/library/quiet"), { signal: quiet.signal }).catch(() => {});
+  await sleep(300);
+  quiet.abort();
+  await waiting;
+  await until("the quiet one was not ended", left);
+}));
+
+test("a source that fails says why, and a changed one never mixes old and new", () => service(async ({ at, asks }) => {
+  easel(["source", "add", "library", at, "--secret-stdin"], "wrong-key");
+  const wrong = await ask(url("/source/library/items"));
+  assert.deepEqual([wrong.status, wrong.body, wrong.headers.get("www-authenticate")], [401, { error: "Who are you?" }, null]);
+  easel(["source", "add", "library", at, "--secret-stdin"], "");
+  assert.equal((await ask(url("/source/library/items"))).status, 401);
+  assert.equal(asks.at(-1).headers.authorization, undefined, "the old secret is gone");
+  easel(["source", "add", "library", "http://127.0.0.1:9", "--secret-stdin"], SECRET);
+  const off = await ask(url("/source/library/items"));
+  assert.equal(off.status, 502);
+  assert.match(off.body.error, /^Source "library": /);
+  assert.doesNotMatch(JSON.stringify(off.body), /k3y/);
+  // One that was written into the file by hand has to be as safe as one that was added.
+  put(join(state, "sources.json"), '{"library":{"url":"http://example.com"}}');
+  assert.match((await ask(url("/source/library/items"))).body.error, /https/);
+  easel(["source", "add", "library", at, "--secret-stdin"], SECRET);
+  easel(["source", "rm", "library"]);
+  assert.equal((await ask(url("/source/library/items"))).status, 404);
+  assert.throws(() => security("find-generic-password", "-s", "easel", "-a", "library", keychain));
+  assert.throws(() => easel(["source", "add", "plain", "http://example.com", "--secret-stdin"], SECRET), /https/);
+}));
 
 test("shot without the app is a 503, and an unknown frame a 404", async () => {
   assert.equal((await post(api("/shot"), { frames: ["design"] })).status, 503);

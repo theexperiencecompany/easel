@@ -24,17 +24,30 @@
 
   // Calls still on their way, so a picture is not taken of a loading state.
   let calls = 0;
-  const { send } = XMLHttpRequest.prototype;
+  const { open, send } = XMLHttpRequest.prototype;
+  const asked = new WeakMap();
+  XMLHttpRequest.prototype.open = function (...call) {
+    asked.set(this, call[1]);
+    return open.apply(this, call);
+  };
   XMLHttpRequest.prototype.send = function (...body) {
     calls++;
     this.addEventListener("loadend", () => calls--, { once: true });
+    this.addEventListener("load", () => heardFrom(asked.get(this), this.status), { once: true });
+    this.addEventListener("error", () => heardFrom(asked.get(this), 0), { once: true });
     return send.apply(this, body);
   };
   const { fetch } = window;
   window.fetch = async (...request) => {
     calls++;
+    const address = request[0]?.url ?? request[0];
     try {
-      return await fetch(...request);
+      const answer = await fetch(...request);
+      heardFrom(address, answer.status, answer);
+      return answer;
+    } catch (error) {
+      if (error?.name !== "AbortError") heardFrom(address, 0);
+      throw error;
     } finally {
       calls--;
     }
@@ -44,16 +57,46 @@
   __EASEL__.accepted = new Set();
 
   let failed = false;
-  const show = (text) => {
-    failed = true;
+  /** What broke the design itself, and the sources that did not answer it. */
+  let broken = "";
+  const silent = new Map();
+  const say = () => {
+    const text = [...silent.values(), broken].filter(Boolean).join("\n\n");
+    failed = text !== "";
+    document.getElementById("easel-error")?.remove();
+    if (!failed) return tell({ type: "ready" });
     const box = document.createElement("pre");
     box.id = "easel-error";
     box.style.cssText = "position:fixed;inset:0;z-index:2147483647;margin:0;padding:24px;overflow:auto;background:#2a1214;color:#ffd9d9;font:13px/1.5 ui-monospace,monospace;white-space:pre-wrap;overflow-wrap:anywhere";
     box.textContent = text;
-    document.getElementById("easel-error")?.remove();
     document.documentElement.append(box);
     tell({ type: "error", text });
   };
+  const show = (text) => {
+    broken = text;
+    say();
+  };
+  // A design whose source fails is often just empty, so the frame says what is wrong until the source answers again.
+  async function heardFrom(address, status, answer) {
+    const { origin, pathname } = URL.parse(address, location.href) ?? {};
+    if (origin !== location.origin || !pathname.startsWith("/source/")) return;
+    if (status > 0 && status < 400) {
+      if (!silent.delete(pathname)) return;
+    } else {
+      const said = await answer?.clone().json().catch(() => null);
+      const why = typeof said?.error === "string" ? `: ${said.error}` : "";
+      silent.set(pathname, `${pathname} ${status ? `answered ${status}` : "did not answer"}${why}`);
+    }
+    say();
+  }
+  // Images and videos only say that they failed. One that is not there shows as such, and designs often have something in its place.
+  addEventListener("error", async ({ target }) => {
+    const address = target instanceof HTMLImageElement || target instanceof HTMLMediaElement ? target.currentSrc || target.src : target instanceof HTMLSourceElement ? target.src : "";
+    if (!address || !URL.parse(address, location.href)?.pathname.startsWith("/source/")) return;
+    const answer = await fetch(address, { headers: { range: "bytes=0-0" } }).catch(() => null);
+    if (answer?.status !== 404) heardFrom(address, answer?.status ?? 0, answer);
+  }, true);
+
   // Only the app's own files help: library lines and the server's address are noise.
   const readable = (error) => {
     const lines = String(error?.stack ?? error).split("\n");
@@ -71,7 +114,7 @@
     const missing = performance.getEntriesByType("resource").filter(({ responseStatus }) => responseStatus >= 400).map(({ name }) => name);
     show((await response.json()).error ?? ["The design did not load, but every file it imports compiles.", ...missing].join("\n"));
   };
-  addEventListener("error", (event) => { if (event.error && !failed && !__EASEL__.draw) __EASEL__.crashed(event.error); });
+  addEventListener("error", (event) => { if (event.error && !broken && !__EASEL__.draw) __EASEL__.crashed(event.error); });
 
   const listen = () => {
     const socket = new WebSocket(`ws://${location.host}/events/code-${__EASEL__.code}`);

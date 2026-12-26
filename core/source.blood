@@ -1,0 +1,152 @@
+/// Private services that designs read through Easel's server. What each is called and where it is
+/// lies in `sources.json`, and its secret in the macOS Keychain only.
+namespace easel.core
+
+/// A private service. Designs read it at `/source/<name>/`.
+@derive(Eq)
+pub struct Source {
+    pub name: str
+    pub url: str
+}
+
+@derive(std.Json)
+struct SavedSource { url: str }
+
+/// What the items in the Keychain are filed under.
+const SERVICE: str = "easel"
+/// The Keychain's command reads lines of at most 4096 bytes, and the secret is written in hex.
+const LONGEST_SECRET: u64 = 1800
+pub const HEX: str = "0123456789abcdef"
+/// What the Keychain's command ends with when it has no such item.
+const NO_ITEM: u8 = 44
+
+pub fn sources_file(state: str) -> str { "$state/sources.json" }
+
+pub fn sources(state: str) -> Vec<Source> needs { std.sys.Fs } fails { Problem } {
+    let file = sources_file(state)
+    let text = std.sys.Fs.read_text(file) catch {
+        std.sys.IoError { kind: .NotFound, .. } => return [],
+        _ => fail problem("Cannot read $file"),
+    }
+    let saved = std.json.decode<Map<str, SavedSource>>(text) catch { std.json.Bad { expected, .. } => fail problem("$file is not what Easel expects: $expected") }
+    let out: Vec<Source> = []
+    for (name, s) in saved.entries() { out.push(Source { name: name.clone(), url: s.url.clone() }) }
+    out.sort_by_key { s => s.name.clone() }
+    out
+}
+
+pub fn source(state: str, name: str) -> Source needs { std.sys.Fs } fails { Problem } {
+    let all = sources(state)?
+    for s in all { if s.name == name { return Source { name: s.name.clone(), url: check_source_url(s.url)? } } }
+    fail problem("There is no source \"$name\".${did_you_mean(name, [s.name.clone() for s in all])} See them with: easel source ls")
+}
+
+priv fn save_sources(state: str, all: Vec<Source>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let saved: Map<str, SavedSource> = Map.new()
+    for s in all { saved.insert(s.name.clone(), SavedSource { url: s.url.clone() }) }
+    std.sys.Fs.write_atomic(sources_file(state), "${std.json.encode(saved)}\n")?
+}
+
+/// The address as it is kept, without a `/` at its end. A secret may only travel encrypted, or stay on this Mac.
+pub fn check_source_url(text: str) -> str fails { Problem } {
+    let url = std.url.parse(text) catch { std.Malformed { .. } => fail misuse("\"$text\" is not an address. For example: https://api.example.com/v1") }
+    if url.scheme != "https" && !(url.scheme == "http" && is_this_mac(url.host)) { fail misuse("A source needs an https address, so its secret cannot be read on the way. Only one on this Mac may be http.") }
+    if text.contains("@") || text.contains("?") || text.contains("#") || url.host.is_empty() { fail misuse("A source is a plain address such as https://api.example.com/v1, with no name, password, ? or # in it.") }
+    let kept = url.href()
+    while kept.ends_with("/") { kept = kept[..kept.len() - 1].clone() }
+    kept
+}
+
+pub fn is_this_mac(host: str) -> bool { host == "localhost" || host == "127.0.0.1" || host == "[::1]" }
+
+/// Keeps a source, in place of one with the same name. An empty secret is for a service that needs none.
+pub fn add_source(state: str, wanted: Source, secret: str) needs { std.sys.Clock, std.sys.Fs, std.sys.Env, std.sys.Process } fails { Problem, std.sys.IoError } {
+    let name = wanted.name.clone()
+    check_source_name(name)?
+    let kept = check_source_url(wanted.url)?
+    if secret.len() > LONGEST_SECRET { fail problem("This secret is ${secret.len()} bytes long. The Keychain's command takes at most $LONGEST_SECRET.") }
+    for i in 0..secret.len() { if secret.byte(i) <= ' ' || secret.byte(i) > '~' { fail problem("A secret is one line of plain characters, with no spaces. Nothing was saved.") } }
+    std.sys.Fs.make_dir_all(state)?
+    let lock = std.sys.Fs.lock_path_within(sources_file(state), std.time.seconds(LOCK_SECONDS))?
+    defer std.sys.Fs.Lock.release(move lock)
+    let others: Vec<Source> = [Source { name: s.name.clone(), url: s.url.clone() } for s in sources(state)? if s.name != name]
+    // The old address must never get the new secret, nor the new address the old one.
+    save_sources(state, others)?
+    forget_secret(name)?
+    if !secret.is_empty() { keep_secret(name, secret)? }
+    others.push(Source { name, url: kept })
+    save_sources(state, others)?
+}
+
+pub fn check_source_name(name: str) fails { Problem } { if !is_name(name) { fail misuse("\"$name\" cannot be a source's name. Use small letters, digits and dashes, such as library.") } }
+
+pub fn remove_source(state: str, name: str) needs { std.sys.Clock, std.sys.Fs, std.sys.Env, std.sys.Process } fails { Problem, std.sys.IoError } {
+    let lock = std.sys.Fs.lock_path_within(sources_file(state), std.time.seconds(LOCK_SECONDS))?
+    defer std.sys.Fs.Lock.release(move lock)
+    let _ = source(state, name)?
+    forget_secret(name)?
+    save_sources(state, [Source { name: s.name.clone(), url: s.url.clone() } for s in sources(state)? if s.name != name])?
+}
+
+/// The keychain with the secrets, when it is not the person's own. For tests.
+pub fn keychain_file() -> Option<str> needs { std.sys.Env } { std.sys.Env.var("EASEL_KEYCHAIN") }
+
+/// The Keychain's own command, about the secret of `name`.
+priv fn keychain(what: str, name: str, file: Option<str>, more: Vec<str>) -> std.sys.Output needs { std.sys.Process } fails { std.sys.IoError } {
+    let cmd = std.sys.command("/usr/bin/security")
+    for a in [what.clone(), "-s", SERVICE, "-a", name.clone()] { std.sys.arg(mut cmd, a) }
+    for a in more { std.sys.arg(mut cmd, a) }
+    if file is .Some(path) { std.sys.arg(mut cmd, path) }
+    std.sys.Process.run_status(cmd)?
+}
+
+priv fn refused_by_keychain(said: std.sys.Output) -> Problem { problem("The Keychain refused: ${said.stderr.replace("security: ", "").trim()}") }
+
+pub fn has_secret(name: str) -> bool needs { std.sys.Env, std.sys.Process } fails { Problem, std.sys.IoError } {
+    let said = keychain("find-generic-password", name, keychain_file(), [])?
+    if said.status == .Code(0) { return true }
+    if said.status == .Code(NO_ITEM) { return false }
+    fail refused_by_keychain(said)
+}
+
+/// The secret of a source, or `.None` when it has none. Only for the header of a request to it.
+pub fn secret_of(name: str, file: Option<str>) -> Option<str> needs { std.sys.Process } fails { Problem, std.sys.IoError } {
+    let said = keychain("find-generic-password", name, file, ["-w"])?
+    if said.status == .Code(0) { return .Some(said.stdout.trim()) }
+    if said.status == .Code(NO_ITEM) { return .None }
+    fail refused_by_keychain(said)
+}
+
+priv fn forget_secret(name: str) needs { std.sys.Env, std.sys.Process } fails { Problem, std.sys.IoError } {
+    let said = keychain("delete-generic-password", name, keychain_file(), [])?
+    if said.status != .Code(0) && said.status != .Code(NO_ITEM) { fail refused_by_keychain(said) }
+}
+
+/// Hands the secret over on the command's input, since anyone on this Mac can read what a command was started with.
+priv fn keep_secret(name: str, secret: str) needs { std.sys.Env, std.sys.Process } fails { Problem, std.sys.IoError } {
+    let hex = ""
+    for i in 0..secret.len() {
+        let high = secret.byte(i).to_u64() / 16
+        let low = secret.byte(i).to_u64() % 16
+        hex.push(HEX[high..high + 1])
+        hex.push(HEX[low..low + 1])
+    }
+    let cmd = std.sys.command("/usr/bin/security")
+    std.sys.arg(mut cmd, "-i")
+    let where = if keychain_file() is .Some(file) { " \"$file\"" } else { "" }
+    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped())?
+    child.write_all("add-generic-password -s $SERVICE -a $name -X $hex$where\n") catch { e => { child.abort(); fail e } }
+    child.close_stdin()
+    let said = child.close()?
+    // This command says it went well even when it did not.
+    if secret_of(name, keychain_file())? != .Some(secret.clone()) { fail refused_by_keychain(said) }
+}
+
+test "a source is https, or on this Mac" {
+    assert check_source_url("https://api.example.com/v1/")? == "https://api.example.com/v1"
+    assert check_source_url("https://API.example.com")? == "https://api.example.com"
+    assert check_source_url("http://localhost:8000/")? == "http://localhost:8000"
+    for bad in ["http://api.example.com", "http://localhost.example.com", "http://127.0.0.1.example.com", "https://me:pass@example.com", "https://example.com/?key=1", "https://example.com#x", "ftp://example.com", "file:///etc/passwd", "example.com", ""] {
+        assert (try check_source_url(bad)).is_err()
+    }
+}

@@ -18,7 +18,8 @@ async function fail() {
   // The element does not say why. Asking again does.
   const answer = await fetch(src, { headers: { range: "bytes=0-0" } }).catch(() => null);
   const said = answer && !answer.ok ? await answer.json().catch(() => null) : null;
-  const text = said?.error ?? (answer?.ok ? `This Mac cannot show ${src}` : `${src} did not load${answer ? `: ${answer.status}` : ""}`);
+  // A source has its own way to say what is wrong.
+  const text = (typeof said?.error === "string" ? said.error : null) ?? (answer?.ok ? `This Mac cannot show ${src}` : `${src} did not load${answer ? `: ${answer.status}` : ""}`);
   document.body.replaceChildren(Object.assign(document.createElement("pre"), { textContent: text }));
   tell({ type: "error", text });
 }

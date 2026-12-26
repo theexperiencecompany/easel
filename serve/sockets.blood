@@ -49,6 +49,8 @@ struct Socket {
     /// Of an answer that is passed on: whether its head went out, how long its body is, how much
     /// of that went out, and the last bytes of it.
     headed: bool = false
+    /// Only the head of an answer comes, whatever length it speaks of.
+    bodiless: bool = false
     length: Option<u64> = .None
     passed: u64 = 0
     tail: str = ""

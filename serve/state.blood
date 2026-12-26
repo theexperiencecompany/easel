@@ -88,6 +88,8 @@ struct Server {
     /// Worktrees to start watching, and the sockets their news comes from.
     to_watch: Vec<str> = []
     watched: Map<str, u64> = Map.new()
+    /// Requests to private services that are to be sent.
+    to_fetch: Vec<Fetch> = []
     /// Saved files by worktree, until the burst is over.
     saved: Map<str, Vec<str>> = Map.new()
     /// Worktrees by the key in the addresses of their code.

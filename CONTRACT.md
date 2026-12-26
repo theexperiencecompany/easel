@@ -53,12 +53,15 @@ Optional fields:
 - `home`: path of this repo, written by `install.sh`.
 - `projects/<id>.json`: `{ "id", "root", "slug" }`. `id` is `<slug>-<first 6 hex of sha256(root)>`. A project whose `canvas.json` is gone is ignored and its file deleted.
 - `shots/<id>/<frame>.png`: latest picture of a frame. `shots/<id>/cover.png`: 1280x800 picture of the canvas for the home page. Each PNG is at 2x and has three small versions beside it, `.l.jpg` at 1x, `.m.jpg` at 0.5x and `.s.jpg` at 0.125x, so a canvas with hundreds of frames stays light.
+- `sources.json`: `{ "library": { "url": "https://api.example.com/v1" } }`, private services that designs may read. Their secrets are never here: they are in the macOS Keychain, service `easel`, account the source's name. `EASEL_KEYCHAIN` is the path of another keychain, for tests.
 - `open`: the project id the app should show. Written by `easel open`, watched by the app.
 - `server.log`.
 
 ## Server
 
 `http://127.0.0.1:4777` (`EASEL_PORT` overrides). Started with `<home>/build/easel serve`, detached, by whichever of the CLI or app needs it first. It ends after ten minutes without a page or a request.
+
+It listens on 127.0.0.1 only, and refuses with `403` every request, page or WebSocket whose `Host` is not `127.0.0.1` or `localhost` with the server's own port, whose `Origin` is anything but one of those two, or whose `Sec-Fetch-Site` is not `same-origin` or `none`. Without that any website the person visits could read their sources through it.
 
 It has two halves. `serve/` is always on and does everything that is not compiling, in a few MB. The compiler (`server/src/compile-service.ts`, Node) is started on a unix socket in `$TMPDIR` when a page needs code, a catalog or a picture of a component, and ended after 60 s without a request (`EASEL_REST_MS`). `/w`, `/frame`, `/data`, `why` and `catalog` are passed on to it as they are. While it rests `serve/` hears of saves itself, names the old pictures, and wakes it only when an open page may show the saved code. It keeps what it knew in `~/.easel/cache/<key>/memory.json` and takes in what was saved meanwhile, so a page made before the rest is patched in place and what the person clicked stays. Only when that file is gone, or the packages were built anew, does the page start again.
 
@@ -77,6 +80,14 @@ It has two halves. `serve/` is always on and does everything that is not compili
 `GET /media/<id>/<file>` streams a file of the project's `media/` with its content type, and answers `Range` with `206`. A file is never held in memory as a whole.
 
 `/frame/<id>/<frame>` of a media frame is `server/runtime/media.html`, filled in by `serve/` without the compiler. It says `ready`, `size` and `error` like the page of a design. A video has controls and never starts by itself; when still it shows its first picture that is not black.
+
+`GET /source/<name>/<path>` is passed on to the source with `Authorization: Bearer <secret>`, and streams back as it comes:
+
+- `GET` and `HEAD` only, anything else is `405`. A source is https, or http on this Mac.
+- Of the page's headers only `accept`, `accept-language`, `last-event-id`, `range` and the `if-` ones go along. Of the answer's only those about its content, and `x-` ones, come back: no cookies.
+- A redirect is followed within the same origin only. To another one it is a `502`, since the secret is not for there.
+- `/usr/bin/curl` makes the connection, in a thread for each request, and gets the secret on its input. The secret is in no argument, file, log, page or error.
+- The source's own errors are passed on. Without an answer it is `502 { "error": "Source \"library\": Could not resolve host" }`. The page of a design covers the frame with that text when a `/source/` call fails, and takes it away once the same address answers. An image or video that is only missing (`404`) does not do that.
 
 Pages: `/canvas/<id>` is what the person sees. `/render` is a hidden page that draws frames for pictures.
 
