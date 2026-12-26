@@ -5,6 +5,8 @@ export type Point = { x: number; y: number };
 export type Arrow = { points: Point[]; unit: number; label?: { text: string; at: Point; room: number } };
 type Size = { width: number; height: number };
 
+/** A letter of a label, at the size it is drawn when seen from afar. */
+const LETTER = 17;
 const GAP = { layer: 200, stack: 64, /** Between arrows that run beside each other. */ lane: 32, firstLane: 48 };
 
 /**
@@ -13,7 +15,8 @@ const GAP = { layer: 200, stack: 64, /** Between arrows that run beside each oth
  * Arrows only run in the gaps between the columns, or in lanes above and below all frames, so they never cross a screen.
  */
 export function layoutFlow(names: string[], sizes: Map<string, Size>, links: Link[], labelRoom: number, unit: number): { places: Map<string, Point>; arrows: Arrow[]; width: number; height: number } {
-  const [LAYER_GAP, STACK_GAP, LANE, FIRST_LANE] = [GAP.layer, GAP.stack, GAP.lane, GAP.firstLane].map((gap) => gap * unit) as [number, number, number, number];
+  const longest = Math.max(0, ...links.map(({ label }) => label?.length ?? 0));
+  const [LAYER_GAP, STACK_GAP, LANE, FIRST_LANE] = [Math.max(GAP.layer, longest * LETTER + 80), GAP.stack, GAP.lane, GAP.firstLane].map((gap) => gap * unit) as [number, number, number, number];
   const layers = layersOf(names, links);
   const layerOf = new Map(layers.flatMap((layer, index) => layer.map((name) => [name, index] as const)));
   const isBack = ({ from, to }: Link) => (layerOf.get(to) ?? 0) <= (layerOf.get(from) ?? 0);
@@ -56,7 +59,7 @@ export function layoutFlow(names: string[], sizes: Map<string, Size>, links: Lin
     if (lane === null) {
       const turn = layerRight(from) + LAYER_GAP / 2;
       const straight = Math.abs(start.y - end.y) < 1;
-      return { unit, points: straight ? [start, end] : [start, { x: turn, y: start.y }, { x: turn, y: end.y }, end], ...text({ x: straight ? (start.x + end.x) / 2 : turn, y: straight ? start.y : end.y }, LAYER_GAP * 0.8) };
+      return { unit, points: straight ? [start, end] : [start, { x: turn, y: start.y }, { x: turn, y: end.y }, end], ...text({ x: straight ? (start.x + end.x) / 2 : turn, y: straight ? start.y : end.y }, LAYER_GAP * 0.9) };
     }
     const into = end.x - LAYER_GAP * 0.25;
     return { unit, points: [start, { x: out, y: start.y }, { x: out, y: lane }, { x: into, y: lane }, { x: into, y: end.y }, end], ...text({ x: (out + into) / 2, y: lane }, Math.max(LAYER_GAP, Math.abs(out - into) - 40 * unit)) };
