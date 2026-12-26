@@ -1,0 +1,82 @@
+<!doctype html>
+<html lang="en" class="THEME">
+<head><meta charset="utf-8"><title>FRAME</title>
+<style>
+  html, body { margin: 0; height: 100%; background: transparent; overflow: hidden; }
+  img, video, canvas { display: block; width: 100%; height: HEIGHT; object-fit: contain; }
+  pre { margin: 0; padding: 24px; background: #2a1214; color: #ffd9d9; font: 13px/1.5 ui-monospace, monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
+</style></head>
+<body>
+<script>
+// One image or video. Says the same things to the canvas as a design's page does.
+const { frame, src, still, kind } = SETTINGS;
+const tell = (message) => parent.postMessage({ easel: true, frame, ...message }, location.origin);
+const sized = (element) => new ResizeObserver(() => tell({ type: "size", height: Math.ceil(element.getBoundingClientRect().height) })).observe(element);
+const once = (target, good, bad = "error") => new Promise((resolve, reject) => { target.addEventListener(good, resolve, { once: true }); target.addEventListener(bad, reject, { once: true }); });
+
+async function fail() {
+  // The element does not say why. Asking again does.
+  const answer = await fetch(src, { headers: { range: "bytes=0-0" } }).catch(() => null);
+  const said = answer && !answer.ok ? await answer.json().catch(() => null) : null;
+  const text = said?.error ?? (answer?.ok ? `This Mac cannot show ${src}` : `${src} did not load${answer ? `: ${answer.status}` : ""}`);
+  document.body.replaceChildren(Object.assign(document.createElement("pre"), { textContent: text }));
+  tell({ type: "error", text });
+}
+
+async function image() {
+  const element = Object.assign(new Image(), { alt: "" });
+  const loaded = once(element, "load");
+  element.src = src;
+  document.body.append(element);
+  await loaded;
+  await element.decode();
+  sized(element);
+}
+
+/** Films often start black, so a picture shows the first moment that is not. */
+async function firstPicture(video) {
+  const canvas = document.createElement("canvas");
+  canvas.width = video.videoWidth;
+  canvas.height = video.videoHeight;
+  const paint = canvas.getContext("2d");
+  const small = Object.assign(document.createElement("canvas"), { width: 16, height: 16 }).getContext("2d", { willReadFrequently: true });
+  const end = Number.isFinite(video.duration) ? video.duration : 10;
+  for (const at of [0, 0.3, 1, 2, 4, 8, end * 0.25, end * 0.5].filter((time) => time < end || time === 0)) {
+    const there = once(video, "seeked");
+    // Seeking to where it is already brings no news.
+    video.currentTime = at + 0.001;
+    await there;
+    small.drawImage(video, 0, 0, 16, 16);
+    paint.drawImage(video, 0, 0);
+    if (small.getImageData(0, 0, 16, 16).data.some((value, index) => index % 4 !== 3 && value > 40)) break;
+  }
+  return canvas;
+}
+
+async function film() {
+  const video = Object.assign(document.createElement("video"), { controls: true, playsInline: true, preload: still ? "auto" : "metadata" });
+  const known = once(video, still ? "loadeddata" : "loadedmetadata");
+  // A moment after the start, or WebKit shows nothing before it plays.
+  video.src = still ? src : `${src}#t=0.001`;
+  if (!still) document.body.append(video);
+  await known;
+  if (!still) return sized(video);
+  const picture = await firstPicture(video);
+  video.removeAttribute("src");
+  video.load();
+  document.body.append(picture);
+  sized(picture);
+}
+
+async function show() {
+  let what = kind;
+  // An address without an ending says what it is when asked.
+  if (!what) what = ((await fetch(src, { method: "HEAD" })).headers.get("content-type") ?? "").startsWith("video/") ? "video" : "image";
+  await (what === "video" ? film() : image());
+  // The size goes out first.
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  tell({ type: "ready" });
+}
+show().catch(fail);
+</script></body>
+</html>

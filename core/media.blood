@@ -1,0 +1,210 @@
+/// Images and videos as frames: what kind a file is, and how large it looks.
+namespace easel.core
+
+const IMAGES: [str; 7] = ["png", "jpg", "jpeg", "gif", "webp", "heic", "avif"]
+const VIDEOS: [str; 4] = ["mp4", "m4v", "mov", "webm"]
+/// How an address starts that a data source answers.
+pub const SOURCE_PATH: str = "/source/"
+/// A frame of an image or video is at most this wide, unless told otherwise.
+const MEDIA_WIDTH: u64 = 480
+/// No box this server looks into is larger. The one with the sizes is a few MB in hours of video.
+const LONGEST_HEAD: u64 = 4_194_304
+
+/// An image or video to put on the canvas.
+pub struct Media {
+    /// The file to clone, or empty when a source has it.
+    pub file: str
+    /// Its address, when a source has it.
+    pub address: str
+    pub ending: str
+    /// `.None` when only the page that shows it can tell.
+    pub size: Option<Size>
+}
+
+/// What a path ends with after its last dot, in small letters. Empty when it has no such ending.
+pub fn ending_of(path: str) -> str {
+    let name = path[..path.find("?") ?? path.len()].clone()
+    let parts = name.split("/")
+    let last = parts[parts.len() - 1].clone()
+    let words = last.split(".")
+    if words.len() < 2 { "" } else { std.text.ascii_lower_str(words[words.len() - 1].clone()).clone() }
+}
+
+pub fn is_image(ending: str) -> bool {
+    for e in IMAGES { if e == ending { return true } }
+    false
+}
+
+pub fn is_video(ending: str) -> bool {
+    for e in VIDEOS { if e == ending { return true } }
+    false
+}
+
+
+/// The frame name a file suggests, such as `intro-clip` for `Intro Clip.mp4`.
+pub fn media_name(path: str) -> str {
+    let clean = path[..path.find("?") ?? path.len()].clone()
+    let parts = clean.split("/")
+    let last = parts[parts.len() - 1].clone()
+    let ending = ending_of(clean)
+    let stem = if ending.is_empty() { last } else { last[..last.len() - ending.len() - 1].clone() }
+    let name = slug_of(stem)
+    if name.is_empty() { "media" } else if name == "data" || name == "cover" { "$name-1" } else { name }
+}
+
+/// Looks at the files and addresses an agent names. Paths are from `cwd`.
+pub fn find_media(cwd: str, paths: Vec<str>) -> Vec<Media> needs { std.sys.Fs, std.sys.Process } fails { Problem, std.sys.IoError } {
+    let out: Vec<Media> = []
+    let images: Vec<str> = []
+    for path in paths {
+        let ending = ending_of(path)
+        if path.starts_with(SOURCE_PATH) {
+            out.push(Media { file: "", address: path.clone(), ending, size: .None })
+            continue
+        }
+        let file = std.path.normalize(std.path.join(cwd, path))
+        if !std.sys.Fs.exists(file)? { fail misuse("There is no file $file.") }
+        if !is_image(ending) && !is_video(ending) { fail misuse("$path is not an image or video Easel can show. It can show: ${std.text.join([e.clone() for e in IMAGES], ", ")}, ${std.text.join([e.clone() for e in VIDEOS], ", ")}.") }
+        if is_image(ending) { images.push(file.clone()) }
+        let size: Option<Size> = if is_video(ending) { video_size(file)? } else { .None }
+        out.push(Media { file, address: "", ending, size })
+    }
+    let sizes = image_sizes(images)?
+    for m in mut out { if is_image(m.ending) && !m.file.is_empty() { m.size = sizes.lookup(m.file) } }
+    for m in out { if !m.file.is_empty() && m.size.is_none() { fail misuse("${m.file} has no size Easel can read. Is it a whole ${m.ending} file?") } }
+    out
+}
+
+/// The frame for a picture of this size: its shape, but no wider than a frame should be.
+pub fn media_frame(size: Option<Size>) -> Size {
+    let Size { width, height } = size ?? Size { width: MEDIA_WIDTH, height: .None }
+    let tall = height ?? return Size { width: MEDIA_WIDTH, height: .None }
+    let wide = std.num.max(std.num.min(width, MEDIA_WIDTH), SIDE_MIN)
+    let high = (tall * wide + width / 2) / width
+    if high > SIDE_MAX { return Size { width: std.num.max(wide * SIDE_MAX / high, SIDE_MIN), height: .Some(SIDE_MAX) } }
+    Size { width: wide, height: .Some(std.num.max(high, SIDE_MIN)) }
+}
+
+/// Asks the system's own image library, which knows every kind and which way up a photo is.
+const IMAGE_SIZES: str = """
+ObjC.import("ImageIO");
+function run(files) {
+  return JSON.stringify(files.map((file) => {
+    const source = $$.CGImageSourceCreateWithURL($$.NSURL.fileURLWithPath(file), null);
+    const found = source && $$.CGImageSourceCopyPropertiesAtIndex(source, 0, null);
+    const all = found && ObjC.deepUnwrap(ObjC.castRefToObject(found));
+    return all ? [all.PixelWidth, all.PixelHeight, all.Orientation ?? 1] : [0, 0, 1];
+  }));
+}
+"""
+
+/// The sizes of images as they are shown. Leaves out those it cannot read.
+priv fn image_sizes(files: Vec<str>) -> Map<str, Size> needs { std.sys.Process } fails { Problem, std.sys.IoError } {
+    let out: Map<str, Size> = Map.new()
+    if files.is_empty() { return out }
+    let cmd = std.sys.command("/usr/bin/osascript")
+    for a in ["-l", "JavaScript", "-e", IMAGE_SIZES] { std.sys.arg(mut cmd, a) }
+    for f in files { std.sys.arg(mut cmd, f) }
+    let answer = std.sys.Process.run_status(cmd)?
+    let sizes = std.json.decode<Vec<Vec<u64>>>(answer.stdout.trim()) catch { std.json.Bad { .. } => fail problem("macOS did not say how large the images are: ${answer.stderr.trim()}") }
+    for i in 0..std.num.min(sizes.len(), files.len()) {
+        if sizes[i].len() != 3 || sizes[i][0] == 0 || sizes[i][1] == 0 { continue }
+        // 5 to 8 are photos taken with the camera on its side.
+        out.insert(files[i].clone(), if sizes[i][2] >= 5 { Size { width: sizes[i][1], height: .Some(sizes[i][0]) } } else { Size { width: sizes[i][0], height: .Some(sizes[i][1]) } })
+    }
+    out
+}
+
+/// The size a video is shown at, from the head of its file.
+fn video_size(file: str) -> Option<Size> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(file, .Read)?
+    defer std.sys.Fs.close_quiet(move fd)
+    let length = std.sys.Fs.size(fd)?
+    if length < 16 { return .None }
+    let start = std.sys.Fs.read_exact_at(fd, 0, 4)?
+    if start == b"\x1A\x45\xDF\xA3" { return webm_size(std.sys.Fs.read_exact_at(fd, 0, std.num.min(length, LONGEST_HEAD))?) }
+    boxes_size(fd, 0, length)?
+}
+
+/// MP4 and MOV are boxes in boxes: `moov` holds a `trak` for the picture, whose `tkhd` has the size.
+priv fn boxes_size(fd: std.os.Fd, from: u64, to: u64) -> Option<Size> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let at = from
+    while at + 8 <= to {
+        let head = std.sys.Fs.read_exact_at(fd, at, std.num.min(to - at, 16))?
+        let size = std.bytes.load_u32_be(head, 0).to_u64()
+        let inner = at + 8
+        if size == 1 && head.len() == 16 {
+            size = std.bytes.load_u64_be(head, 8)
+            inner = at + 16
+        }
+        if size == 0 { size = to - at }
+        if size < inner - at || size > to - at { return .None }
+        let kind = std.text.from_utf8_lossy(head[4..8])
+        if kind == "moov" || kind == "trak" {
+            if boxes_size(fd, inner, at + size)? is .Some(found) { return .Some(found) }
+        } else if kind == "tkhd" {
+            return track_size(std.sys.Fs.read_exact_at(fd, inner, std.num.min(at + size - inner, 96))?)
+        }
+        at += size
+    }
+    .None
+}
+
+/// Sound has a track too, without a size. A phone held upright films lying down and says to turn it.
+priv fn track_size(head: Vec<u8>) -> Option<Size> {
+    let turn: u64 = if head[0] == 1 { 52 } else { 40 }
+    if head.len() < turn + 44 { return .None }
+    let width = std.bytes.load_u32_be(head, turn + 36).to_u64() / 65_536
+    let height = std.bytes.load_u32_be(head, turn + 40).to_u64() / 65_536
+    if width == 0 || height == 0 { return .None }
+    let on_side = std.bytes.load_u32_be(head, turn) == 0 && std.bytes.load_u32_be(head, turn + 4) != 0
+    if on_side { .Some(Size { width: height, height: .Some(width) }) } else { .Some(Size { width, height: .Some(height) }) }
+}
+
+const EBML_SEGMENT: u64 = 0x1853_8067
+const EBML_TRACKS: u64 = 0x1654_AE6B
+const EBML_TRACK: u64 = 0xAE
+const EBML_VIDEO: u64 = 0xE0
+const EBML_WIDTH: u64 = 0xB0
+const EBML_HEIGHT: u64 = 0xBA
+
+/// WebM is elements in elements, each with an id, a length and its content.
+fn webm_size(d: [u8]) -> Option<Size> {
+    let width: u64 = 0
+    let height: u64 = 0
+    let at: u64 = 0
+    while at < d.len {
+        let (id, after_id) = ebml_number(d, at, false)?
+        let (length, inner) = ebml_number(d, after_id, true)?
+        if id == EBML_SEGMENT || id == EBML_TRACKS || id == EBML_TRACK || id == EBML_VIDEO {
+            at = inner
+            continue
+        }
+        if id == EBML_WIDTH || id == EBML_HEIGHT {
+            if length > 8 || inner + length > d.len { return .None }
+            let n: u64 = 0
+            for i in inner..inner + length { n = n * 256 + d[i].to_u64() }
+            if id == EBML_WIDTH { width = n } else { height = n }
+            if width > 0 && height > 0 { return .Some(Size { width, height: .Some(height) }) }
+        }
+        if length > d.len - inner { return .None }
+        at = inner + length
+    }
+    .None
+}
+
+/// A number whose first byte says how long it is, and where it ends. `plain` leaves that mark out.
+priv fn ebml_number(d: [u8], at: u64, plain: bool) -> Option<(u64, u64)> {
+    if at >= d.len || d[at] == 0 { return .None }
+    let first = d[at].to_u64()
+    let mark: u64 = 128
+    let more: u64 = 0
+    while first < mark {
+        mark /= 2
+        more += 1
+    }
+    if at + more >= d.len { return .None }
+    let n = if plain { first - mark } else { first }
+    for i in at + 1..=at + more { n = n * 256 + d[i].to_u64() }
+    .Some((n, at + more + 1))
+}

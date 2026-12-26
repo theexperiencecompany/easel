@@ -26,6 +26,8 @@ pub struct Listed {
 @derive(std.Json)
 struct Entry { id: str, root: str, slug: str }
 
+/// Where a project keeps clones of its images and videos.
+pub const MEDIA_FOLDER: str = "media"
 /// How long to wait for another agent's edit. One takes milliseconds.
 const LOCK_SECONDS: i64 = 10
 
@@ -190,6 +192,57 @@ pub struct NewFrames {
     pub flow: bool = false
 }
 
+/// Adds a frame for each image and video, which are cloned into the project. `names` are empty, or
+/// one for each.
+pub fn Project.add_media(p: Project, new: NewFrames, media: Vec<Media>) -> (Layout, Vec<str>) needs { std.sys.Fs, std.sys.Clock, std.sys.Process } fails { Problem, std.sys.IoError, std.Malformed } {
+    if !new.names.is_empty() && new.names.len() != media.len() { fail misuse("Give a name for each of the ${media.len()} files, or none.") }
+    let lock = p.lock()?
+    defer std.sys.Fs.Lock.release(move lock)
+    let l = p.read()?
+    let names = new.names.clone()
+    if names.is_empty() { for m in media { names.push(p.free_name(l, names, media_name(if m.file.is_empty() { m.address } else { m.file }))?) } }
+    l.add(names, new.place, Frame.plain(MEDIA_WIDTH, .None))?
+    for i in 0..names.len() {
+        let size = media_frame(media[i].size)
+        let frame = Frame { width: size.width, height: size.height, theme: .Dark, media: if media[i].file.is_empty() { media[i].address.clone() } else { "$MEDIA_FOLDER/${names[i]}.${media[i].ending}" } }
+        frame.change(names[i], new.edit)?
+        l.frames.insert(names[i].clone(), frame)
+    }
+    for i in 0..names.len() { if !media[i].file.is_empty() { p.clone_media(media[i].file, "${names[i]}.${media[i].ending}")? } }
+    let title = l.sections[l.find(names[0])?.section].title.clone()
+    l.edit_section(title, new.section)?
+    p.write(l)?
+    (l, names)
+}
+
+/// `name`, or with a number after it when that is taken.
+priv fn Project.free_name(p: Project, l: Layout, others: Vec<str>, name: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let free = name.clone()
+    let again: u64 = 2
+    while l.frames.contains(free) || others.contains(free) || std.sys.Fs.exists(p.file(free))? {
+        free = "$name-$again"
+        again += 1
+    }
+    free
+}
+
+/// A clone shares its data with the original until one of them changes, so it costs no space.
+priv fn Project.clone_media(p: Project, from: str, name: str) needs { std.sys.Fs, std.sys.Process } fails { Problem, std.sys.IoError } {
+    let folder = "${p.dir()}/$MEDIA_FOLDER"
+    std.sys.Fs.make_dir_all(folder)?
+    let cmd = std.sys.command("/bin/cp")
+    for a in ["-c", from.clone(), "$folder/$name"] { std.sys.arg(mut cmd, a) }
+    let _ = std.sys.Process.run(cmd) catch {
+        std.sys.Nonzero { output } => fail problem("Cannot copy $from: ${output.stderr.trim()}"),
+        std.sys.IoError { path, kind } => fail std.sys.io(kind, path),
+    }
+}
+
+/// Where the image or video of a frame is on this Mac, or `.None` when a source has it.
+pub fn Project.media_file(p: Project, f: Frame) -> Option<str> {
+    if f.media.is_empty() || f.media.starts_with(SOURCE_PATH) { .None } else { .Some("${p.dir()}/${f.media}") }
+}
+
 /// Adds frames to the canvas and makes the files that are missing.
 pub fn Project.add(p: Project, new: NewFrames) -> Layout needs { std.sys.Fs, std.sys.Clock } fails { Problem, std.sys.IoError, std.Malformed } {
     let lock = p.lock()?
@@ -200,6 +253,7 @@ pub fn Project.add(p: Project, new: NewFrames) -> Layout needs { std.sys.Fs, std
         frame = l.frame(from)?
         frame.label = ""
         frame.made = ""
+        if !frame.media.is_empty() { fail misuse("\"$from\" is an image or video. Add it again with: easel add --media ${p.media_file(frame) ?? frame.media}") }
     }
     frame.change(new.names[0], new.edit)?
     l.add(new.names, new.place, frame)?
@@ -248,7 +302,9 @@ pub fn Project.edit(p: Project, change: (mut Layout) -> () fails E) -> Layout ne
 
 /// Takes the frame off the canvas and deletes its file and pictures.
 pub fn Project.remove_frame(p: Project, state: str, name: str) needs { std.sys.Fs, std.sys.Clock } fails { Problem, std.sys.IoError, std.Malformed } {
-    let _ = p.edit { l => l.remove(name)? }?
+    let gone = p.read()?.frame(name)?
+    let left = p.edit { l => l.remove(name)? }?
+    if p.media_file(gone) is .Some(file) && !left.frames.values_view().any({ f => f.media == gone.media }) && std.sys.Fs.exists(file)? { std.sys.Fs.remove(file)? }
     if std.sys.Fs.exists(p.file(name))? { std.sys.Fs.remove(p.file(name))? }
     p.forget_pictures(state, [name.clone()])?
 }

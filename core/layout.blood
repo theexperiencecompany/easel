@@ -32,6 +32,9 @@ pub struct Frame {
     /// Shown in place of the name, unless empty.
     pub label: str = ""
     pub component: Option<Component> = .None
+    /// An image or video to show: a file in the project's folder, such as `media/clip.mp4`, or an
+    /// address of a source, such as `/source/acme/clip.mp4`. Empty for a design.
+    pub media: str = ""
     /// What `easel catalog` left here, so a later run can tell whether anyone changed it since.
     pub made: str = ""
     priv rest: str = ""
@@ -282,12 +285,16 @@ pub struct FrameEdit {
 
 pub fn Frame.change(mut f: Frame, name: str, edit: FrameEdit) fails { Problem } {
     if edit.size is .Some(s) {
+        // Of an image or video a width alone keeps the shape.
+        let height = s.height
+        if !f.media.is_empty() && height.is_none() { if f.height is .Some(h) { height = .Some(std.num.max(h * s.width / f.width, SIDE_MIN)) } }
         f.width = s.width
-        f.height = s.height
+        f.height = height
     }
     if edit.theme is .Some(t) { f.theme = t }
     if edit.label is .Some(text) { f.label = text.clone() }
     if edit.props.is_none() && edit.seed.is_none() { return }
+    if !f.media.is_empty() { fail misuse("\"$name\" is an image or video, so --props and --seed do not apply.") }
     let .Some(c) = f.component.clone() else {
         fail misuse("\"$name\" has its own file, so --props and --seed do not apply. Edit the file, or add a frame with --component.")
     }
@@ -441,7 +448,7 @@ pub fn Frame.plain(width: u64, height: Option<u64>) -> Frame { Frame { width, he
 /// What of a frame's settings shows in its picture, as the server has always written it.
 pub fn Frame.look(f: Frame) -> str {
     let height = if f.height is .Some(h) { "$h" } else { "null" }
-    "[${f.width},$height,\"${theme_name(f.theme)}\",${f.component_json()}]"
+    "[${f.width},$height,\"${theme_name(f.theme)}\",${f.component_json()}${if f.media.is_empty() { "" } else { ",${std.json.encode(f.media)}" }}]"
 }
 
 /// The component as JSON, or `null`.
@@ -495,6 +502,7 @@ priv fn push_outline(mut out: str, l: Layout, s: Section, detailed: bool) {
             if l.frames.get_view(name) is .Some(f) {
                 out.push("  ${size_text(f)}, ${theme_name(f.theme)}")
                 if !f.label.is_empty() { out.push(", \"${f.label}\"") }
+                if !f.media.is_empty() { out.push(", ${f.media}") }
                 if f.component is .Some(c) {
                     out.push(", ${c.file}#${c.name} seed ${c.seed}")
                     if c.props != "{}" { out.push(" props ${c.props}") }

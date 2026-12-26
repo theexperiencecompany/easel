@@ -4,6 +4,7 @@ namespace easel.cli
 /// Where to fix a frame: its own file, or the component it draws.
 priv fn source_of(p: easel.core.Project, l: easel.core.Layout, frame: str) -> str {
     let f = l.frames.lookup(frame) ?? return "(no longer on the canvas)"
+    if !f.media.is_empty() { return if f.media.starts_with("/") { f.media.clone() } else { ".easel/${p.slug}/${f.media}" } }
     if f.component is .Some(c) { return "${c.file}#${c.name}" }
     ".easel/${p.slug}/$frame.tsx"
 }

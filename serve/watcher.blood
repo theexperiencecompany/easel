@@ -72,6 +72,7 @@ priv fn pass_saves(root: str, out: std.os.Fd) needs { std.sys.Net, std.sys.Fs, s
 }
 
 priv fn is_code(name: str) -> bool {
+    if name.starts_with(".easel/") && name.contains("/${easel.core.MEDIA_FOLDER}/") { return true }
     for end in CODE { if name.ends_with(end) { return true } }
     false
 }

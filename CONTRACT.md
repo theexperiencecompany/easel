@@ -19,6 +19,7 @@ Blood is pinned to 0.0.24.
 
 - `<frame>.tsx`: one design. Its default export is a React component taking no props. Imports work as in the app.
 - `data.ts`: optional sample API data.
+- `media/`: clones of the images and videos that frames show. Removing the last frame of one deletes it.
 - `comments.json`: comments, written by the server.
 - `canvas.json`: the layout. Written to a temp file then renamed, under a lock, because several agents may add frames at once.
 
@@ -44,6 +45,7 @@ Optional fields:
 - `sections[].note`: one quiet line beside the title.
 - `frames[].label`: shown in place of the name, such as `completed, long title`.
 - `frames[].component`: `{ "file": "apps/web/src/features/todo/components/TodoItem.tsx", "export": "TodoItem", "seed": 3, "props": {} }`. This frame has no `.tsx` file. The server draws the component with props made up from its TypeScript types. The same seed always gives the same props, and `props` overrides any of them.
+- `frames[].media`: `media/clip.mp4`, a file in the project's folder, or an address on this server such as `/source/library/clips/12`. The frame shows that image or video. It has no `.tsx` file, and its size is the file's own shape, 480 wide unless chosen.
 
 `~/.easel/` holds machine state (`EASEL_DIR` overrides it everywhere):
 
@@ -71,6 +73,10 @@ It has two halves. `serve/` is always on and does everything that is not compili
 | `POST /api/projects/:id/shot` `{ "frames": ["v1"] }` | Empty list means every frame. `[{ "frame", "path", "error": null or text, "notes": ["No sample data for GET /user/me"] }]`. `503` when no app is there to take pictures |
 
 `Comment`: `{ "n": 3, "status": "open"|"done", "state": "draft"|"sent"|"taken"|"done", "frame": "v1"|null, "text", "element": "button \"Add\""|null, "component": "TodoSidebar > Button", "source": "apps/web/src/.../TodoSidebar.tsx:41"|null, "replies": [{ "from": "you"|"agent", "text" }] }`. `element` is null when the comment is on the whole design. `n` counts up from 1 in each project. Errors are `{ "error": "text" }` with a 4xx or 5xx status.
+
+`GET /media/<id>/<file>` streams a file of the project's `media/` with its content type, and answers `Range` with `206`. A file is never held in memory as a whole.
+
+`/frame/<id>/<frame>` of a media frame is `server/runtime/media.html`, filled in by `serve/` without the compiler. It says `ready`, `size` and `error` like the page of a design. A video has controls and never starts by itself; when still it shows its first picture that is not black.
 
 Pages: `/canvas/<id>` is what the person sees. `/render` is a hidden page that draws frames for pictures.
 

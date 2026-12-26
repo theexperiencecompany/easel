@@ -164,6 +164,11 @@ priv fn Server.hear_saves(mut s: Server, i: u64) needs { std.sys.Clock, std.sys.
             }
             if parts[2] == "comments.json" { continue }
         }
+        if parts.len() == 4 && parts[0] == ".easel" && parts[2] == easel.core.MEDIA_FOLDER {
+            let ids: Vec<str> = [o.project.id.clone() for o in s.open if o.project.root == root && o.project.slug == parts[1]]
+            for id in ids { s.after(FILE_MS, .File { id: id.clone(), name: "${parts[2]}/${parts[3]}" }) }
+            continue
+        }
         let file = "$root/$name"
         if !code.contains(file) { code.push(file) }
     }
@@ -257,6 +262,13 @@ priv fn Server.project_file(mut s: Server, id: str, name: str) needs { std.sys.F
         return
     }
     let at = s.project(id) catch { Refused { .. } => return }
+    if name.contains("/") {
+        // An image or video was replaced.
+        let shown: Vec<str> = []
+        for f in s.names(at) ?? [] { if (s.frame(at, f) ?? .None) is .Some(known) && known.media == name { shown.push(f.clone()) } }
+        if !shown.is_empty() { s.net.tell(id, "{\"type\":\"stale\",\"frames\":${std.json.encode(shown)}}") }
+        return
+    }
     let state = s.canvas_state(at) catch { Refused { message, .. } => { std.sys.Stdio.eprintln(message); return } }
     let news = std.bytes.Bytes.from_vec(std.bytes.of_str("{\"type\":\"canvas\",\"canvas\":"))
     news.push_bytes(state)
@@ -273,11 +285,12 @@ priv fn Server.settle(mut s: Server) needs { std.sys.Fs, std.sys.Clock, std.sys.
         }
         s.tell_news()
         s.answer_calls()
+        s.feed_files()
         // A client may have sent its next request while the last one was answered.
         for i in 0..s.net.list.len() { s.read_requests(i) }
         for i in 0..s.net.list.len() { if s.net.list[i].role is .Upstream && s.net.list[i].held { if s.net.find(s.net.list[i].peer) is .Some(client) { s.net.list[i].held = s.net.waiting(client) > FULL } } }
         let over = s.net.flush()?
         for i in over { s.gone(i) }
-        if over.is_empty() && s.replies.is_empty() && !s.pictures.look { return }
+        if over.is_empty() && s.replies.is_empty() && !s.pictures.look && !s.net.can_feed() { return }
     }
 }

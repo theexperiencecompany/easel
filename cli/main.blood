@@ -53,7 +53,9 @@ priv fn where_text(l: easel.core.Layout, name: str) -> str {
 
 /// The file behind a frame, to edit or to know.
 priv fn source_text(p: easel.core.Project, l: easel.core.Layout, name: str) -> str fails { easel.core.Problem } {
-    if l.frame(name)?.component is .Some(c) { "$name  ${c.file}#${c.name} seed ${c.seed}" } else { p.file(name) }
+    let f = l.frame(name)?
+    if !f.media.is_empty() { return "$name  ${p.media_file(f) ?? f.media}" }
+    if f.component is .Some(c) { "$name  ${c.file}#${c.name} seed ${c.seed}" } else { p.file(name) }
 }
 
 priv fn outside_git() -> easel.core.Problem {
@@ -132,18 +134,28 @@ priv fn run(a: Args) -> u8
             p.delete(c.state)?
             print("Deleted ${p.dir()}\n")?
         }
-        .Add { frame, place, size, theme, copy, component, look, group, note } => {
-            if frame.is_empty() { fail easel.core.misuse("Name the frames to add, such as: easel add v1") }
+        .Add { frame, place, size, theme, copy, media, component, look, group, note } => {
+            if frame.is_empty() && media.is_empty() { fail easel.core.misuse("Name the frames to add, such as: easel add v1") }
             if (group.is_some() || note.is_some()) && place.section.is_none() { fail easel.core.misuse("--group and --note are about a section, so name it with --section.") }
             let edit = easel.core.FrameEdit { size: size_of_flag(size)?, theme, props: look.props.clone(), seed: look.seed, label: look.label.clone() }
             let p = c.choose()?
+            let section = easel.core.SectionEdit { group: group.clone(), note: note.clone() }
+            if !media.is_empty() {
+                // What follows the first file on the command line is more files, but for plain names.
+                let files = media.clone()
+                let names: Vec<str> = []
+                for each in frame { if each.contains(".") || each.contains("/") { files.push(each.clone()) } else { names.push(each.clone()) } }
+                let (l, made) = p.add_media(easel.core.NewFrames { names, place: place_of(place) ?? .End, edit, section }, easel.core.find_media(c.cwd, files)?)?
+                for f in made { print("${source_text(p, l, f)?}  ${easel.core.size_text(l.frame(f)?)}, in ${where_text(l, f)}\n")? }
+                return 0
+            }
             let l = p.add(easel.core.NewFrames {
                 names: frame.clone(),
                 place: place_of(place) ?? .End,
                 edit,
                 copy: copy.clone(),
                 component: if component is .Some(spec) { .Some(easel.core.find_component(p.root, c.cwd, spec)?) } else { .None },
-                section: easel.core.SectionEdit { group: group.clone(), note: note.clone() },
+                section,
             })?
             for f in frame { print("${source_text(p, l, f)?}  ${easel.core.size_text(l.frame(f)?)}, in ${where_text(l, f)}\n")? }
         }
@@ -211,7 +223,7 @@ priv fn run(a: Args) -> u8
         }
         .Rm { frame } => {
             let p = c.choose()?
-            let had_file = p.read()?.frame(frame)?.component.is_none()
+            let had_file = p.read()?.frame(frame)?.component.is_none() && p.read()?.frame(frame)?.media.is_empty()
             p.remove_frame(c.state, frame)?
             print(if had_file { "Removed $frame and deleted ${p.file(frame)}\n" } else { "Removed $frame\n" })?
         }

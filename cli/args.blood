@@ -45,6 +45,7 @@ pub enum Command {
         @cli.Command(value_name: "SIZE", help: "phone, tablet, desktop, a width, or WxH (default: 480, as high as the content)") size: Option<str>
         @cli.Command(help: "dark (default) or light") theme: Option<easel.core.Theme>
         @cli.Command(value_name: "FRAME", conflicts: "component", help: "start from this frame's file or component, size and theme") copy: Option<str>
+        @cli.Command(value_name: "FILE", conflicts: "component copy", help: "show an image or video, or several: --media a.mp4 b.mp4. Also /source/... addresses") media: Vec<str>
         @cli.Command(value_name: "FILE[#EXPORT]", help: "draw this component with made-up props, with no file to write") component: Option<str>
         look: Look
         @cli.Command(value_name: "TITLE", help: "put the section in this group, such as a feature") group: Option<str>

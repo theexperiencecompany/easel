@@ -52,6 +52,10 @@ struct Socket {
     length: Option<u64> = .None
     passed: u64 = 0
     tail: str = ""
+    /// A file whose bytes from `file_at` to `file_end` are still to be sent, or -1.
+    file: i32 = -1
+    file_at: u64 = 0
+    file_end: u64 = 0
     asked_write: bool = false
     asked_read: bool = true
 }
@@ -109,8 +113,33 @@ fn Sockets.accept(mut n: Sockets, i: u64) needs { std.sys.Poll, std.sys.Net } {
     }
 }
 
+/// Queues the next part of the file a connection sends, if there is room. False when the file ended early.
+fn Sockets.feed(mut n: Sockets, i: u64) -> bool needs { std.sys.Fs } {
+    if n.list[i].file < 0 || n.waiting(i) > FULL / 2 { return true }
+    let left = n.list[i].file_end - n.list[i].file_at
+    let fd = std.os.from_raw(n.list[i].file)
+    let part = std.bytes.Bytes.new()
+    let got = if left == 0 { 0 } else { std.sys.Fs.read_at(fd, n.list[i].file_at, std.num.min(left, CHUNK), mut part) ?? 0 }
+    n.list[i].out.push_bytes(part)
+    n.list[i].file_at += got
+    if got > 0 && got < left {
+        let _ = std.os.into_raw(move fd)
+        return true
+    }
+    std.sys.Fs.close_quiet(move fd)
+    n.list[i].file = -1
+    got == left
+}
+
+/// Whether a file could be sent on right now, without waiting for the other side.
+fn Sockets.can_feed(n: Sockets) -> bool {
+    for i in 0..n.list.len() { if n.list[i].file >= 0 && n.waiting(i) <= FULL / 2 { return true } }
+    false
+}
+
 fn Sockets.close(mut n: Sockets, i: u64) needs { std.sys.Poll, std.sys.Net } {
     if n.list[i].role is .Free { return }
+    if n.list[i].file >= 0 { std.sys.Net.close_quiet(std.os.from_raw(n.list[i].file)) }
     std.sys.Poll.deregister(mut n.poller, n.list[i].fd) ?? ()
     std.sys.Net.close_quiet(std.os.from_raw(n.list[i].fd))
     n.list[i] = Socket { turn: n.list[i].turn }

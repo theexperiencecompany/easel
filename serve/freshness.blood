@@ -48,8 +48,9 @@ fn Freshness.picture(f: Freshness, name: str) -> Option<Picture> {
     .Some(Picture { at, ratio, sharp: f.taken.sharp.lookup(name) ?? false })
 }
 
-/// The file a frame's look comes from: its design, or the component it draws.
+/// The file a frame's look comes from: its design, the component it draws, or its image or video.
 fn source_of(p: easel.core.Project, name: str, f: easel.core.Frame) -> str {
+    if !f.media.is_empty() { return p.media_file(f) ?? f.media }
     if f.component is .Some(c) { "${p.root}/${c.file}" } else { p.file(name) }
 }
 

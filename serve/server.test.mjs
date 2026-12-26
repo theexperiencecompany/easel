@@ -328,6 +328,46 @@ async function renderer({ hold = false, fails = {} } = {}) {
   return { jobs, answer, close: heard.close };
 }
 
+test("an image or video has a page of its own, and streams in parts, without the compiler", async () => {
+  const film = Buffer.alloc(3_000_000, 1).map((_, i) => i % 251);
+  mkdirSync(join(dir, "media"), { recursive: true });
+  writeFileSync(join(dir, "media/film.mp4"), film);
+  writeCanvas({ frames: { ...frames, film: { width: 480, height: 270, theme: "dark", media: "media/film.mp4" }, far: { width: 480, height: null, theme: "light", media: "/source/acme/x.webm" } } });
+  await stop();
+  await start();
+  const html = await ask(url(`/frame/${id}/film?theme=dark&still`));
+  assert.match(html.body, /"kind":"video"/);
+  assert.match(html.body, /"still":true/);
+  assert.match((await ask(url(`/frame/${id}/far?theme=light`))).body, /"src":"\/source\/acme\/x.webm"/);
+  const get = async (range, method = "GET") => { const r = await fetch(url(`/media/${id}/film.mp4`), { method, headers: range ? { range } : {} }); return [r.status, r.headers.get("content-range"), Buffer.from(await r.arrayBuffer()), r.headers]; };
+  const [status, , whole, headers] = await get();
+  assert.deepEqual([status, headers.get("content-type"), headers.get("accept-ranges")], [200, "video/mp4", "bytes"]);
+  assert.ok(whole.equals(film));
+  for (const [range, from, to] of [["bytes=0-1", 0, 2], ["bytes=1000000-1999999", 1e6, 2e6], ["bytes=2999990-", 2999990, 3e6], ["bytes=-5", 2999995, 3e6], ["bytes=0-", 0, 3e6], ["bytes=2999999-9999999", 2999999, 3e6]]) {
+    const [status, said, part] = await get(range);
+    assert.deepEqual([status, said], [206, `bytes ${from}-${to - 1}/3000000`], range);
+    assert.ok(part.equals(film.subarray(from, to)), range);
+  }
+  assert.deepEqual((await get("bytes=3000000-")).slice(0, 2), [416, "bytes */3000000"]);
+  const [, , none, head] = await get("", "HEAD");
+  assert.deepEqual([none.length, head.get("content-length")], [0, "3000000"]);
+  assert.equal((await ask(url(`/media/${id}/film.mp4`), { method: "POST", body: {} })).status, 405);
+  assert.equal((await ask(url(`/media/${id}/..%2Fcanvas.json`))).status, 404);
+  const app = await renderer();
+  const canvas = await page(id);
+  assert.equal((await post(api("/shot"), { frames: ["film"] })).body[0].error, null);
+  assert.deepEqual([app.jobs[0].items, app.jobs[0].url.split("?")[0]], [null, `/frame/${id}/film`]);
+  assert.ok(!(await ask(api("/canvas"))).body.stale.includes("film"));
+  await sleep(300);
+  put(join(dir, "media/film.mp4"), "another");
+  await canvas.next((m) => m.type === "stale" && m.frames.includes("film"));
+  assert.ok((await ask(api("/canvas"))).body.stale.includes("film"));
+  assert.doesNotMatch(readFileSync(join(tmp, "server.log"), "utf8").split("Easel is on").at(-1), /Compiler up/);
+  await app.close();
+  await canvas.close();
+  writeCanvas();
+});
+
 test("shot without the app is a 503, and an unknown frame a 404", async () => {
   assert.equal((await post(api("/shot"), { frames: ["design"] })).status, 503);
   assert.equal((await post(api("/shot"), { frames: ["nope"] })).status, 404);

@@ -86,6 +86,7 @@ priv fn read_frame(mut p: std.json.Pull) -> Frame fails { std.json.Bad } {
             "height" => { f.height = p.decode<Option<u64>>()? }
             "theme" => { f.theme = p.decode<Theme>()? }
             "label" => { f.label = p.decode<Option<str>>()? ?? "" }
+            "media" => { f.media = p.decode<Option<str>>()? ?? "" }
             "component" => { f.component = .Some(read_component(mut p)?) }
             "made" => { f.made = p.read_str()? }
             _ => carry(mut f.rest, key, p.read_raw()?)
@@ -182,6 +183,7 @@ priv fn push_frame(mut out: std.bytes.Bytes, f: Frame) {
     if f.height is .Some(h) { out.push_u64(h) } else { out.push_str("null") }
     push_text(mut out, "theme", theme_name(f.theme))
     push_text(mut out, "label", f.label)
+    push_text(mut out, "media", f.media)
     if f.component is .Some(c) {
         out.push_str(", \"component\": { \"file\": ")
         std.json.push_str(mut out, c.file)

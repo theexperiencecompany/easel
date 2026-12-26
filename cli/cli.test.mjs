@@ -201,6 +201,52 @@ test("a frame can be a component with no file, and an agent can change its look"
   assert.deepEqual(placed(canvas(repo, "parts")), ["a", "c"]);
 });
 
+test("images and videos are cloned into the project, in their own shape", async () => {
+  const from = join(here, "fixtures");
+  // A photo taken with the camera on its side: orientation 6 in its EXIF.
+  execFileSync("sips", ["-s", "format", "jpeg", join(from, "photo.png"), "--out", join(tmp, "Plain.jpg")], { stdio: "ignore" });
+  const jpeg = readFileSync(join(tmp, "Plain.jpg"));
+  const exif = Buffer.concat([Buffer.from("Exif\0\0MM\0*\0\0\0\x08\0\x01\x01\x12\0\x03\0\0\0\x01\0\x06\0\0\0\0\0\0", "latin1")]);
+  const head = Buffer.from([0xff, 0xe1, 0, exif.length + 2]);
+  // In place of the one it has.
+  let own = 2;
+  while (jpeg.readUInt16BE(own) !== 0xffe1) own += 2 + jpeg.readUInt16BE(own + 2);
+  writeFileSync(join(tmp, "On its side.JPG"), Buffer.concat([jpeg.subarray(0, own), head, exif, jpeg.subarray(own + 2 + jpeg.readUInt16BE(own + 2))]));
+  await ok(["new", "Wall"]);
+  const at = { extra: { EASEL_PROJECT: "wall" } };
+  await ok(["add", "--media", join(from, "clip.mp4"), join(from, "clip.webm"), join(from, "upright.mp4"), join(from, "photo.png"), join(tmp, "On its side.JPG"), "/source/acme/films/one.mp4?v=2", "--section", "Films", "--label", "wall"], at);
+  await ok(["add", "intro", "--media", join(from, "clip.mp4"), "--size", "320"], at);
+  const c = canvas(repo, "wall");
+  const shown = Object.fromEntries(Object.entries(c.frames).map(([name, { width, height, media }]) => [name, [width, height, media]]));
+  assert.deepEqual(shown, {
+    clip: [64, 36, "media/clip.mp4"], "clip-2": [64, 36, "media/clip-2.webm"], upright: [36, 64, "media/upright.mp4"], photo: [64, 36, "media/photo.png"],
+    "on-its-side": [36, 64, "media/on-its-side.jpg"], one: [480, null, "/source/acme/films/one.mp4?v=2"], intro: [320, 180, "media/intro.mp4"],
+  });
+  assert.equal(c.frames.clip.label, "wall");
+  assert.deepEqual(readFileSync(join(repo, ".easel/wall/media/clip.mp4")), readFileSync(join(from, "clip.mp4")));
+  await ok(["set", "intro", "--size", "160"], at);
+  assert.equal(canvas(repo, "wall").frames.intro.height, 90);
+  await ok(["move", "photo", "--under", "clip"], at);
+  await ok(["link", "clip", "photo"], at);
+  assert.match(await ok(["layout"], at), /photo  64x36, dark, "wall", media\/photo.png/);
+  await ok(["rm", "clip"], at);
+  assert.ok(!existsSync(join(repo, ".easel/wall/media/clip.mp4")) && existsSync(join(repo, ".easel/wall/media/clip-2.webm")));
+  for (const [args, says] of [
+    [["add", "--media", "nope.mp4"], /There is no file/],
+    [["add", "--media", join(repo, "src/TodoItem.tsx")], /not an image or video/],
+    [["add", "a", "b", "--media", join(from, "clip.mp4")], /a name for each/],
+    [["add", "x", "--media", join(from, "clip.mp4"), "--component", "src/TodoItem.tsx"], /cannot be used with/],
+    [["set", "photo", "--seed", "2"], /image or video/],
+  ]) {
+    const r = await easel(args, at);
+    assert.equal(r.code, 2, `${args}: ${r.err}`);
+    assert.match(r.err, says);
+  }
+  writeFileSync(join(tmp, "broken.mp4"), "this is no film at all, only text");
+  assert.match((await easel(["add", "--media", join(tmp, "broken.mp4")], at)).err, /no size Easel can read/);
+  await ok(["rm-project", "wall", "--yes"]);
+});
+
 test("a flow is a section of linked frames, and links can cross sections", async () => {
   await ok(["new", "Flows"]);
   const at = { extra: { EASEL_PROJECT: "flows" } };

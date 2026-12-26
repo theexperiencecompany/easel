@@ -298,7 +298,8 @@ fn Server.finish_job(mut s: Server, name: str, results: Map<str, Drawn>) needs {
     let slug = first.id[..std.num.max(first.id.len(), 7) - 7].clone()
     let bad = if failed > 0 { ", $failed failed" } else { "" }
     std.sys.Stdio.eprintln("$slug/${first.frame}: ${frames.len()} in ${now_ms() - s.pictures.jobs[at].started} ms, ${s.pictures.jobs[at].sent - s.pictures.jobs[at].started} of it here$bad")
-    if first.frame == COVER { s.settle_job(name, Map.new()) } else {
+    // An image or video is made of itself, and nobody has to be woken to say so.
+    if first.frame == COVER || !first.settings.media.is_empty() { s.settle_job(name, Map.new()) } else {
         s.ask(.Parts { job: name.clone() }, "parts", "{\"project\":${std.json.encode(first.id)},\"frames\":${std.json.encode(frames)}}")
     }
 }

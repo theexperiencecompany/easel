@@ -12,11 +12,14 @@ const PING_MS: u64 = 25_000
 
 struct Request {
     method: str
+    /// What follows the `?`.
+    query: str = ""
     /// The parts of the path, decoded.
     parts: Vec<str>
     body: std.bytes.Bytes
     /// Everything before the body, to pass it on.
     head: str
+    range: str = ""
 }
 
 priv fn Request.part(r: Request, i: u64) -> str { r.parts.get_cloned(i) ?? "" }
@@ -35,10 +38,13 @@ priv fn reason(status: u64) -> str {
         200 => "OK"
         201 => "Created"
         204 => "No Content"
+        206 => "Partial Content"
         400 => "Bad Request"
         403 => "Forbidden"
         404 => "Not Found"
+        405 => "Method Not Allowed"
         409 => "Conflict"
+        416 => "Range Not Satisfiable"
         502 => "Bad Gateway"
         503 => "Service Unavailable"
         _ => "Error"
@@ -72,6 +78,7 @@ struct Head {
     chunked: bool = false
     last: bool = false
     expects: bool = false
+    range: str = ""
     /// Of a page that wants to talk over a WebSocket.
     socket_key: str = ""
 }
@@ -92,6 +99,7 @@ fn read_head(text: str) -> Option<Head> {
             "transfer-encoding" => { h.chunked = true }
             "connection" => { if std.text.ascii_lower_str(value) == "close" { h.last = true } }
             "expect" => { h.expects = true }
+            "range" => { h.range = value }
             "sec-websocket-key" => { h.socket_key = value }
             _ => {}
         }
@@ -129,7 +137,7 @@ fn Server.read_requests(mut s: Server, i: u64) needs { std.sys.Fs, std.sys.Clock
             return
         }
         let path = h.target[..h.target.find("?") ?? h.target.len()].clone()
-        let r = Request { method: h.method.clone(), parts: parts_of(path), body: std.bytes.Bytes.from_vec(std.slice.to_vec(s.net.list[i].got.view_range(start, start + h.length))), head: text }
+        let r = Request { method: h.method.clone(), query: h.target[std.num.min(path.len() + 1, h.target.len())..].clone(), parts: parts_of(path), body: std.bytes.Bytes.from_vec(std.slice.to_vec(s.net.list[i].got.view_range(start, start + h.length))), head: text, range: h.range.clone() }
         s.net.list[i].got.consume(start + h.length)
         s.net.list[i].scanned = 0
         s.net.list[i].last = h.last
@@ -182,6 +190,10 @@ priv fn Server.route(mut s: Server, i: u64, r: Request) needs { std.sys.Fs, std.
             let at = s.project(r.part(1))?
             s.send_file(i, "${s.shots(at)}/${last_part(r.part(2))}", FOREVER)?
         }
+        "media" => {
+            let at = s.project(r.part(1))?
+            s.stream_file(i, r, "${s.open[at].project.dir()}/${easel.core.MEDIA_FOLDER}/${last_part(r.part(2))}")?
+        }
         "small" => {
             let at = s.project(r.part(1))?
             s.answer(i, 200, "application/octet-stream", "cache-control: no-store\r\n", small_pictures(s.shots(at), read_body<Names>(r)?.names))
@@ -198,6 +210,10 @@ priv fn Server.route(mut s: Server, i: u64, r: Request) needs { std.sys.Fs, std.
         }
         "frame" => {
             let at = s.project(r.part(1))?
+            if s.frame(at, r.part(2))? is .Some(f) && !f.media.is_empty() {
+                s.media_page(i, r, at, f)?
+                return
+            }
             let _ = s.open[at].missing.remove(r.part(2))
             let root = s.open[at].project.root.clone()
             let shown = s.shown.lookup(root) ?? []
@@ -253,6 +269,12 @@ priv fn kind_of(file: str) -> str {
         "woff2" => "font/woff2"
         "svg" => "image/svg+xml"
         "webp" => "image/webp"
+        "gif" => "image/gif"
+        "heic" => "image/heic"
+        "avif" => "image/avif"
+        "mp4" | "m4v" => "video/mp4"
+        "mov" => "video/quicktime"
+        "webm" => "video/webm"
         _ => "application/octet-stream"
     }
 }
@@ -261,6 +283,80 @@ priv fn Server.send_file(mut s: Server, i: u64, file: str, headers: str) needs {
     let name = std.path.file_name(file) ?? file
     let data = std.sys.Fs.read(file) catch { _ => fail refused(404, "No file $name") }
     s.answer(i, 200, kind_of(file), headers, data)
+}
+
+/// The part of a file of `length` bytes a `Range` header asks for, as from and to. All of it when
+/// there is none, or more than one. `.None` when the file has no such part.
+fn range_of(header: str, length: u64) -> Option<(u64, u64)> {
+    if !header.starts_with("bytes=") || header.contains(",") { return .Some((0, length)) }
+    let dash = header.find("-") ?? return .Some((0, length))
+    let first = header[6..dash].trim()
+    let last = header[dash + 1..].trim()
+    if first.is_empty() {
+        // The last so many bytes.
+        let count = std.num.parse_u64(last) ?? 0
+        if count == 0 || length == 0 { return .None }
+        return .Some((length - std.num.min(count, length), length))
+    }
+    let from = std.num.parse_u64(first) ?? return .Some((0, length))
+    let to = if last.is_empty() { length } else { std.num.min((std.num.parse_u64(last) ?? length).saturating_add(1), length) }
+    if from >= length || to <= from { .None } else { .Some((from, to)) }
+}
+
+/// Sends a file, or the part of it that was asked for, as fast as the other side takes it.
+priv fn Server.stream_file(mut s: Server, i: u64, r: Request, file: str) needs { std.sys.Fs } fails { Refused } {
+    let name = std.path.file_name(file) ?? file
+    if r.method != "GET" && r.method != "HEAD" { fail refused(405, "Only GET and HEAD") }
+    let fd = std.sys.Fs.open(file, .Read) catch { _ => fail refused(404, "No file $name") }
+    let length = std.sys.Fs.size(fd) ?? 0
+    let etag = "\"${changed_at(file)}-$length\""
+    let .Some((from, to)) = range_of(r.range, length) else {
+        std.sys.Fs.close_quiet(move fd)
+        s.answer(i, 416, JSON, "content-range: bytes */$length\r\n", "")
+        return
+    }
+    let part = !r.range.is_empty() && (from > 0 || to < length || r.range.starts_with("bytes=0-"))
+    let how = if s.net.list[i].last { "close" } else { "keep-alive" }
+    let range = if part { "content-range: bytes $from-${std.num.max(to, 1) - 1}/$length\r\n" } else { "" }
+    s.net.list[i].out.push_str("HTTP/1.1 ${if part { "206 Partial Content" } else { "200 OK" }}\r\ncontent-type: ${kind_of(file)}\r\ncontent-length: ${to - from}\r\n${range}accept-ranges: bytes\r\netag: $etag\r\n${NO_CACHE}x-content-type-options: nosniff\r\nconnection: $how\r\n\r\n")
+    if r.method == "HEAD" || from == to {
+        std.sys.Fs.close_quiet(move fd)
+        s.finish(i)
+        return
+    }
+    s.net.list[i].file = std.os.into_raw(move fd)
+    s.net.list[i].file_at = from
+    s.net.list[i].file_end = to
+}
+
+/// Goes on with the files that are being sent.
+fn Server.feed_files(mut s: Server) needs { std.sys.Fs } {
+    for i in 0..s.net.list.len() {
+        if s.net.list[i].file < 0 { continue }
+        // One that got shorter meanwhile cannot be finished, and only an end says so.
+        if !s.net.feed(i) { s.net.list[i].closing = true } else if s.net.list[i].file < 0 { s.finish(i) }
+    }
+}
+
+@derive(std.Json)
+struct MediaSettings {
+    frame: str
+    src: str
+    still: bool
+    /// `image`, `video`, or empty when only its address knows.
+    kind: str
+}
+
+/// The page of an image or video. Needs no compiler.
+priv fn Server.media_page(mut s: Server, i: u64, r: Request, at: u64, f: easel.core.Frame) needs { std.sys.Fs } fails { Refused } {
+    let page = std.sys.Fs.read_text("${s.home}/server/runtime/media.html") catch { _ => fail refused(500, "Easel's page for images and videos is missing. Run install.sh again") }
+    let ending = easel.core.ending_of(f.media)
+    let local = s.open[at].project.media_file(f)
+    let changed = if local is .Some(file) { changed_at(file) / MS } else { 0 }
+    let src = if local.is_some() { "/media/${s.open[at].project.id}/${last_part(f.media)}?at=$changed" } else { f.media.clone() }
+    let settings = std.json.encode(MediaSettings { frame: r.part(2), src, still: r.query.split("&").contains("still"), kind: if easel.core.is_video(ending) { "video" } else if easel.core.is_image(ending) { "image" } else { "" } })
+    let html = page.replace("THEME", if r.query.contains("theme=light") { "light" } else { "dark" }).replace("FRAME", r.part(2)).replace("HEIGHT", if f.height.is_none() { "auto" } else { "100%" }).replace("SETTINGS", settings.replace("<", "\\u003c"))
+    s.answer(i, 200, "text/html", "cache-control: no-store\r\n", html)
 }
 
 /// Passes the request on to the compiler, whose answer goes to the page as it comes.
