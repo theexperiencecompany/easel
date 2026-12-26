@@ -1,7 +1,7 @@
 import { log } from "./log.ts";
 import { listen } from "./listen.ts";
 import { onDesignMessage } from "./messages.ts";
-import { resizeView, restartPage, snapPieces } from "./native.ts";
+import { heldMemory, resizeView, restartPage, snapPieces } from "./native.ts";
 
 type Item = { frame: string; path: string; url: string };
 /** `items` are components drawn together in a gallery page. Otherwise the job is one design with a page of its own. */
@@ -19,8 +19,9 @@ const MAX_AREA = 1_900_000;
 const COMPONENT_MOST = 1600;
 /** A gallery page is replaced after this many components, so what they leave behind cannot pile up. */
 const GALLERY_USES = 400;
-/** After this many the whole page starts over in a new process, or it would grow past a gigabyte. */
+/** After this many, or with this many megabytes, the whole page starts over in a new process. Some components, maps most of all, leave a lot behind. */
 const PAGE_USES = 320;
+const PAGE_MEGABYTES = 240;
 
 /** The hidden page: draws designs and has the app take their pictures. */
 export function startRenderer(root: HTMLElement) {
@@ -29,6 +30,7 @@ export function startRenderer(root: HTMLElement) {
   let last: Promise<unknown> = Promise.resolve();
   let waiting = 0;
   let drawn = 0;
+  let leaving = false;
   listen("renderer", (message) => {
     const job = message as Job;
     // The next job arrives while one is being drawn. Loading its files meanwhile uses time that would go to waiting.
@@ -49,7 +51,8 @@ export function startRenderer(root: HTMLElement) {
     waiting--;
     drawn += job.items?.length ?? 1;
     // The server is told first, so it sends nothing more, and the page only goes once it has nothing left to do.
-    const leaving = drawn >= PAGE_USES;
+    // Once said it stays so, also when the memory falls again: the server waits for the new page.
+    leaving ||= drawn >= PAGE_USES || heldMemory > PAGE_MEGABYTES;
     await fetch(`/api/jobs/${job.job}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ results, leaving }) });
     if (leaving && waiting === 0) restartPage();
   }

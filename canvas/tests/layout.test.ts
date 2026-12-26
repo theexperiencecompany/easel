@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { type Canvas, type Frame, layout, zoomAt } from "../src/layout.ts";
-import { sizeFor } from "../src/pictures.ts";
+import { levelFor } from "../src/pictures.ts";
 
 /** Repeatable random numbers, so a failure can be run again. */
 function random(seed: number) {
@@ -101,5 +101,5 @@ test("zooming keeps the point under the pointer still", () => {
 });
 
 test("the picture size follows the zoom", () => {
-  assert.deepEqual([0.1, 0.4, 0.9, 2].map(sizeFor), [0, 1, 2, 3]);
+  assert.deepEqual([0.1, 0.3, 0.6, 1.2, 2].map(levelFor), [0, 1, 2, 3, 4]);
 });

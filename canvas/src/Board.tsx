@@ -23,13 +23,6 @@ const HIDDEN_MS = 60_000;
 const BOX_GAP = 12;
 const BOX_MARGIN = 16;
 
-
-/** The names whose value is not the same any more. */
-function changedKeys<T>(before: Record<string, T>, after: Record<string, T>): string[] {
-  if (before === after) return [];
-  return [...Object.keys(after).filter((key) => before[key] !== after[key]), ...Object.keys(before).filter((key) => !(key in after))];
-}
-
 const ask = (project: string, frames: string[], sharp: boolean) => void fetch(`/api/projects/${project}/view`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ frames, sharp }) });
 
 /** Leaves out components that were put on the canvas by the catalogue and cannot be drawn on their own. Designs always stay: their error is news. */
@@ -77,7 +70,7 @@ export function Board({ canvas, cover, dataVersion }: { canvas: Canvas; cover: b
     if (asked.current) ask(scene.current.canvas.id, [], false);
     asked.current = false;
     cameraMoved();
-    painter.current?.move(camera);
+    painter.current?.move();
     follow(camera);
   }, [follow]);
   const wake = useCallback((name: string) => setLive((before) => (before[0] === name ? before : [name, ...before.filter((other) => other !== name)].slice(0, KEEP_LIVE))), []);
@@ -87,7 +80,6 @@ export function Board({ canvas, cover, dataVersion }: { canvas: Canvas; cover: b
   }, []);
 
   const settle = useCallback((camera: Camera) => {
-    painter.current?.dropWaiting();
     if (cover) return;
     const { canvas: current, placed: at } = scene.current;
     const { pictures, failed } = current;
@@ -125,7 +117,7 @@ export function Board({ canvas, cover, dataVersion }: { canvas: Canvas; cover: b
     const made = new Painter(layers.current, { scene: () => scene.current, camera: () => camera.current, view: viewSize });
     painter.current = made;
     if (cover) camera.current = fit(scene.current.placed.bounds, viewSize(), COVER_PADDING);
-    made.move(camera.current);
+    made.move();
     announceCover();
     return () => {
       made.close();
@@ -145,18 +137,8 @@ export function Board({ canvas, cover, dataVersion }: { canvas: Canvas; cover: b
     camera.current = { zoom, x: x + (from.x - to.x) * zoom, y: y + (from.y - to.y) * zoom };
     if (world.current) world.current.style.transform = `translate(${camera.current.x}px, ${camera.current.y}px) scale(${zoom})`;
   }, [placed, camera, cover]);
-  // Only what changed is painted again.
-  const painted = useRef({ placed, focused, canvas });
   useLayoutEffect(() => {
-    const old = painted.current;
-    painted.current = { placed, focused, canvas };
-    if (old.placed !== placed || old.canvas.frames !== canvas.frames) painter.current?.refresh();
-    else {
-      const changed = [...changedKeys(old.canvas.pictures, canvas.pictures), ...changedKeys(old.canvas.failed, canvas.failed), ...changedKeys(old.canvas.missing, canvas.missing)];
-      if (old.focused !== focused) changed.push(...[old.focused, focused].filter((name) => name !== null));
-      if (changed.length > 0) painter.current?.refresh(changed);
-    }
-    painter.current?.move(camera.current);
+    painter.current?.refresh();
     follow(camera.current);
   }, [canvas, placed, focused, follow, camera]);
   useEffect(() => {
@@ -170,7 +152,7 @@ export function Board({ canvas, cover, dataVersion }: { canvas: Canvas; cover: b
 
   // Frames move when one is added or grows, so what is near can change without the camera moving.
   useEffect(() => { if (!cover) settle(camera.current); }, [placed, settle, camera, cover]);
-  // The server is through with what was asked for, so it is time for the next ones.
+  // The server is through with what was asked for, or a save made pictures old.
   useEffect(() => { if (!cover) settle(camera.current); }, [canvas.round, settle, camera, cover]);
 
   useEffect(() => onDesignMessage((message) => {

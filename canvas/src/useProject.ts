@@ -46,7 +46,7 @@ export function useProject(id: string, follow: boolean) {
           return { ...canvas, pictures: { ...canvas.pictures, ...pictures }, failed: { ...Object.fromEntries(others), ...failed }, stale: canvas.stale.filter((name) => !(name in pictures) && !(name in failed)) };
         });
         case "through": return setCanvas((canvas) => canvas && { ...canvas, stale: event.stale, round: (canvas.round ?? 0) + 1 });
-        case "stale": return setCanvas((canvas) => canvas && { ...canvas, stale: [...new Set([...canvas.stale, ...event.frames])] });
+        case "stale": return setCanvas((canvas) => canvas && { ...canvas, stale: [...new Set([...canvas.stale, ...event.frames])], round: (canvas.round ?? 0) + 1 });
         case "missing": return change({ missing: event.missing });
         case "waiting": return change({ waiting: event.waiting });
         case "comments": return change({ comments: event.comments });

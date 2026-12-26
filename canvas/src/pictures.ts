@@ -1,136 +1,194 @@
-import { SmallPictures } from "./small.ts";
+import { type Gpu, Shapes } from "./gpu.ts";
+import { log } from "./log.ts";
+import { type Answer, type Ask, LEVELS } from "./pictures.worker.ts";
 
-/** Saved sizes of a picture, as a share of the design's own size. Written by the app beside every PNG. The smallest live on shared sheets. */
-const SIZES = [
-  { suffix: ".s.jpg", scale: 0.125 },
-  { suffix: ".m.jpg", scale: 0.5 },
-  { suffix: ".l.jpg", scale: 1 },
-  { suffix: ".png", scale: 2 },
-] as const;
 /** A picture may be drawn this much bigger than it is before a sharper one is worth loading. */
 const STRETCH = 1.25;
-const MEMORY_LIMIT = 40e6;
-const PARALLEL = 6;
+/** Small pictures in one request, and on one sheet. */
+const SMALL_TOGETHER = 256;
+/** The others: fewer at a time while the canvas moves, because handing a big sheet to the graphics chip takes longer than a frame has. */
+const MOVING = { pictures: 24, pixels: 0.7e6 };
+const RESTING = { pictures: 64, pixels: 4e6 };
+const PARALLEL = 2;
+/** What the sheets that are not on screen may take. */
+const KEEP_MOVING = 48e6;
+const KEEP_RESTING = 16e6;
 
-/** Part of an image. The small pictures share a few big ones. */
-export type Piece = { image: CanvasImageSource; x: number; y: number; width: number; height: number };
-type Entry = { name: string; bitmap: ImageBitmap | null; usedAt: number };
+/** One image on the graphics chip with many pictures on it. */
+type Sheet = { texture: WebGLTexture; bytes: number; level: number; names: string[]; live: number; usedAt: number; shapes: Shapes };
+export type Piece = { sheet: Sheet; version: number; u0: number; v0: number; u1: number; v1: number; ratio: number };
+type Wanted = { name: string; version: number; level: number; far: number; pixels: number };
 
-/** Whether only the largest size is sharp when this many screen pixels cover one of the design's. */
-export const needsSharp = (needed: number) => sizeFor(needed) === SIZES.length - 1;
-
-/** The smallest saved size that is sharp when `needed` screen pixels cover one of the design's pixels. */
-export function sizeFor(needed: number): number {
-  const found = SIZES.findIndex(({ scale }) => needed <= scale * STRETCH);
-  return found === -1 ? SIZES.length - 1 : found;
+/** The level that is sharp when `needed` screen pixels cover one of the design's. */
+export function levelFor(needed: number): number {
+  const found = LEVELS.findIndex(({ scale }) => needed <= scale * STRETCH);
+  return found === -1 ? LEVELS.length - 1 : found;
 }
 
-/** Decoded pictures, within a memory limit. Decodes away from the main thread and lets go of what was drawn longest ago. */
-export class PictureCache {
-  readonly #entries = new Map<string, Entry>();
-  readonly #queue: string[] = [];
-  readonly #small: SmallPictures;
+/** Whether only the largest size is sharp when this many screen pixels cover one of the design's. */
+export const needsSharp = (needed: number) => levelFor(needed) === LEVELS.length - 1;
+
+/**
+ * Every picture, on the graphics chip. The smallest size of all of them is always there, which is little.
+ * Sharper ones are loaded for what is on screen, a sheet at a time, and go when they are out of sight.
+ */
+export class Pictures {
   readonly #project: string;
-  readonly #onLoad: (names: string[]) => void;
-  #loading = 0;
-  #bytes = 0;
-  #clock = 0;
+  readonly #gpu: Gpu;
+  readonly #onLoad: () => void;
+  readonly #levels = LEVELS.map(() => new Map<string, Piece>());
+  /** The version of each picture that was asked for last. */
+  readonly #asked = LEVELS.map(() => new Map<string, number>());
+  readonly #sheets = new Set<Sheet>();
+  readonly #worker = new Worker(new URL("./pictures.worker.ts", import.meta.url), { type: "module" });
+  readonly #loading = new Map<number, Wanted[]>();
+  #wanted: Wanted[] = [];
+  #arrived: Answer[] = [];
+  #count = 0;
+  #frame = 0;
 
-  /** `onLoad` hears which pictures became available. */
-  constructor(project: string, onLoad: (names: string[]) => void) {
+  /** `onLoad` hears when there is something new to draw. */
+  constructor(project: string, gpu: Gpu, onLoad: () => void) {
     this.#project = project;
+    this.#gpu = gpu;
     this.#onLoad = onLoad;
-    this.#small = new SmallPictures(project, onLoad);
-  }
-
-  /** The best picture ready now: the wanted size, else the nearest one already decoded. */
-  get(name: string, version: number, sharp: boolean, needed: number): Piece | null {
-    const wanted = Math.min(sizeFor(needed), SIZES.length - (sharp ? 1 : 2));
-    if (wanted > 0) {
-      const exact = this.#use(this.#url(name, version, wanted));
-      if (exact) return exact;
-      this.#load(name, this.#url(name, version, wanted));
-      for (const size of [wanted + 1, wanted - 1, wanted - 2]) {
-        const near = size > 0 && size < SIZES.length ? this.#use(this.#url(name, version, size)) : null;
-        if (near) return near;
-      }
-    }
-    return this.#small.get(name, version);
-  }
-
-  /** Forgets waiting pictures, so a fast pan loads where it ends and not everything on the way. */
-  dropWaiting() {
-    for (const url of this.#queue.splice(0)) this.#entries.delete(url);
+    this.#worker.onmessage = ({ data }: MessageEvent<Answer>) => {
+      if (!this.#loading.has(data.id)) return;
+      this.#arrived.push(data);
+      this.#onLoad();
+    };
+    this.#worker.onerror = ({ message }) => log(`pictures: ${message}`);
   }
 
   get busy(): boolean {
-    return this.#loading > 0 || this.#queue.length > 0 || this.#small.busy;
+    return this.#loading.size > 0;
   }
 
-  close() {
-    this.forget();
-    this.#small.close();
+  /** The sheets with something to draw this time. */
+  get sheets(): Sheet[] {
+    return [...this.#sheets].filter(({ shapes }) => shapes.count > 0);
+  }
+
+  /** Before drawing. Takes in what arrived, one sheet at a time while the canvas moves. */
+  start(isMoving: boolean) {
+    this.#frame++;
+    for (const { shapes } of this.#sheets) shapes.count = 0;
+    this.#wanted = [];
+    for (const answer of this.#arrived.splice(0, isMoving ? 1 : this.#arrived.length)) this.#take(answer);
+  }
+
+  /** The best piece there is now. What would be better is noted, and loaded after this frame. */
+  get(name: string, version: number, hasSharp: boolean, needed: number, far: number, pixels: number): Piece | null {
+    const level = Math.min(levelFor(needed), LEVELS.length - (hasSharp ? 1 : 2));
+    if (this.#levels[0]?.get(name)?.version !== version) this.#want(name, version, 0, far, 0);
+    const best = this.#levels[level]?.get(name);
+    if (best?.version === version) return this.#use(best);
+    if (level > 0) this.#want(name, version, level, far, pixels * (LEVELS[level]?.scale ?? 1) ** 2);
+    let found: Piece | undefined;
+    for (let away = 1; away < LEVELS.length; away++) {
+      for (const near of [level + away, level - away]) {
+        const piece = this.#levels[near]?.get(name);
+        if (piece?.version === version) return this.#use(piece);
+        found ??= piece;
+      }
+    }
+    // An older picture, while the new one is on its way.
+    return best || found ? this.#use((best ?? found) as Piece) : null;
+  }
+
+  #use(piece: Piece): Piece {
+    piece.sheet.usedAt = this.#frame;
+    return piece;
+  }
+
+  #want(name: string, version: number, level: number, far: number, pixels: number) {
+    if (this.#asked[level]?.get(name) !== version) this.#wanted.push({ name, version, level, far, pixels });
+  }
+
+  /** After drawing. Loads what was missing, nearest first, and lets go of what is out of sight. Whether more has to wait for the next frame. */
+  end(isMoving: boolean): boolean {
+    const small = this.#wanted.filter(({ level }) => level === 0);
+    for (let from = 0; from < small.length; from += SMALL_TOGETHER) this.#ask(0, small.slice(from, from + SMALL_TOGETHER));
+    const sharper = this.#wanted.filter(({ level }) => level > 0).sort((a, b) => a.far - b.far);
+    const most = isMoving ? MOVING : RESTING;
+    while (sharper.length > 0 && [...this.#loading.values()].filter(([first]) => first?.level !== 0).length < PARALLEL) {
+      const level = sharper[0]?.level ?? 1;
+      const together: Wanted[] = [];
+      let pixels = 0;
+      for (let index = 0; index < sharper.length && together.length < most.pictures; ) {
+        const next = sharper[index] as Wanted;
+        if (next.level !== level) { index++; continue; }
+        if (together.length > 0 && pixels + next.pixels > most.pixels) break;
+        pixels += next.pixels;
+        together.push(next);
+        sharper.splice(index, 1);
+      }
+      this.#ask(level, together);
+    }
+    this.trim(isMoving ? KEEP_MOVING : KEEP_RESTING);
+    return this.#arrived.length > 0;
+  }
+
+  /** Lets go of sheets that were not drawn last time, oldest first, until only this many bytes of them are left. */
+  trim(keep: number) {
+    const unused = [...this.#sheets].filter((sheet) => sheet.level > 0 && sheet.usedAt < this.#frame).sort((a, b) => b.usedAt - a.usedAt);
+    let bytes = 0;
+    for (const sheet of unused) {
+      bytes += sheet.bytes;
+      if (bytes > keep) this.#drop(sheet);
+    }
   }
 
   /** Drops every picture, as before the first visit. */
   forget() {
-    this.#small.forget();
-    this.dropWaiting();
-    for (const { bitmap } of this.#entries.values()) bitmap?.close();
-    this.#entries.clear();
-    this.#bytes = 0;
+    for (const sheet of this.#sheets) this.#gpu.gl.deleteTexture(sheet.texture);
+    this.#sheets.clear();
+    this.#loading.clear();
+    this.#arrived = [];
+    for (const each of [...this.#levels, ...this.#asked]) each.clear();
   }
 
-  #url = (name: string, version: number, size: number) => `/shots/${this.#project}/${name}${SIZES[size]?.suffix}?${version}`;
-
-  #use(url: string): Piece | null {
-    const entry = this.#entries.get(url);
-    if (!entry?.bitmap) return null;
-    entry.usedAt = ++this.#clock;
-    const { width, height } = entry.bitmap;
-    return { image: entry.bitmap, x: 0, y: 0, width, height };
+  /** For good: also ends the worker. */
+  close() {
+    this.forget();
+    this.#worker.terminate();
   }
 
-  #load(name: string, url: string) {
-    if (this.#entries.has(url)) return;
-    this.#entries.set(url, { name, bitmap: null, usedAt: ++this.#clock });
-    this.#queue.push(url);
-    this.#next();
+  #ask(level: number, wanted: Wanted[]) {
+    const id = ++this.#count;
+    for (const { name, version } of wanted) this.#asked[level]?.set(name, version);
+    this.#loading.set(id, wanted);
+    this.#worker.postMessage({ id, project: this.#project, level, pictures: wanted.map(({ name, version }) => ({ name, version })), mostSide: Math.min(this.#gpu.mostSide, 8192) } satisfies Ask);
   }
 
-  #next() {
-    while (this.#loading < PARALLEL && this.#queue.length > 0) {
-      const url = this.#queue.shift() as string;
-      this.#loading++;
-      void fetch(url)
-        .then((response) => (response.ok ? response.blob() : Promise.reject(new Error(`${url}: ${response.status}`))))
-        .then(createImageBitmap)
-        .then((bitmap) => {
-          const entry = this.#entries.get(url);
-          if (!entry) return bitmap.close();
-          entry.bitmap = bitmap;
-          this.#bytes += size(bitmap);
-          this.#trim();
-          this.#onLoad([entry.name]);
-        })
-        .catch((error: unknown) => console.warn("No picture", error))
-        .finally(() => {
-          this.#loading--;
-          this.#next();
-        });
+  #take({ id, pixels, width, height, spots, errors }: Answer) {
+    const wanted = this.#loading.get(id);
+    this.#loading.delete(id);
+    for (const error of errors) log(`no picture, ${error}`);
+    if (!wanted || !pixels) return;
+    const level = wanted[0]?.level ?? 0;
+    const sheet: Sheet = { texture: this.#gpu.makeSheet(pixels, width, height, level === 0), bytes: width * height * 4, level, names: [], live: 0, usedAt: this.#frame, shapes: new Shapes() };
+    this.#sheets.add(sheet);
+    const pieces = this.#levels[level] as Map<string, Piece>;
+    for (const { index, x, y, width: wide, height: high } of spots) {
+      const each = wanted[index];
+      if (!each) continue;
+      const old = pieces.get(each.name);
+      pieces.set(each.name, { sheet, version: each.version, u0: x / width, v0: y / height, u1: (x + wide) / width, v1: (y + high) / height, ratio: high / wide });
+      sheet.names.push(each.name);
+      sheet.live++;
+      // A sheet goes once every picture on it has a newer one elsewhere.
+      if (old && --old.sheet.live === 0) this.#drop(old.sheet);
     }
   }
 
-  #trim() {
-    if (this.#bytes <= MEMORY_LIMIT) return;
-    const oldest = [...this.#entries].filter(([, entry]) => entry.bitmap).sort(([, a], [, b]) => a.usedAt - b.usedAt);
-    for (const [url, { bitmap }] of oldest.slice(0, -1)) {
-      if (this.#bytes <= MEMORY_LIMIT || !bitmap) return;
-      this.#bytes -= size(bitmap);
-      bitmap.close();
-      this.#entries.delete(url);
+  #drop(sheet: Sheet) {
+    this.#gpu.gl.deleteTexture(sheet.texture);
+    this.#sheets.delete(sheet);
+    const pieces = this.#levels[sheet.level];
+    for (const name of sheet.names) if (pieces?.get(name)?.sheet === sheet) {
+      pieces.delete(name);
+      this.#asked[sheet.level]?.delete(name);
     }
   }
 }
-
-const size = ({ width, height }: ImageBitmap) => width * height * 4;

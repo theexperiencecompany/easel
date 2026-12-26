@@ -18,7 +18,7 @@ export type Canvas = {
   failed: Record<string, string>;
   missing: Record<string, string[]>;
   waiting: boolean;
-  /** Goes up each time the server has taken every picture that was asked for. */
+  /** Goes up when it is time to ask for pictures again: all that were asked for are taken, or some became old. */
   round?: number;
   comments: Comment[];
 };

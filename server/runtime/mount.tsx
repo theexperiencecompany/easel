@@ -82,6 +82,16 @@ export function gallery(Providers: ComponentType<{ children: ReactNode }>) {
   let drawn: Drawn;
   const height = (place: HTMLElement) => Math.ceil(place.getBoundingClientRect().height);
 
+  /** What was put on the page outside every component's own place: dialogs, menus, and what they darken the page with. */
+  const outsiders = () => [...document.querySelectorAll<HTMLElement>("body > :not(script, style, link, template)")].filter((element) => !places.some(({ place }) => place === element) && element.childElementCount + element.offsetHeight > 0);
+  /** A dialog covers its neighbours, so it leaves at once, and gets the page to itself later. */
+  const setApart = (index: number) => {
+    const [{ frame, place, root }] = places.splice(index, 1) as [(typeof places)[number]];
+    root.unmount();
+    place.remove();
+    drawn.redo.push(frame);
+  };
+
   const known = new Set<string>();
   __EASEL__.preload = (urls: string[]) => {
     const links = urls.filter((url) => !known.has(url)).map((href) => Object.assign(document.createElement("link"), { rel: "modulepreload", href }));
@@ -113,12 +123,20 @@ export function gallery(Providers: ComponentType<{ children: ReactNode }>) {
       // Keeps what is fixed or sticky inside its own component.
       if (!alone) result.place.style.contain = "layout";
       places.push({ frame: item.frame, ...result, height: 0 });
-      // A dialog or menu draws outside its own place, over its neighbours.
-      if (!alone && document.body.childElementCount > outside + 1) drawn.redo.push(item.frame);
+      if (!alone && document.body.childElementCount > outside + 1) setApart(places.length - 1);
     }
-    const expected = document.body.childElementCount;
-    await __EASEL__.rest(COMPONENT_QUIET_MS, COMPONENT_PATIENCE_MS, COMPONENT_LONGEST_MS);
-    if (!alone && document.body.childElementCount > expected) drawn.redo = items.map(({ frame }) => frame);
+    const rest = () => __EASEL__.rest(COMPONENT_QUIET_MS, COMPONENT_PATIENCE_MS, COMPONENT_LONGEST_MS);
+    await rest();
+    if (!alone) {
+      const late = outsiders();
+      for (const left of late) {
+        const owner = places.findIndex(({ place }) => place === ownerOf(left));
+        if (owner >= 0) setApart(owner);
+      }
+      // What nobody owns could belong to any of them.
+      if (outsiders().length > 0) drawn.redo = items.map(({ frame }) => frame);
+      else if (late.length > 0) await rest();
+    }
     for (const place of places) place.height = height(place.place);
     return Math.ceil(document.documentElement.scrollHeight);
   };
@@ -127,6 +145,11 @@ export function gallery(Providers: ComponentType<{ children: ReactNode }>) {
   __EASEL__.pieces = () => {
     for (const { frame, place } of places) {
       if (drawn.redo.includes(frame) || drawn.failed[frame]) continue;
+      const open = places.length === 1 ? shownBy(outsiders()) : null;
+      if (open) {
+        drawn.pieces.push({ frame, ...open });
+        continue;
+      }
       const { top } = place.getBoundingClientRect();
       const known = places.find((candidate) => candidate.frame === frame);
       if (places.length > 1 && known?.height !== height(place)) drawn.redo.push(frame);
@@ -135,6 +158,32 @@ export function gallery(Providers: ComponentType<{ children: ReactNode }>) {
     return drawn;
   };
   __EASEL__.tell({ type: "gallery" });
+}
+
+const OPEN = "[role=dialog], [role=alertdialog], [role=menu], [role=listbox], [role=tooltip], [data-radix-popper-content-wrapper]";
+const OPEN_MARGIN = 32;
+
+/** The part of the page where a dialog or menu is, with a little around it. The whole page when it does not say what it is. */
+function shownBy(outside: HTMLElement[]): { y: number; height: number } | null {
+  const visible = (element: Element) => { const { width, height } = element.getBoundingClientRect(); return width > 1 && height > 1; };
+  if (!outside.some((element) => [element, ...element.querySelectorAll("*")].some(visible))) return null;
+  const rects = outside.flatMap((element) => [element, ...element.querySelectorAll(OPEN)].filter((each) => each.matches(OPEN) && visible(each))).map((element) => element.getBoundingClientRect());
+  if (rects.length === 0) return { y: 0, height: innerHeight };
+  const top = Math.max(0, Math.floor(Math.min(...rects.map((rect) => rect.top)) - OPEN_MARGIN));
+  return { y: top, height: Math.min(innerHeight, Math.ceil(Math.max(...rects.map(({ bottom }) => bottom)) + OPEN_MARGIN)) - top };
+}
+
+/** The place of the component that put this on the page, by React's own notes on the element. */
+function ownerOf(element: HTMLElement): Element | null {
+  for (const each of [element, ...element.querySelectorAll("*")]) {
+    const key = Object.keys(each).find((name) => name.startsWith("__reactFiber$"));
+    if (!key) continue;
+    type Fiber = { return: Fiber | null; stateNode: { containerInfo?: Element } | null };
+    let fiber = (each as unknown as Record<string, Fiber>)[key];
+    while (fiber?.return) fiber = fiber.return;
+    return fiber?.stateNode?.containerInfo ?? null;
+  }
+  return null;
 }
 
 function draw(design: ReactNode, Providers: ComponentType<{ children: ReactNode }>, onError: (error: Error) => void) {

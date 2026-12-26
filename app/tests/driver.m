@@ -275,8 +275,8 @@ static void run(NSString *line) {
     } else if ([what isEqual:@"no-browser"]) {
         swap(NSWorkspace.class, @selector(openURL:), @selector(driver_openURL:));
     } else if ([what isEqual:@"middle"]) {
-        CGEventRef cg = CGEventCreateMouseEvent(NULL, kCGEventOtherMouseUp, CGPointZero, kCGMouseButtonCenter);
-        post_cg(cg, x, y);
+        post_cg(CGEventCreateMouseEvent(NULL, kCGEventOtherMouseDown, CGPointZero, kCGMouseButtonCenter), x, y);
+        post_cg(CGEventCreateMouseEvent(NULL, kCGEventOtherMouseUp, CGPointZero, kCGMouseButtonCenter), x, y);
     } else if ([what isEqual:@"menu"]) {
         // The menu a right click there would open, and with a third word, the item to choose from it.
         NSEvent *e = [NSEvent mouseEventWithType:NSEventTypeRightMouseDown location:at(x, y) modifierFlags:0 timestamp:0 windowNumber:window().windowNumber
@@ -301,16 +301,6 @@ static void run(NSString *line) {
     } else if ([what isEqual:@"front"]) {
         // Over the other windows, without taking the keyboard from the person.
         [window() orderFrontRegardless];
-    } else if ([what isEqual:@"edge"]) {
-        // Two lines of it at the bottom of the screen, over everything, deaf to the mouse. A window that is fully covered gets
-        // a slow clock from macOS, and this one is as good as out of sight without that.
-        NSRect screen = window().screen.frame;
-        window().ignoresMouseEvents = YES;
-        window().hasShadow = NO;
-        window().level = NSStatusWindowLevel;
-        window().collectionBehavior = NSWindowCollectionBehaviorCanJoinAllSpaces | NSWindowCollectionBehaviorStationary | NSWindowCollectionBehaviorIgnoresCycle;
-        [window() orderFrontRegardless];
-        [window() setFrameOrigin:NSMakePoint(NSMinX(screen) + 100, NSMinY(screen) + 2 - window().frame.size.height)];
     } else if ([what isEqual:@"cover"]) {
         // The page draws as if it were on screen, wherever the window is.
         [web(0) _setWindowOcclusionDetectionEnabled:NO];
@@ -380,9 +370,50 @@ static void time_launch(void) {
     if (age() < 15000) dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 4 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{ time_launch(); });
 }
 
+// The screen that does not exist, from display.m.
+static NSScreen *unseen(void) {
+    for (NSScreen *screen in NSScreen.screens) if ([screen.localizedName isEqual:@"Easel tests"]) return screen;
+    return nil;
+}
+
+// Puts a window on that screen before anything can show it. The picture page's own window is already out of sight.
+static void hide_away(NSWindow *w) {
+    NSScreen *screen = unseen();
+    if (!screen) {
+        fprintf(stderr, "no unseen screen, so nothing is shown\n");
+        _exit(1);
+    }
+    if (!NSContainsRect(screen.frame, w.frame) && w.frame.origin.x > -20000) {
+        // As large as on the MacBook, whatever size it had last, so runs can be compared.
+        NSSize size = { 1512, 949 };
+        [w setFrame:(NSRect){ screen.visibleFrame.origin, size } display:NO];
+    }
+}
+
+static void before(Class class, SEL name, void (^first)(id)) {
+    Method method = class_getInstanceMethod(class, name);
+    if (!method) return;
+    void (*was)(id, SEL, void *, NSInteger) = (void *)method_getImplementation(method);
+    method_setImplementation(method, imp_implementationWithBlock(^(id me, void *a, NSInteger b) { first(me); was(me, name, a, b); }));
+}
+
+// A test copy is never seen: no icon in the Dock, never the active app, and only on the unseen screen.
+static void stay_unseen(void) {
+    for (NSString *name in @[@"orderFront:", @"makeKeyAndOrderFront:", @"orderFrontRegardless", @"orderBack:", @"orderWindow:relativeTo:"]) before(NSWindow.class, NSSelectorFromString(name), ^(id w) { hide_away(w); });
+    IMP nothing = imp_implementationWithBlock(^(id me) {});
+    for (NSString *name in @[@"activate", @"activateIgnoringOtherApps:"]) {
+        Method method = class_getInstanceMethod(NSApplication.class, NSSelectorFromString(name));
+        if (method) method_setImplementation(method, nothing);
+    }
+    Method policy = class_getInstanceMethod(NSApplication.class, @selector(setActivationPolicy:));
+    BOOL (*was)(id, SEL, NSInteger) = (void *)method_getImplementation(policy);
+    method_setImplementation(policy, imp_implementationWithBlock(^BOOL(id me, NSInteger wanted) { return was(me, @selector(setActivationPolicy:), NSApplicationActivationPolicyAccessory); }));
+}
+
 __attribute__((constructor)) static void start(void) {
     const char *path = getenv("EASEL_DRIVE");
     if (!path) return;
+    stay_unseen();
     fprintf(stderr, "launch code loaded %.0f ms\n", age());
     [NSNotificationCenter.defaultCenter addObserverForName:NSWindowDidUpdateNotification object:nil queue:nil usingBlock:^(NSNotification *n) {
         static bool seen;
