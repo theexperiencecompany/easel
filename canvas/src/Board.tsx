@@ -48,7 +48,8 @@ export function Board({ canvas, cover, dataVersion }: { canvas: Canvas; cover: b
   scene.current = { canvas, placed, focused, labels: !cover };
 
   const viewSize = () => ({ width: view.current?.clientWidth ?? 0, height: view.current?.clientHeight ?? 0 });
-  const asked = useRef(false);
+  /** What was asked for and has not come yet. */
+  const asked = useRef(new Set<string>());
   const box = useRef<HTMLFormElement>(null);
   const resting = useRef<ReturnType<typeof setTimeout>>(undefined);
   const follow = useCallback((camera: Camera) => {
@@ -85,8 +86,8 @@ export function Board({ canvas, cover, dataVersion }: { canvas: Canvas; cover: b
     const sharp = needsSharp(camera.zoom * devicePixelRatio);
     const wanted = visible.filter((name) => old.has(name) || (sharp && scene.current.canvas.pictures[name]?.sharp === false)).slice(0, MOST_WANTED);
     // Pictures are only taken of what someone is looking at, however many designs there are.
-    if (wanted.length > 0 || asked.current) void fetch(`/api/projects/${scene.current.canvas.id}/view`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ frames: wanted, sharp }) });
-    asked.current = wanted.length > 0;
+    if (wanted.length > 0 || asked.current.size > 0) void fetch(`/api/projects/${scene.current.canvas.id}/view`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ frames: wanted, sharp }) });
+    asked.current = new Set(wanted);
     const { pictures, failed } = scene.current.canvas;
     if (wanted.length === 0) setKnown((before) => (before.pictures === pictures && before.failed === failed ? before : { pictures, failed }));
   }, [cover, paint]);
@@ -144,7 +145,15 @@ export function Board({ canvas, cover, dataVersion }: { canvas: Canvas; cover: b
   }, [cover, show]);
 
   // Frames move when one is added or grows, so what is near can change without the camera moving.
-  useEffect(() => { if (!cover) settle(camera.current); }, [placed, canvas.stale.length === 0, settle, camera, cover]);
+  useEffect(() => { if (!cover) settle(camera.current); }, [placed, settle, camera, cover]);
+  // Asks for the next ones once all of these are here.
+  useEffect(() => {
+    if (cover || asked.current.size === 0) return;
+    const { pictures, stale } = canvas;
+    const old = new Set(stale);
+    const sharp = needsSharp(camera.current.zoom * devicePixelRatio);
+    if ([...asked.current].every((name) => !old.has(name) && (!sharp || pictures[name]?.sharp !== false))) settle(camera.current);
+  }, [canvas, settle, camera, cover]);
 
   useEffect(() => onDesignMessage((message) => {
     if (message.type === "size") setMeasured((before) => (before[message.frame] === message.height ? before : { ...before, [message.frame]: message.height }));
