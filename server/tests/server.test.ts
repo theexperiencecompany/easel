@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import type { Annotation } from "agentation";
-import { splitBarrels } from "../src/barrels.ts";
+import { Barrels } from "../src/barrels.ts";
 import { Comments } from "../src/comments.ts";
 import { matchSample } from "../src/sample.ts";
 
@@ -21,15 +21,13 @@ test("an exact sample beats one with parameters", () => {
 function split(code: string) {
   const dir = folder();
   writeFileSync(path.join(dir, "index.js"), 'import { AIcon } from "./A.js";\nexport { BIcon } from "./B.js";\nexport { AIcon };');
-  const plugin = splitBarrels([{ name: "@icons", index: path.join(dir, "index.js") }]);
-  const result = (plugin.transform as unknown as (code: string, id: string) => { code: string } | undefined)(code, "/app/x.tsx");
-  return result?.code.replaceAll(dir, "");
+  return new Barrels([{ name: "@icons", index: path.join(dir, "index.js") }]).split(code).replaceAll(dir, "");
 }
 
 test("icon imports go straight to each icon's file and keep their line count", () => {
   assert.equal(split('import { AIcon, BIcon as B } from "@icons";'), 'import { AIcon as AIcon } from "/A.js"; import { BIcon as B } from "/B.js";');
-  assert.equal(split('import {\n  AIcon,\n  type Props,\n} from "@icons";\nrest')?.split("\n").length, 5);
-  assert.equal(split('import { x } from "@other"; // @icons'), undefined);
+  assert.equal(split('import {\n  AIcon,\n  type Props,\n} from "@icons";\nrest').split("\n").length, 5);
+  assert.equal(split('import { x } from "@other"; // @icons'), 'import { x } from "@other"; // @icons');
   assert.throws(() => split('import { Nope } from "@icons";'), /"Nope" is not exported by @icons/);
 });
 

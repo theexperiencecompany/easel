@@ -107,6 +107,7 @@ export function Board({ canvas, cover, dataVersion }: { canvas: Canvas; cover: b
   const hover = ({ clientX, clientY }: { clientX: number; clientY: number }) => {
     const name = frameAt(placed, camera.current, clientX, clientY);
     if (name) setLive((before) => (before.includes(name) ? before : [name, ...before].slice(0, KEEP_LIVE)));
+    if (view.current) view.current.style.cursor = name ? "pointer" : "";
     const note = name && missingNote(canvas.missing[name]);
     if (view.current) view.current.title = name ? (note ? `${name}\n${note}` : name) : "";
   };

@@ -1,7 +1,6 @@
 import { existsSync } from "node:fs";
 import path from "node:path";
-import { UserError } from "./projects.ts";
-import type { Workspace } from "./workspace.ts";
+import { changedAt, UserError } from "./projects.ts";
 
 export type SampleRequest = { params: Record<string, string>; query: Record<string, string>; body: unknown };
 type Samples = Record<string, unknown>;
@@ -30,12 +29,13 @@ export function matchSample(samples: Samples, method: string, pathname: string):
 const split = (pathname: string) => pathname.split("/").filter(Boolean).map(decodeURIComponent);
 
 /** The answer from the project's data.ts, or undefined when it has none for this call. */
-export async function sampleAnswer(workspace: Workspace, dir: string, method: string, url: URL, body: unknown): Promise<unknown> {
+export async function sampleAnswer(dir: string, method: string, url: URL, body: unknown): Promise<unknown> {
   const file = path.join(dir, "data.ts");
   if (!existsSync(file)) return undefined;
-  const module = await workspace.vite.ssrLoadModule(file);
+  // Node runs TypeScript itself. The time in the address makes it read the file again after a save.
+  const module = (await import(`${file}?${changedAt(file)}`)) as { default?: Samples };
   if (!module.default) throw new UserError(500, "data.ts has no default export");
-  const match = matchSample(module.default as Samples, method, url.pathname);
+  const match = matchSample(module.default, method, url.pathname);
   if (!match) return undefined;
   const { answer, params } = match;
   return typeof answer === "function" ? (await answer({ params, query: Object.fromEntries(url.searchParams), body } satisfies SampleRequest)) ?? null : answer;

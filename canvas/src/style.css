@@ -44,8 +44,9 @@ body, .view { overflow: hidden; overscroll-behavior: none; }
 }
 .comment textarea::placeholder { color: var(--quiet); }
 .comment button {
-  flex: none; display: grid; place-items: center; width: 34px; height: 34px; padding: 0; border: 0; border-radius: 17px;
+  flex: none; display: grid; place-items: center; cursor: pointer; width: 34px; height: 34px; padding: 0; border: 0; border-radius: 17px;
   color: #ffffff; background: var(--accent); transition: opacity 0.15s, transform 0.1s;
 }
 .comment button:active { transform: scale(0.94); }
-.comment button:disabled { opacity: 0.35; }
+.comment button:disabled { opacity: 0.35; cursor: default; }
+.comment { cursor: default; }

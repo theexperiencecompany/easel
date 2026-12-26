@@ -1,0 +1,95 @@
+import { mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { builtinModules } from "node:module";
+import path from "node:path";
+import { init, parse } from "es-module-lexer";
+import { ResolverFactory } from "oxc-resolver";
+import { type Plugin, rolldown } from "rolldown";
+import { isPackage, readImports } from "./imports.ts";
+import type { LibraryBuild, LibraryIndex, Wanted } from "./libraries.ts";
+
+/**
+ * Builds the packages the app uses into plain browser files, once for each lockfile.
+ * Runs as its own process, so none of the bundler's memory stays with the server.
+ */
+const build = JSON.parse(process.argv[2] ?? "") as LibraryBuild;
+const wanted: Wanted = structuredClone(build.wanted);
+for (const folder of build.scan) for (const file of sourceFiles(folder)) want(readFileSync(file, "utf8"));
+// Compiled code asks for these, though no source file mentions them.
+add("react/jsx-dev-runtime", ["jsxDEV", "Fragment"]);
+add("react/jsx-runtime", ["jsx", "jsxs", "Fragment"]);
+for (const name of build.whole) if (wanted[name]) wanted[name].whole = true;
+
+const resolver = new ResolverFactory({ conditionNames: ["browser", "import", "module", "development", "default"], mainFields: ["browser", "module", "main"], extensions: [".mjs", ".js", ".cjs", ".json"] });
+await init();
+const index: LibraryIndex = { libraries: {} };
+const input: Record<string, string> = {};
+for (const [name, { names, whole }] of Object.entries(wanted)) {
+  const place = build.from.map((folder) => resolver.sync(folder, name).path).find(Boolean);
+  if (!place || !/\.[cm]?js$/.test(place)) continue;
+  const commonjs = !hasModuleSyntax(place);
+  const file = name.replace(/[^\w]+/g, "_");
+  index.libraries[name] = { file: `${file}.js`, names, whole, commonjs };
+  input[file] = `easel-library:${name}`;
+}
+
+const places = new Map(Object.keys(index.libraries).map((name) => [name, build.from.find((folder) => resolver.sync(folder, name).path) as string]));
+const standIns = Object.keys(build.standIns);
+const plugin: Plugin = {
+  name: "easel-libraries",
+  resolveId(source, importer) {
+    if (source.startsWith("easel-library:")) return source;
+    const standIn = standIns.find((name) => source === name || source === `${name}.js`);
+    if (standIn) return { id: `/easel-stand-in/${standIn}`, external: true };
+    if (builtinModules.includes(source.replace(/^node:/, ""))) return "\0nothing";
+    if (importer?.startsWith("easel-library:")) return resolver.sync(places.get(source) ?? build.from[0] ?? "", source).path ?? null;
+    return null;
+  },
+  load(id) {
+    if (id === "\0nothing") return "export default {}";
+    if (id.endsWith(".css")) return { code: `const s=document.createElement("style");s.textContent=${JSON.stringify(readFileSync(id, "utf8"))};document.head.append(s)`, moduleType: "js" };
+    if (!id.startsWith("easel-library:")) return null;
+    const name = id.slice("easel-library:".length);
+    const library = index.libraries[name];
+    if (!library) return null;
+    // Reading names off the whole module keeps one form for every package, and the bundler still drops what nobody asked for.
+    const lines = [`import * as all from ${JSON.stringify(name)};`];
+    if (library.whole && !library.commonjs) lines.push(`export * from ${JSON.stringify(name)};`);
+    else for (const [position, exported] of library.names.filter((exported) => exported !== "default").entries()) lines.push(`const v${position} = all[${JSON.stringify(exported)}]; export { v${position} as ${exported} };`);
+    if (library.names.includes("default") || library.commonjs) lines.push(library.commonjs && library.whole ? "export default all.default ?? all;" : "export default all.default;");
+    return lines.join("\n");
+  },
+};
+
+const draft = `${build.folder}.${process.pid}`;
+const bundle = await rolldown({
+  input, plugins: [plugin], platform: "browser", cwd: build.from[0], logLevel: "silent", shimMissingExports: true, preserveEntrySignatures: "allow-extension",
+  resolve: { conditionNames: ["browser", "import", "module", "development", "default"], mainFields: ["browser", "module", "main"] },
+  transform: { define: { "process.env.NODE_ENV": '"development"', "process.env": "{}", global: "globalThis" } },
+});
+await bundle.write({ dir: draft, format: "esm", entryFileNames: "[name].js", chunkFileNames: "c-[hash].js", sourcemap: false, minify: { compress: true, mangle: false, codegen: { removeWhitespace: true } } });
+await bundle.close();
+writeFileSync(path.join(draft, "index.json"), JSON.stringify(index));
+rmSync(build.folder, { recursive: true, force: true });
+mkdirSync(path.dirname(build.folder), { recursive: true });
+renameSync(draft, build.folder);
+
+function add(name: string, names: string[], whole = false) {
+  const entry = (wanted[name] ??= { names: [], whole: false });
+  entry.names = [...new Set([...entry.names, ...names])];
+  entry.whole ||= whole;
+}
+
+function want(code: string) {
+  for (const { from, names, whole } of readImports(code)) if (isPackage(from) && !build.ignore.some((start) => from.startsWith(start))) add(from, names, whole);
+  for (const [, from = ""] of code.matchAll(/\bimport\(\s*["']([^"']+)["']\s*\)/g)) if (isPackage(from) && !build.ignore.some((start) => from.startsWith(start))) add(from, ["default"], true);
+}
+
+function sourceFiles(folder: string): string[] {
+  return readdirSync(folder, { recursive: true, encoding: "utf8" }).filter((file) => /\.tsx?$/.test(file) && !/\.(test|e2e|d)\.tsx?$|__tests__|node_modules/.test(file)).map((file) => path.join(folder, file));
+}
+
+function hasModuleSyntax(file: string): boolean {
+  if (file.endsWith(".mjs")) return true;
+  if (file.endsWith(".cjs")) return false;
+  return parse(readFileSync(file, "utf8"))[3];
+}

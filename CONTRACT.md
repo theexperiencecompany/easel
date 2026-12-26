@@ -34,10 +34,18 @@ Blood is pinned to 0.0.24.
 }
 ```
 
-`api` is `"sample"` or a base URL. `height: null` fits the content. Frame names match `[a-z0-9][a-z0-9-]*`, and the file is `<name>.tsx`. Every frame is in exactly one column. There are no coordinates: sections stack down, columns run across, frames in a column stack down.
+`api` is `"sample"` or a base URL. `height: null` fits the content. Frame names match `[a-z0-9][a-z0-9-]*`, and the file is `<name>.tsx`. Every frame is in exactly one column. There are no coordinates: sections stack down, columns run across and wrap, frames in a column stack down. Each section is drawn as an outlined box with its title, so the variations of one thing always read as one thing.
 
-`~/.easel/` holds machine state:
+Optional fields:
 
+- `sections[].group`: a heading above several sections, such as a feature. Sections of one group are packed together. Keep a group's sections next to each other in the list.
+- `sections[].note`: one quiet line beside the title.
+- `frames[].label`: shown in place of the name, such as `completed, long title`.
+- `frames[].component`: `{ "file": "apps/web/src/features/todo/components/TodoItem.tsx", "export": "TodoItem", "seed": 3, "props": {} }`. This frame has no `.tsx` file. The server draws the component with props made up from its TypeScript types. The same seed always gives the same props, and `props` overrides any of them.
+
+`~/.easel/` holds machine state (`EASEL_DIR` overrides it everywhere):
+
+- `node`: path of the Node to run, written by `install.sh`, because an app opened from Finder has no `PATH`.
 - `home`: path of this repo, written by `install.sh`.
 - `projects/<id>.json`: `{ "id", "root", "slug" }`. `id` is `<slug>-<first 6 hex of sha256(root)>`. A project whose `canvas.json` is gone is ignored and its file deleted.
 - `shots/<id>/<frame>.png`: latest picture of a frame. `shots/<id>/cover.png`: 1280x800 picture of the canvas for the home page. Each PNG is at 2x and has three small versions beside it, `.l.jpg` at 1x, `.m.jpg` at 0.5x and `.s.jpg` at 0.125x, so a canvas with hundreds of frames stays light.
@@ -55,6 +63,7 @@ Blood is pinned to 0.0.24.
 | `GET /api/projects/:id/wait` | Blocks up to 50 s. `200 [Comment]` that the person sent since the last call, `204` on timeout: call again. Comments sent while nobody was waiting are kept and answer the next call at once |
 | `POST /api/projects/:id/comments/:n/done` `{ "note" }` | `200` |
 | `POST /api/projects/:id/comments/:n/reply` `{ "text" }` | `200` |
+| `POST /api/projects/:id/catalog` `{ "folder": "apps/web/src/features/todo", "variations": 4 }` | `{ "components": [{ "group": "todo", "name": "TodoItem", "file", "export", "width": 480, "height": null, "variations": [{ "seed": 0, "label": "completed" }] }], "skipped": [{ "file", "reason" }] }`. Reads types, writes nothing. Can take a minute the first time |
 | `POST /api/projects/:id/shot` `{ "frames": ["v1"] }` | Empty list means every frame. `[{ "frame", "path", "error": null or text, "notes": ["No sample data for GET /user/me"] }]`. `503` when no app is there to take pictures |
 
 `Comment`: `{ "n": 3, "status": "open"|"done", "state": "draft"|"sent"|"taken"|"done", "frame": "v1"|null, "text", "element": "button \"Add\""|null, "component": "TodoSidebar > Button", "source": "apps/web/src/.../TodoSidebar.tsx:41"|null, "replies": [{ "from": "you"|"agent", "text" }] }`. `element` is null when the comment is on the whole design. `n` counts up from 1 in each project. Errors are `{ "error": "text" }` with a 4xx or 5xx status.

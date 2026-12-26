@@ -1,0 +1,103 @@
+import { execFile } from "node:child_process";
+import { createHash } from "node:crypto";
+import { existsSync, readFileSync, utimesSync } from "node:fs";
+import { readFile, writeFile } from "node:fs/promises";
+import path from "node:path";
+import { promisify } from "node:util";
+import { STATE } from "./paths.ts";
+
+export type Wanted = Record<string, { names: string[]; whole: boolean }>;
+export type Library = { file: string; names: string[]; whole: boolean; commonjs: boolean };
+export type LibraryIndex = { libraries: Record<string, Library> };
+export type LibraryBuild = {
+  folder: string;
+  /** Where to look packages up from, in order. */
+  from: string[];
+  /** Source folders to read imports from. */
+  scan: string[];
+  wanted: Wanted;
+  /** Packages to keep every export of, because designs reach for parts the app does not use yet. */
+  whole: string[];
+  /** Import prefixes that are not packages, such as the app's own aliases. */
+  ignore: string[];
+  /** Files that replace a package, by its name. */
+  standIns: Record<string, string>;
+};
+
+/** Change this when build-libraries.ts builds differently, so nothing old is used. */
+const FORMAT = 2;
+const run = promisify(execFile);
+
+/**
+ * The app's packages as browser files on disk, shared by every worktree with the same lockfile.
+ * The server only remembers their names.
+ */
+export class Libraries {
+  readonly #settings: Omit<LibraryBuild, "folder" | "wanted">;
+  readonly #lock: string;
+  readonly #onRebuilt: () => void;
+  #index: LibraryIndex = { libraries: {} };
+  #folder = "";
+  #building: Promise<void> | null = null;
+  #missing: Wanted = {};
+
+  constructor(settings: Omit<LibraryBuild, "folder" | "wanted">, lockfile: string, onRebuilt: () => void) {
+    this.#settings = settings;
+    this.#onRebuilt = onRebuilt;
+    this.#lock = createHash("sha256").update(readFileSync(lockfile)).update(JSON.stringify([FORMAT, settings.whole, Object.keys(settings.standIns)])).digest("hex").slice(0, 12);
+    const latest = path.join(STATE, "libraries", this.#lock, "latest");
+    if (existsSync(latest)) this.#open(readFileSync(latest, "utf8"));
+  }
+
+  /** The library, once it is built with these names in it. */
+  async get(name: string, names: string[], whole: boolean): Promise<Library | null> {
+    if (!this.#has(name, names, whole)) {
+      const missing = (this.#missing[name] ??= { names: [], whole: false });
+      missing.names.push(...names);
+      missing.whole ||= whole;
+      // Several files are compiled at once, and each may miss something: wait a moment and build for all of them.
+      this.#building ??= new Promise((resolve) => setTimeout(resolve, 30)).then(() => this.#build()).finally(() => { this.#building = null; });
+      await this.#building;
+      if (!this.#has(name, names, whole)) return this.#index.libraries[name] ?? null;
+    }
+    return this.#index.libraries[name] ?? null;
+  }
+
+  url = (base: string, library: Library) => `${base}lib/${this.#lock}/${path.basename(this.#folder)}/${library.file}`;
+
+  /** A library's code for one worktree. The address names the build, so a page can keep it forever. */
+  static async read(base: string, standIns: Record<string, string>, address: string): Promise<string | null> {
+    const folder = path.join(STATE, "libraries");
+    const file = path.join(folder, address);
+    if (!file.startsWith(`${folder}/`) || !file.endsWith(".js") || !existsSync(file)) return null;
+    return (await readFile(file, "utf8")).replace(/(["'`])\/easel-stand-in\/([^"'`]+)\1/g, (_all, _quote, name: string) => JSON.stringify(`${base}f${standIns[name]}`));
+  }
+
+  #has(name: string, names: string[], whole: boolean): boolean {
+    const library = this.#index.libraries[name];
+    return library !== undefined && (library.whole || (!whole && names.every((wanted) => library.names.includes(wanted))));
+  }
+
+  async #build() {
+    const wanted: Wanted = Object.fromEntries(Object.entries(this.#index.libraries).map(([name, { names, whole }]) => [name, { names, whole }]));
+    for (const [name, { names, whole }] of Object.entries(this.#missing)) wanted[name] = { names: [...new Set([...(wanted[name]?.names ?? []), ...names])], whole: whole || (wanted[name]?.whole ?? false) };
+    this.#missing = {};
+    const first = this.#folder === "";
+    const folder = path.join(STATE, "libraries", this.#lock, createHash("sha256").update(JSON.stringify(wanted)).digest("hex").slice(0, 12));
+    if (!existsSync(path.join(folder, "index.json"))) {
+      const build: LibraryBuild = { ...this.#settings, scan: first ? this.#settings.scan : [], folder, wanted };
+      await run(process.execPath, [path.join(import.meta.dirname, "build-libraries.ts"), JSON.stringify(build)], { maxBuffer: 1e8 });
+    }
+    await writeFile(path.join(STATE, "libraries", this.#lock, "latest"), path.basename(folder));
+    this.#open(path.basename(folder));
+    if (!first) this.#onRebuilt();
+  }
+
+  #open(name: string) {
+    const folder = path.join(STATE, "libraries", this.#lock, name);
+    if (!existsSync(path.join(folder, "index.json"))) return;
+    this.#folder = folder;
+    this.#index = JSON.parse(readFileSync(path.join(folder, "index.json"), "utf8")) as LibraryIndex;
+    utimesSync(folder, new Date(), new Date());
+  }
+}

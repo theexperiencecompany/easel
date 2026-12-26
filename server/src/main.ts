@@ -1,4 +1,4 @@
-import { createReadStream, existsSync, readFileSync } from "node:fs";
+import { createReadStream, existsSync, readFileSync, realpathSync } from "node:fs";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import path from "node:path";
 import { Readable } from "node:stream";
@@ -8,14 +8,14 @@ import { setFlagsFromString } from "node:v8";
 import { runInNewContext } from "node:vm";
 import type { Annotation } from "agentation";
 import { Comments } from "./comments.ts";
-import { serveLibrary } from "./deps.ts";
 import { Hub, isOwnPage } from "./events.ts";
 import { HOME, ORIGIN, PORT } from "./paths.ts";
 import { COVER, Pictures, RENDERER } from "./pictures.ts";
 import { changedAt, designFile, getProject, type Project, pictureFile, readCanvas, readPicture, UserError, watchProject } from "./projects.ts";
 import { sampleAnswer } from "./sample.ts";
 import { type Compiled, originalSource } from "./source.ts";
-import { compileError, framePage, openWorkspace, workspaceFor } from "./workspace.ts";
+import { Libraries } from "./libraries.ts";
+import { frameEntry, framePage, type Workspace, Workspaces } from "./workspace.ts";
 
 // Compiling makes a lot of short-lived text. A small young heap returns it sooner, at no measured cost in speed.
 setFlagsFromString("--max-semi-space-size=4");
@@ -27,10 +27,11 @@ const QUIET_MS = 3000;
 const PICTURE_DELAY_MS = 1200;
 const EXIT_AFTER_IDLE_MS = 10 * 60_000;
 const PAGES = path.join(HOME, "canvas/dist");
-const TYPES: Record<string, string> = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".png": "image/png", ".jpg": "image/jpeg", ".woff2": "font/woff2", ".svg": "image/svg+xml" };
+const TYPES: Record<string, string> = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".png": "image/png", ".jpg": "image/jpeg", ".woff2": "font/woff2", ".svg": "image/svg+xml", ".webp": "image/webp", ".avif": "image/avif", ".gif": "image/gif", ".jpeg": "image/jpeg", ".mp3": "audio/mpeg", ".mp4": "video/mp4" };
 
 const hub = new Hub();
 const pictures = new Pictures(hub);
+const workspaces = new Workspaces(hub, designsChanged);
 const comments = new Map<string, Comments>();
 /** Calls a design made that its sample data does not answer, by project then frame. */
 const missing = new Map<string, Map<string, Set<string>>>();
@@ -57,12 +58,7 @@ async function handle(req: IncomingMessage, res: ServerResponse) {
 
   const [area = "", id = "", ...rest] = url.pathname.split("/").filter(Boolean).map(decodeURIComponent);
   switch (area) {
-    case "w": {
-      const workspace = await workspaceFor(url.pathname);
-      if (!workspace) throw new UserError(404, "This page is from before Easel restarted. Reload it");
-      if (await serveLibrary(workspace, url, res)) return;
-      return workspace.vite.middlewares(req, res, () => json(res, 404, { error: "Not found" }));
-    }
+    case "w": return code(req, res, url, id);
     case "canvas": case "render": return file(res, path.join(PAGES, "index.html"));
     case "assets": return file(res, path.join(PAGES, "assets", path.basename(url.pathname)), true);
     case "shots": return file(res, path.join(path.dirname(pictureFile(getProject(id), "")), path.basename(rest[0] ?? "")), true);
@@ -84,7 +80,7 @@ async function api(req: IncomingMessage, res: ServerResponse, method: string, ar
   const project = getProject(id);
   switch (`${method} ${action}`) {
     case "GET canvas": return json(res, 200, canvasState(project));
-    case "GET why": return json(res, 200, { error: await compileError(await open(project), designFile(project, rest[0] ?? "")) });
+    case "GET why": return json(res, 200, { error: await open(project).compiler.problem(designFile(project, rest[0] ?? "")) });
     case "GET comments": return json(res, 200, commentsOf(project).list());
     case "GET wait": return wait(res, project);
     case "POST say": {
@@ -98,7 +94,7 @@ async function api(req: IncomingMessage, res: ServerResponse, method: string, ar
       return json(res, 200, { ok: true });
     case "POST origin": {
       const { component, compiled } = (await body(req)) as { component: string | null; compiled: Compiled | null };
-      commentsOf(project).setOrigin(rest[0] ?? "", { component, source: compiled && (await originalSource(compiled)) });
+      commentsOf(project).setOrigin(rest[0] ?? "", { component, source: compiled && (await originalSource(workspaces, compiled)) });
       return json(res, 200, { ok: true });
     }
     case "POST shot": return shot(req, res, project);
@@ -119,7 +115,7 @@ async function api(req: IncomingMessage, res: ServerResponse, method: string, ar
   }
 }
 
-const open = (project: Project) => openWorkspace(project.root, http, designsChanged);
+const open = (project: Project) => workspaces.open(project.root);
 
 function commentsOf(project: Project): Comments {
   let store = comments.get(project.id);
@@ -145,18 +141,59 @@ async function frame(res: ServerResponse, project: Project, name: string, theme:
   if (!existsSync(designFile(project, name))) throw new UserError(404, `No design ${name}.tsx in ${project.dir}`);
   missing.get(project.id)?.delete(name);
   res.writeHead(200, { "content-type": "text/html", "cache-control": "no-store" });
-  res.end(await framePage(await open(project), project, name, theme, readCanvas(project).frames[name]?.height === null));
+  res.end(await framePage(open(project), project, name, theme, readCanvas(project).frames[name]?.height === null));
+}
+
+/** Everything a design's page loads: `f` is a file as code, `a` a file as it is, `lib` a package, `public` the app's public folder. */
+async function code(req: IncomingMessage, res: ServerResponse, url: URL, key: string) {
+  const workspace = workspaces.byKey(key);
+  if (!workspace) throw new UserError(404, "This page is from before Easel restarted. Reload it");
+  const { compiler } = workspace;
+  const [, kind = "", rest = ""] = url.pathname.slice(compiler.base.length - 1).match(/^\/(\w+)(\/.*)$/) ?? [];
+  const name = decodeURIComponent(rest);
+  switch (kind) {
+    case "f": {
+      const tag = await compiler.tag(allowed(workspace, name));
+      if (req.headers["if-none-match"] === tag) return res.writeHead(304, { etag: tag }).end();
+      return script(res, await compiler.script(name), { etag: tag, "cache-control": "no-cache" });
+    }
+    case "lib": {
+      const library = await Libraries.read(compiler.base, compiler.standIns, name.slice(1));
+      if (library === null) throw new UserError(404, `No library ${name}`);
+      return script(res, library, { "cache-control": "max-age=31536000, immutable" });
+    }
+    case "entry": {
+      const [, id = "", frame = ""] = name.match(/^\/([^/]+)\/([^/]+)\.js$/) ?? [];
+      return script(res, await frameEntry(workspace, getProject(id), frame), { "cache-control": "no-store" });
+    }
+    case "changed": return res.end(String(compiler.changedAt));
+    case "a": return file(res, allowed(workspace, name));
+    case "public": return file(res, path.join(workspace.app, "public", path.normalize(name)));
+    default: throw new UserError(404, "Not found");
+  }
+}
+
+/** Pages may load the worktree and Easel's own runtime, and nothing else on this Mac. */
+function allowed({ root }: Workspace, name: string): string {
+  const real = realpathSync(name, { encoding: "utf8" });
+  if (![root, realpathSync(root), HOME].some((folder) => name.startsWith(`${folder}/`) || real.startsWith(`${folder}/`))) throw new UserError(403, `${name} is outside this worktree`);
+  return name;
+}
+
+function script(res: ServerResponse, code: string, headers: Record<string, string>) {
+  res.writeHead(200, { "content-type": "text/javascript", ...headers });
+  res.end(code);
 }
 
 async function data(req: IncomingMessage, res: ServerResponse, project: Project, url: URL) {
-  const workspace = await open(project);
+  const { adapter } = open(project);
   const { api: source } = readCanvas(project);
   const method = req.method ?? "GET";
   const inner = new URL(url.pathname.slice(`/data/${project.id}`.length) + url.search, ORIGIN);
   if (source !== "sample") return proxy(req, res, new URL(inner.pathname + inner.search, source));
 
-  if (inner.pathname.startsWith(workspace.adapter.apiPrefix)) inner.pathname = inner.pathname.slice(workspace.adapter.apiPrefix.length);
-  const answer = await sampleAnswer(workspace, project.dir, method, inner, method === "GET" ? null : await body(req));
+  if (inner.pathname.startsWith(adapter.apiPrefix)) inner.pathname = inner.pathname.slice(adapter.apiPrefix.length);
+  const answer = await sampleAnswer(project.dir, method, inner, method === "GET" ? null : await body(req));
   if (answer !== undefined) return json(res, 200, answer);
 
   const call = `${method} ${inner.pathname}`;
@@ -312,6 +349,7 @@ function file(res: ServerResponse, name: string, forever = false) {
 
 hub.attach(http, (topic) => {
   if (topic === RENDERER) return () => pictures.stopped();
+  if (topic.startsWith("code-")) return () => {};
   try {
     return watchCanvas(getProject(topic));
   } catch (error) {

@@ -39,7 +39,7 @@ function commentedElement({ frame }: Annotation): Element | null {
 function appPlace(stack: string | undefined): Origin["compiled"] {
   for (const line of stack?.split("\n") ?? []) {
     const [, url, row, column] = line.trim().match(FRAME) ?? [];
-    if (url && !/\/node_modules\/|\/vite\/deps\/|\/server\/(runtime|adapters)\//.test(url)) return { url, line: Number(row), column: Number(column) };
+    if (url && !/\/w\/\w+\/lib\/|\/node_modules\/|\/server\/(runtime|adapters)\//.test(url)) return { url, line: Number(row), column: Number(column) };
   }
   return null;
 }

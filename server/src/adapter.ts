@@ -1,4 +1,3 @@
-import type { AliasOptions } from "vite";
 import type { Barrel } from "./barrels.ts";
 
 /** What Easel must know about a codebase to draw its components. One folder per codebase in server/adapters/. */
@@ -12,7 +11,11 @@ export type Adapter = {
    */
   styles(app: string): { sheets: [...string[], string]; sources: string[] };
   /** The app's own import aliases. */
-  alias(app: string, root: string): Extract<AliasOptions, readonly unknown[]>;
+  alias(app: string, root: string): { find: RegExp; replacement: string }[];
+  /** How imports of the app's own code start, so they are not taken for packages. */
+  ownPrefixes: string[];
+  /** Packages designs may use any part of, such as the component library. The rest only carry what the app imports. */
+  wholePackages: string[];
   /** Big index files, such as an icon library, that designs should import one file at a time from. */
   barrels(app: string): Barrel[];
   /** A component that wraps every design with the app's providers. */

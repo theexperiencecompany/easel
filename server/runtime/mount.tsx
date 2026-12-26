@@ -3,7 +3,7 @@ import { createRoot } from "react-dom/client";
 
 declare global {
   var __EASEL__: {
-    project: string; frame: string; api: string;
+    project: string; frame: string; api: string; publicFiles: string;
     tell(message: Record<string, unknown>): void;
     show(text: string): void;
     crashed(error: Error): void;
@@ -42,6 +42,3 @@ export function mount(Design: ComponentType, Providers: ComponentType<{ children
   );
   void __EASEL__.settle();
 }
-
-// A page that already failed cannot be patched in place, so any saved change reloads it.
-if (import.meta.hot) import.meta.hot.on("vite:beforeUpdate", () => { if (document.getElementById("easel-error")) location.reload(); });

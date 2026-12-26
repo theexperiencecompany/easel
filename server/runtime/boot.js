@@ -35,10 +35,10 @@
   // Only the app's own files help: library lines and the server's address are noise.
   const readable = (error) => {
     const lines = String(error?.stack ?? error).split("\n");
-    const useful = lines.filter((line) => !line.includes("http") || !/\/vite\/deps\/|\/node_modules\/|\/server\/(runtime|adapters)\//.test(line));
+    const useful = lines.filter((line) => !line.includes("http") || !/\/w\/\w+\/lib\/|\/node_modules\/|\/server\/(runtime|adapters)\//.test(line));
     const message = String(error?.message ?? error);
     if (!useful[0]?.includes(message)) useful.unshift(message);
-    return useful.join("\n").replace(/https?:\/\/[^/]+\/w\/[^/]+\/(@fs)?/g, "").replace(/\?[tv]=[\w.]+/g, "");
+    return useful.join("\n").replace(/https?:\/\/[^/]+\/w\/[^/]+\/f/g, "").replace(/\?[tv]=[\w.]+/g, "");
   };
   __EASEL__.tell = tell;
   __EASEL__.crashed = (error) => show(readable(error));
@@ -49,6 +49,18 @@
     show((await response.json()).error ?? ["The design did not load, but every file it imports compiles.", ...missing].join("\n"));
   };
   addEventListener("error", (event) => { if (event.error && !failed) __EASEL__.crashed(event.error); });
+
+  const listen = () => {
+    const socket = new WebSocket(`ws://${location.host}/events/code-${__EASEL__.code}`);
+    socket.onmessage = ({ data }) => __EASEL__.update?.(JSON.parse(data)) ?? location.reload();
+    // Something may have been saved while this page was loading, or while the server was away.
+    socket.onopen = async () => {
+      const changed = Number(await (await fetch(`/w/${__EASEL__.code}/changed/`)).text());
+      if (changed > __EASEL__.madeAt) location.reload();
+    };
+    socket.onclose = () => setTimeout(listen, 1000);
+  };
+  listen();
 
   // "Settled" means it is safe to take a picture: fonts and images are in, and nothing has changed for a moment.
   __EASEL__.settle = async () => {
