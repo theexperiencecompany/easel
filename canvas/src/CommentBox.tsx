@@ -1,4 +1,5 @@
 import { type FormEvent, type KeyboardEvent, type RefObject, useEffect, useRef, useState } from "react";
+import { playOrPause } from "./film.ts";
 import type { Comment } from "./layout.ts";
 
 const SHOWN = 3;
@@ -25,6 +26,8 @@ export function CommentBox({ project, frame, label, comments, box, onClose }: Pr
     // Enter that picks a word in Japanese or Chinese input is not a send.
     if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) void send();
     else if (event.key === "Escape") onClose();
+    // The field has the keys after a click, and a video is played with the space bar.
+    else if (event.key === " " && !text && playOrPause(frame)) {}
     else return;
     event.preventDefault();
     event.stopPropagation();

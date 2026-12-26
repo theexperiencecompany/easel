@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { CommentBox } from "./CommentBox.tsx";
 import { cameraMoved } from "./FrameMeter.tsx";
+import { isPlaying } from "./film.ts";
 import { FrameView } from "./FrameView.tsx";
 import { type Camera, type Canvas, type Section, fit, inView, layout, nearestFirst } from "./layout.ts";
 import { onDesignMessage } from "./messages.ts";
@@ -17,7 +18,7 @@ const REST_MS = 160;
 /** Small designs are looked at, not used. */
 const LIVE_ZOOM = 0.35;
 const MOST_WANTED = 400;
-/** With the app out of sight this long, nothing runs. */
+/** With the app out of sight this long, nothing runs but what plays. */
 const HIDDEN_MS = 60_000;
 
 const BOX_GAP = 12;
@@ -73,7 +74,7 @@ export function Board({ canvas, cover, dataVersion }: { canvas: Canvas; cover: b
     painter.current?.move();
     follow(camera);
   }, [follow]);
-  const wake = useCallback((name: string) => setLive((before) => (before[0] === name ? before : [name, ...before.filter((other) => other !== name)].slice(0, KEEP_LIVE))), []);
+  const wake = useCallback((name: string) => setLive((before) => (before[0] === name ? before : [name, ...before.filter((other) => other !== name)].filter((each, index) => index < KEEP_LIVE || isPlaying(each)))), []);
   const focusOn = useCallback((name: string, typing: boolean) => {
     setFocused(name);
     if (typing) box.current?.querySelector("textarea")?.focus({ preventScroll: true });
@@ -163,7 +164,7 @@ export function Board({ canvas, cover, dataVersion }: { canvas: Canvas; cover: b
     let timer: ReturnType<typeof setTimeout>;
     const change = () => {
       clearTimeout(timer);
-      if (document.hidden) timer = setTimeout(() => setLive([]), HIDDEN_MS);
+      if (document.hidden) timer = setTimeout(() => setLive((before) => before.filter(isPlaying)), HIDDEN_MS);
       else settle(camera.current);
     };
     document.addEventListener("visibilitychange", change);
