@@ -1,0 +1,227 @@
+/// The command agents use to put designs on an Easel canvas and hear back about them.
+namespace easel.cli
+
+const YEAR_MINUTES: u64 = 525_600
+const MINUTE: u64 = 60_000_000_000
+const SECOND: u64 = 1_000_000_000
+/// How long the app may take to open before a picture is given up on.
+const APP_SECONDS: u64 = 30
+
+struct Context {
+    state: str
+    worktree: Option<easel.core.Worktree>
+    project: Option<str>
+}
+
+priv fn Context.choose(c: Context) -> easel.core.Project needs { std.sys.Fs } fails { easel.core.Problem, std.sys.IoError, std.Malformed } {
+    let root: Option<str> = if c.worktree is .Some(w) { .Some(w.root.clone()) } else { .None }
+    easel.core.choose(c.state, root, c.project)?
+}
+
+priv fn print(text: str) needs { std.sys.Stdio } fails { std.sys.IoError } { std.sys.Stdio.write_out(text)? }
+
+priv fn place_of(p: Placement) -> Option<easel.core.Place> {
+    if p.section is .Some(section) { return .Some(.In(section.clone())) }
+    if p.after is .Some(f) { return .Some(.After(f.clone())) }
+    if p.before is .Some(f) { return .Some(.Before(f.clone())) }
+    if p.under is .Some(f) { return .Some(.Under(f.clone())) }
+    .None
+}
+
+priv fn size_of_flag(text: Option<str>) -> Option<easel.core.Size> fails { easel.core.Problem } {
+    if text is .Some(t) { .Some(easel.core.parse_size(t)?) } else { .None }
+}
+
+/// Where the frame ended up, so a wrong section or neighbour is noticed at once.
+priv fn where_text(l: easel.core.Layout, name: str) -> str {
+    for s in l.sections {
+        for i in 0..s.columns.len() {
+            if s.columns[i].contains(name) { return "\"${s.title}\", column ${i + 1} of ${s.columns.len()}" }
+        }
+    }
+    ""
+}
+
+priv fn number(text: str) -> Option<u64> {
+    (try std.num.parse_u64(if text.starts_with("#") { text[1..].clone() } else { text.clone() })).ok()
+}
+
+priv fn shots(state: str, p: easel.core.Project, frames: Vec<str>) -> Vec<easel.core.Shot>
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio, http.Client }
+    fails { easel.core.Problem, std.sys.IoError, http.ClientError } {
+    easel.core.ensure_server()?
+    if easel.core.shoot(p.id, frames)? is .Some(done) { return done }
+    std.sys.Stdio.eprintln("Opening the Easel app to take pictures.")
+    easel.core.start_app(state, false)?
+    let end = std.sys.Clock.now() + APP_SECONDS * SECOND
+    while std.sys.Clock.now() < end {
+        std.sys.Clock.sleep(std.time.millis(250))
+        if easel.core.shoot(p.id, frames)? is .Some(done) { return done }
+    }
+    fail easel.core.problem("The Easel app opened but did not connect within $APP_SECONDS seconds. Quit it and try again.")
+}
+
+/// The person's comments, or `.None` when `minutes` pass first.
+priv fn await_comments(id: str, minutes: Option<u64>) -> Option<Vec<easel.core.Comment>>
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, http.Client }
+    fails { easel.core.Problem, std.sys.IoError, http.ClientError } {
+    let end: u64 = if minutes is .Some(m) { std.sys.Clock.now() + std.num.min(m, YEAR_MINUTES) * MINUTE } else { std.u64.MAX }
+    let lost: u64 = 0
+    loop {
+        let now = std.sys.Clock.now()
+        if now >= end { return .None }
+        easel.core.ensure_server()?
+        let got = easel.core.wait(id, (end - now) / 1_000_000 + 1) catch {
+            // The server may be restarted while someone thinks; only one that keeps failing is a problem.
+            http.ClientError.Request { method, url, kind } => {
+                lost += 1
+                if lost > 5 { fail http.ClientError.Request { method, url, kind } }
+                std.sys.Clock.sleep(std.time.millis(500))
+                continue
+            }
+            e => fail e,
+        }
+        lost = 0
+        if got is .Some(comments) { return .Some(comments) }
+    }
+}
+
+priv fn run(a: Args) -> u8
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio, http.Client }
+    fails { easel.core.Problem, std.sys.IoError, std.Malformed, http.ClientError } {
+    if a.command is .Guide {
+        print(GUIDE)?
+        return 0
+    }
+    let c = Context { state: easel.core.state_dir(), worktree: easel.core.find_worktree(std.sys.Fs.resolve(".")?)?, project: if (a.project ?? "").is_empty() { .None } else { a.project.clone() } }
+    match a.command {
+        .Guide => {}
+        .New { title } => {
+            let .Some(w) = c.worktree else { fail easel.core.misuse("This folder is not in a git repository. Go to the codebase you are designing for, then run easel new again.") }
+            let p = easel.core.create(c.state, w, title)?
+            print("Made ${p.dir()}\nNext:\n  easel add v1 -p ${p.slug}\n  edit ${p.file("v1")}\n  easel shot v1 -p ${p.slug}\nHow it all works: easel guide\n")?
+        }
+        .Ls { json } => {
+            let all = easel.core.list(c.state)?
+            print(if json { "${std.json.encode(all)}\n" } else { projects_text(all, std.sys.Clock.wall().ns / 1_000_000_000) })?
+        }
+        .RmProject { slug, yes } => {
+            c.project = .Some(slug.clone())
+            let p = c.choose()?
+            if !yes { fail easel.core.misuse("This deletes ${p.dir()} and every design in it. To go ahead: easel rm-project ${p.id} --yes") }
+            p.delete(c.state)?
+            print("Deleted ${p.dir()}\n")?
+        }
+        .Add { frame, place, size, theme, copy } => {
+            if frame.is_empty() { fail easel.core.misuse("Name the frames to add, such as: easel add v1") }
+            let sized = size_of_flag(size)?
+            let p = c.choose()?
+            let l = p.add(frame, place_of(place) ?? .End, sized, theme, copy)?
+            for f in frame { print("${p.file(f)}  ${easel.core.size_text(l.frame(f)?)}, in ${where_text(l, f)}\n")? }
+        }
+        .Move { frame, place } => {
+            let .Some(to) = place_of(place) else { fail easel.core.misuse("Say where $frame goes with one of --section, --after, --before or --under.") }
+            let l = c.choose()?.edit { l => l.move_to(frame, to)? }?
+            print("$frame is now in ${where_text(l, frame)}\n")?
+        }
+        .Set { frame, size, theme } => {
+            let sized = size_of_flag(size)?
+            if sized.is_none() && theme.is_none() { fail easel.core.misuse("Say what to change with --size or --theme.") }
+            let l = c.choose()?.edit { l => l.resize(frame, sized, theme)? }?
+            print("$frame is now ${easel.core.size_text(l.frame(frame)?)}\n")?
+        }
+        .RenameSection { from, to } => {
+            let _ = c.choose()?.edit { l => l.rename_section(from, to)? }?
+            print("\"$from\" is now \"$to\"\n")?
+        }
+        .Rm { frame } => {
+            let p = c.choose()?
+            p.remove_frame(frame)?
+            print("Removed $frame and deleted ${p.file(frame)}\n")?
+        }
+        .Layout => {
+            let p = c.choose()?
+            print(p.read()?.text(p.slug))?
+        }
+        .Shot { frame, json } => {
+            let p = c.choose()?
+            let l = p.read()?
+            if l.names().is_empty() { fail easel.core.problem("The canvas is empty. Add a frame first with: easel add v1") }
+            for f in frame { let _ = l.frame(f)? }
+            let done = shots(c.state, p, frame)?
+            print(if json { "${std.json.encode(done)}\n" } else { shots_text(done) })?
+            if done.any({ s => s.error.is_some() }) { return 1 }
+        }
+        .Wait { timeout, json } => {
+            let p = c.choose()?
+            let .Some(all) = await_comments(p.id, timeout)? else {
+                fail easel.core.problem("No comments came in time. Wait again with: easel wait -p ${p.slug}")
+            }
+            print(if json { "${std.json.encode(all)}\n" } else { "${comments_text(p, all)}\nFix these, then close each with: easel done <n> \"what changed\"\n" })?
+        }
+        .Comments { all, json } => {
+            let p = c.choose()?
+            easel.core.ensure_server()?
+            let shown: Vec<easel.core.Comment> = [x.clone() for x in easel.core.comments(p.id)? if all || x.status == "open"]
+            print(if json { "${std.json.encode(shown)}\n" } else if shown.is_empty() { "No ${if all { "" } else { "open " }}comments.\n" } else { comments_text(p, shown) })?
+        }
+        .Done { words } => {
+            let ns: Vec<u64> = []
+            while ns.len() < words.len() && number(words[ns.len()]) is .Some(n) { ns.push(n) }
+            if ns.is_empty() { fail easel.core.misuse("Give the comment numbers first, such as: easel done 3 4 \"Moved the button\"") }
+            let note = std.text.join(words.slice(ns.len(), words.len()), " ")
+            let p = c.choose()?
+            easel.core.ensure_server()?
+            for n in ns {
+                easel.core.finish(p.id, n, note)?
+                print("Done: #$n\n")?
+            }
+        }
+        .Reply { n, text } => {
+            let .Some(id) = number(n) else { fail easel.core.misuse("\"$n\" is not a comment number. For example: easel reply 4 \"Which list?\"") }
+            let p = c.choose()?
+            easel.core.ensure_server()?
+            easel.core.reply(p.id, id, text)?
+            print("Replied to #$id\n")?
+        }
+        .Api { source } => {
+            if source != "sample" && !source.starts_with("http://") && !source.starts_with("https://") {
+                fail easel.core.misuse("\"$source\" is neither sample nor a URL such as http://localhost:8000.")
+            }
+            let l = c.choose()?.edit { l => l.api = if source.ends_with("/") { source[..source.len() - 1].clone() } else { source.clone() } }?
+            print("Frames now get data from ${l.api}\n")?
+        }
+        .Open => {
+            let p = c.choose()?
+            p.show(c.state)?
+            easel.core.start_app(c.state, true)?
+            print("Opened ${p.slug} in Easel\n")?
+        }
+    }
+    0
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, http.DnsLookup, http.ClientFetch(easel.core.LOCAL_HTTP) } {
+        cli.run_as<Args>("easel", easel.core.VERSION) { a =>
+            run(a) catch {
+                easel.core.Problem { message, usage } => {
+                    std.sys.Stdio.eprintln("easel: $message")
+                    if usage { 2 } else { 1 }
+                }
+                std.sys.IoError { path, kind } => {
+                    std.sys.Stdio.eprintln("easel: $path: ${std.sys.IoKind.message(kind)}")
+                    1
+                }
+                std.Malformed { .. } => {
+                    std.sys.Stdio.eprintln("easel: a file that should be text is not valid UTF-8")
+                    1
+                }
+                e => {
+                    std.sys.Stdio.eprintln("easel: Easel's server did not answer: ${e.describe()}\nIts log is ${easel.core.state_dir()}/server.log")
+                    1
+                }
+            }
+        }
+    }
+}

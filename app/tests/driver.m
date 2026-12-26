@@ -1,0 +1,256 @@
+// Drives a running Easel from inside its own process, for checks that must not touch the person's
+// mouse, keyboard or other windows. Loaded with DYLD_INSERT_LIBRARIES by `drive.sh`; not in the app.
+//
+// Events are posted to NSApp's own queue, so they take the same way through Blood's event pump as
+// real ones. Each line written to $EASEL_DRIVE is a command; answers go to stderr.
+#import <AppKit/AppKit.h>
+#import <QuartzCore/QuartzCore.h>
+#import <WebKit/WebKit.h>
+#import <objc/runtime.h>
+#include <dlfcn.h>
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <sys/sysctl.h>
+
+@interface WKWebView (Driver)
+- (void)_setWindowOcclusionDetectionEnabled:(BOOL)on;
+@property (nonatomic, readonly) pid_t _webProcessIdentifier;
+@property (nonatomic, readonly) pid_t _gpuProcessIdentifier;
+@property (nonatomic, readonly) pid_t _networkProcessIdentifier;
+@end
+
+static NSWindow *window(void) {
+    for (NSWindow *w in NSApp.windows) if (w.styleMask & NSWindowStyleMaskTitled) return w;
+    return nil;
+}
+
+static void find_web(NSView *v, NSMutableArray *out) {
+    if ([v isKindOfClass:WKWebView.class]) [out addObject:v];
+    for (NSView *s in v.subviews) find_web(s, out);
+}
+
+static WKWebView *web(int which) {
+    NSMutableArray *all = [NSMutableArray new];
+    for (NSWindow *w in NSApp.windows) {
+        if (((w.styleMask & NSWindowStyleMaskTitled) != 0) == (which == 0)) find_web(w.contentView.superview ?: w.contentView, all);
+    }
+    return all.firstObject;
+}
+
+// x and y count from the window's top left, as a picture of it does.
+static NSPoint at(double x, double y) { return NSMakePoint(x, window().frame.size.height - y); }
+
+static void mouse(NSEventType type, double x, double y, int clicks) {
+    NSEvent *e = [NSEvent mouseEventWithType:type location:at(x, y) modifierFlags:0 timestamp:NSProcessInfo.processInfo.systemUptime
+                                windowNumber:window().windowNumber context:nil eventNumber:0 clickCount:clicks pressure:type == NSEventTypeLeftMouseDown];
+    [NSApp postEvent:e atStart:NO];
+}
+
+static void key(NSString *chars, int code, NSEventModifierFlags mods) {
+    for (int up = 0; up < 2; up++) {
+        NSEvent *e = [NSEvent keyEventWithType:up ? NSEventTypeKeyUp : NSEventTypeKeyDown location:NSZeroPoint modifierFlags:mods
+                                     timestamp:NSProcessInfo.processInfo.systemUptime windowNumber:window().windowNumber context:nil
+                                    characters:chars charactersIgnoringModifiers:chars isARepeat:NO keyCode:(unsigned short)code];
+        [NSApp postEvent:e atStart:NO];
+    }
+}
+
+// The page only takes the mouse in the key window of the active app. This says it is, without
+// taking the keyboard away from what the person is doing.
+@interface NSWindow (Driver)
+@end
+@implementation NSWindow (Driver)
+- (BOOL)driver_isKeyWindow { return self == window(); }
+@end
+@interface NSApplication (Driver)
+@end
+@implementation NSApplication (Driver)
+- (BOOL)driver_isActive { return YES; }
+- (NSWindow *)driver_keyWindow { return window(); }
+@end
+
+// Says which events reach the web view.
+static void trace(SEL sel) {
+    Class c = NSClassFromString(@"EaselWebView");
+    IMP real = class_getMethodImplementation(c, sel);
+    class_replaceMethod(c, sel, imp_implementationWithBlock(^(id self, NSEvent *e) {
+        fprintf(stderr, "web view got %s\n", sel_getName(sel));
+        ((void (*)(id, SEL, NSEvent *))real)(self, sel, e);
+    }), "v@:@");
+}
+
+static void swap(Class c, SEL a, SEL b) { method_exchangeImplementations(class_getInstanceMethod(c, a), class_getInstanceMethod(c, b)); }
+
+static void post_cg(CGEventRef cg, double x, double y) {
+    NSPoint p = [window() convertPointToScreen:at(x, y)];
+    CGEventSetLocation(cg, CGPointMake(p.x, NSMaxY(NSScreen.screens[0].frame) - p.y));
+    CGEventSetIntegerValueField(cg, 91, window().windowNumber);
+    CGEventSetIntegerValueField(cg, 92, window().windowNumber);
+    CGEventSetIntegerValueField(cg, 51, window().windowNumber);
+    CGEventSetTimestamp(cg, clock_gettime_nsec_np(CLOCK_UPTIME_RAW));
+    // Only the window server normally fills this in.
+    void (*locate)(CGEventRef, CGPoint) = (void (*)(CGEventRef, CGPoint))dlsym(RTLD_DEFAULT, "CGEventSetWindowLocation");
+    if (locate) locate(cg, CGPointMake(x, y));
+    NSEvent *e = [NSEvent eventWithCGEvent:cg];
+    [NSApp postEvent:e atStart:NO];
+    CFRelease(cg);
+}
+
+static void wheel(double x, double y, int dy, int phase) {
+    CGEventRef cg = CGEventCreateScrollWheelEvent(NULL, kCGScrollEventUnitPixel, 1, dy);
+    CGEventSetIntegerValueField(cg, kCGScrollWheelEventIsContinuous, 1);
+    CGEventSetIntegerValueField(cg, kCGScrollWheelEventScrollPhase, phase);
+    post_cg(cg, x, y);
+}
+
+static void pinch(double x, double y, double by, int phase) {
+    CGEventRef cg = CGEventCreate(NULL);
+    CGEventSetType(cg, 29);
+    CGEventSetIntegerValueField(cg, 110, 8);
+    CGEventSetIntegerValueField(cg, 132, phase);
+    CGEventSetDoubleValueField(cg, 113, by);
+    post_cg(cg, x, y);
+}
+
+typedef CGImageRef (*CaptureFn)(CGRect, uint32_t, uint32_t, uint32_t);
+
+static void shot(NSString *path) {
+    CaptureFn capture = (CaptureFn)dlsym(RTLD_DEFAULT, "CGWindowListCreateImage");
+    CGImageRef cg = capture ? capture(CGRectNull, kCGWindowListOptionIncludingWindow, (uint32_t)window().windowNumber,
+                                      kCGWindowImageBoundsIgnoreFraming | kCGWindowImageBestResolution) : NULL;
+    if (!cg) { fprintf(stderr, "shot failed\n"); return; }
+    NSBitmapImageRep *rep = [[NSBitmapImageRep alloc] initWithCGImage:cg];
+    [[rep representationUsingType:NSBitmapImageFileTypePNG properties:@{}] writeToFile:path atomically:YES];
+    fprintf(stderr, "shot %zux%zu %s\n", CGImageGetWidth(cg), CGImageGetHeight(cg), path.UTF8String);
+    CGImageRelease(cg);
+}
+
+static void run(NSString *line) {
+    NSArray<NSString *> *w = [line componentsSeparatedByString:@" "];
+    NSString *(^arg)(NSUInteger) = ^NSString *(NSUInteger i) { return i < w.count ? w[i] : @"0"; };
+    double x = arg(1).doubleValue, y = arg(2).doubleValue;
+    NSString *what = w[0];
+    if ([what isEqual:@"shot"]) shot(arg(1));
+    else if ([what isEqual:@"key-window"]) {
+        swap(NSWindow.class, @selector(isKeyWindow), @selector(driver_isKeyWindow));
+        swap(NSApplication.class, @selector(isActive), @selector(driver_isActive));
+        swap(NSApplication.class, @selector(keyWindow), @selector(driver_keyWindow));
+        trace(@selector(mouseDown:));
+        trace(@selector(mouseUp:));
+        trace(@selector(mouseMoved:));
+        trace(@selector(scrollWheel:));
+        trace(@selector(magnifyWithEvent:));
+        class_replaceMethod(NSClassFromString(@"EaselWebView"), @selector(acceptsFirstMouse:), imp_implementationWithBlock(^BOOL(id self, NSEvent *e) { return YES; }), "B@:@");
+        // Behind other windows the page counts as hidden and takes no mouse.
+        [web(0) _setWindowOcclusionDetectionEnabled:NO];
+        [NSNotificationCenter.defaultCenter postNotificationName:NSWindowDidBecomeKeyNotification object:window()];
+    } else if ([what isEqual:@"move"]) mouse(NSEventTypeMouseMoved, x, y, 0);
+    else if ([what isEqual:@"click"]) {
+        mouse(NSEventTypeMouseMoved, x, y, 0);
+        mouse(NSEventTypeLeftMouseDown, x, y, 1);
+        mouse(NSEventTypeLeftMouseUp, x, y, 1);
+    } else if ([what isEqual:@"scroll"]) {
+        wheel(x, y, 0, 1);
+        for (int i = 0; i < 5; i++) wheel(x, y, arg(3).intValue / 5, 2);
+        wheel(x, y, 0, 4);
+    } else if ([what isEqual:@"pinch"]) {
+        pinch(x, y, 0, 1);
+        for (int i = 0; i < 5; i++) pinch(x, y, arg(3).doubleValue / 5, 2);
+        pinch(x, y, 0, 4);
+    } else if ([what isEqual:@"key"]) {
+        NSEventModifierFlags mods = 0;
+        NSString *m = arg(3);
+        if ([m containsString:@"cmd"]) mods |= NSEventModifierFlagCommand;
+        if ([m containsString:@"ctrl"]) mods |= NSEventModifierFlagControl;
+        if ([m containsString:@"shift"]) mods |= NSEventModifierFlagShift;
+        key([arg(1) isEqual:@"tab"] ? @"\t" : arg(1), arg(2).intValue, mods);
+    } else if ([what isEqual:@"size"]) {
+        NSRect f = window().frame;
+        [window() setFrame:NSMakeRect(f.origin.x, NSMaxY(f) - y, x, y) display:YES];
+    } else if ([what isEqual:@"pos"]) {
+        [window() setFrameOrigin:NSMakePoint(x, y)];
+    } else if ([what isEqual:@"drawables"]) {
+        for (NSView *v in window().contentView.subviews) {
+            if ([v.layer isKindOfClass:CAMetalLayer.class]) ((CAMetalLayer *)v.layer).maximumDrawableCount = arg(1).intValue;
+        }
+    } else if ([what isEqual:@"look"]) {
+        NSApp.appearance = [arg(1) isEqual:@"system"] ? nil
+            : [NSAppearance appearanceNamed:[arg(1) isEqual:@"dark"] ? NSAppearanceNameDarkAqua : NSAppearanceNameAqua];
+    } else if ([what isEqual:@"js"] || [what isEqual:@"js2"]) {
+        NSString *js = [line substringFromIndex:what.length + 1];
+        [web([what isEqual:@"js2"]) evaluateJavaScript:js completionHandler:^(id r, NSError *e) {
+            fprintf(stderr, "js %s\n", [(r ?: e.localizedDescription ?: @"null") description].UTF8String);
+        }];
+    } else if ([what isEqual:@"info"]) {
+        NSView *cv = window().contentView;
+        NSPoint mid = [cv convertPoint:NSMakePoint(NSMaxX(cv.bounds) - 60, 60) toView:nil];
+        fprintf(stderr, "info hit %s visible %d occluded %d\n", NSStringFromClass([cv.superview hitTest:mid].class).UTF8String, window().visible,
+                (window().occlusionState & NSWindowOcclusionStateVisible) == 0);
+        fprintf(stderr, "info window %s active %d first %s page %s\n", NSStringFromRect(window().frame).UTF8String, NSApp.active,
+                NSStringFromClass(window().firstResponder.class).UTF8String, NSStringFromRect(web(0).superview.frame).UTF8String);
+    } else if ([what isEqual:@"pids"]) {
+        WKWebView *any = web(0) ?: web(1);
+        fprintf(stderr, "pids app %d canvas %d render %d gpu %d network %d\n", getpid(), web(0)._webProcessIdentifier, web(1)._webProcessIdentifier,
+                [any respondsToSelector:@selector(_gpuProcessIdentifier)] ? any._gpuProcessIdentifier : 0,
+                [any respondsToSelector:@selector(_networkProcessIdentifier)] ? any._networkProcessIdentifier : 0);
+    } else if ([what isEqual:@"quit"]) [NSApp terminate:nil];
+}
+
+// Milliseconds since the process was started.
+static double age(void) {
+    struct kinfo_proc p;
+    size_t n = sizeof p;
+    int mib[4] = {CTL_KERN, KERN_PROC, KERN_PROC_PID, getpid()};
+    sysctl(mib, 4, &p, &n, NULL, 0);
+    struct timeval now, t = p.kp_proc.p_starttime;
+    gettimeofday(&now, NULL);
+    return (now.tv_sec - t.tv_sec) * 1000.0 + (now.tv_usec - t.tv_usec) / 1000.0;
+}
+
+static void time_launch(void) {
+    static bool seen;
+    WKWebView *page = web(0);
+    if (window().visible && !seen) {
+        seen = true;
+        fprintf(stderr, "launch window %.0f ms\n", age());
+    }
+    if (page && !page.loading && page.URL && page.estimatedProgress >= 1) {
+        fprintf(stderr, "launch page %.0f ms\n", age());
+        return;
+    }
+    if (age() < 15000) dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 4 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{ time_launch(); });
+}
+
+__attribute__((constructor)) static void start(void) {
+    const char *path = getenv("EASEL_DRIVE");
+    if (!path) return;
+    fprintf(stderr, "launch code loaded %.0f ms\n", age());
+    [NSNotificationCenter.defaultCenter addObserverForName:NSWindowDidUpdateNotification object:nil queue:nil usingBlock:^(NSNotification *n) {
+        static bool seen;
+        if (seen) return;
+        seen = true;
+        fprintf(stderr, "launch first update %.0f ms\n", age());
+    }];
+    unsetenv("DYLD_INSERT_LIBRARIES");
+    if (getenv("EASEL_DRIVE_TRACE")) {
+        [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskAny handler:^NSEvent *(NSEvent *e) {
+            fprintf(stderr, "event %s\n", e.description.UTF8String);
+            return e;
+        }];
+    }
+    mkfifo(path, 0600);
+    int fd = open(path, O_RDWR | O_NONBLOCK);
+    dispatch_source_t s = dispatch_source_create(DISPATCH_SOURCE_TYPE_READ, (uintptr_t)fd, 0, dispatch_get_main_queue());
+    static dispatch_source_t keep;
+    keep = s;
+    (void)keep;
+    dispatch_source_set_event_handler(s, ^{
+        char buf[4096];
+        ssize_t n = read(fd, buf, sizeof buf - 1);
+        if (n <= 0) return;
+        buf[n] = 0;
+        for (NSString *line in [@(buf) componentsSeparatedByString:@"\n"]) if (line.length) run(line);
+    });
+    dispatch_resume(s);
+    dispatch_async(dispatch_get_main_queue(), ^{ time_launch(); });
+}

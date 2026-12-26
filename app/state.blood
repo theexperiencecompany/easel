@@ -1,0 +1,153 @@
+/// What the window shows and how it changes. Nothing here touches the disk or the screen.
+namespace easel.app
+
+/// A project as the window lists it.
+@derive(Eq)
+pub struct Row {
+    pub id: str
+    pub title: str
+    pub branch: str
+    /// Seconds since 1970.
+    pub changed: i64
+    /// Comments that wait for an agent.
+    pub open: u64 = 0
+    pub cover: ui.ImageId = ui.ImageId.none()
+}
+
+pub enum Msg {
+    /// The native side has something to say.
+    News
+    Home
+    Open { id: str }
+    Close { id: str }
+    /// Close the tab on screen, or the window when it shows Home.
+    CloseCurrent
+    /// Tabs count from 1.
+    Tab { n: u64 }
+    /// The tab `by` places along, going round.
+    Step { by: i64 }
+    Sidebar
+    DragWindow
+    Clock
+    Quit
+}
+
+pub struct State {
+    pub dark: bool = true
+    pub sidebar: bool = true
+    pub projects: Vec<Row> = []
+    /// Ids of the open projects, left to right.
+    pub tabs: Vec<str> = []
+    /// The project on screen, or empty for Home.
+    pub active: str = ""
+    pub now: i64 = 0
+    /// Why the projects cannot be listed, or empty.
+    pub problem: str = ""
+    /// Why the server did not start, or empty.
+    pub server_problem: str = ""
+    /// Asked for by the last message and done by the caller, who clears it.
+    pub news: bool = false
+    pub drag: bool = false
+    pub news_fd: i32 = -1
+}
+
+/// Whether the web view is on screen, rather than something this program draws.
+pub fn State.shows_canvas(s: State) -> bool { !s.active.is_empty() && s.server_problem.is_empty() }
+
+pub fn State.server_news(mut s: State, line: str) {
+    if line == "server up" { s.server_problem = "" }
+    if line.starts_with("server failed") { s.server_problem = if line.len() > 14 { line[14..].clone() } else { "It stopped without saying why." } }
+}
+
+pub fn State.project(s: State, id: str) -> Option<u64> {
+    for i in 0..s.projects.len() {
+        if s.projects[i].id == id { return .Some(i) }
+    }
+    .None
+}
+
+priv fn State.tab(s: State, id: str) -> Option<u64> {
+    for i in 0..s.tabs.len() {
+        if s.tabs[i] == id { return .Some(i) }
+    }
+    .None
+}
+
+/// Shows the project, in a new tab at the end unless it has one.
+pub fn State.show(mut s: State, id: str) {
+    if s.tab(id).is_none() { s.tabs.push(id.clone()) }
+    s.active = id.clone()
+}
+
+/// Closing the tab on screen shows the one that takes its place, or Home after the last.
+pub fn State.close(mut s: State, id: str) {
+    let .Some(at) = s.tab(id) else { return }
+    let _ = try s.tabs.remove(at)
+    if s.active != id { return }
+    s.active = if s.tabs.is_empty() { "" } else { s.tabs[std.num.min(at, s.tabs.len() - 1)].clone() }
+}
+
+priv fn State.step(mut s: State, by: i64) {
+    let n = s.tabs.len().to_i64()
+    if n == 0 { return }
+    let at: i64 = if s.tab(s.active) is .Some(i) { i.to_i64() + by } else if by > 0 { 0 } else { n - 1 }
+    s.active = s.tabs[((at + n) % n).to_u64()].clone()
+}
+
+/// Takes a fresh list. A tab whose project is gone closes.
+pub fn State.take_projects(mut s: State, move rows: Vec<Row>) {
+    s.projects = move rows
+    let gone: Vec<str> = [t.clone() for t in s.tabs if s.project(t).is_none()]
+    for id in gone { s.close(id) }
+}
+
+pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
+    match move msg {
+        .News => s.news = true
+        .Home => s.active = ""
+        .Open { id } => s.show(id)
+        .Close { id } => s.close(id)
+        .CloseCurrent => if s.active.is_empty() { cmds.quit() } else { s.close(s.active.clone()) }
+        .Tab { n } => if n >= 1 && n <= s.tabs.len() { s.active = s.tabs[n - 1].clone() }
+        .Step { by } => s.step(by)
+        .Sidebar => s.sidebar = !s.sidebar
+        .DragWindow => s.drag = true
+        .Clock => {}
+        .Quit => cmds.quit()
+    }
+}
+
+/// What a line of native news asks for, or nothing when the caller has to act on it.
+pub fn key_msg(line: str) -> Option<Msg> {
+    if line == "key sidebar" { return .Some(.Sidebar) }
+    if line == "key close" { return .Some(.CloseCurrent) }
+    if line == "key next" { return .Some(.Step { by: 1 }) }
+    if line == "key previous" { return .Some(.Step { by: -1 }) }
+    if line.starts_with("key tab ") && line.len() == 9 { return .Some(.Tab { n: (line.byte(8) - '0').to_u64() }) }
+    .None
+}
+
+/// How long ago `then` was, in words.
+pub fn ago(now: i64, then: i64) -> str {
+    let s = now - then
+    if s < 60 { return "just now" }
+    if s < 3600 { return "${s / 60} min ago" }
+    if s < 86_400 { return "${s / 3600} h ago" }
+    let days = s / 86_400
+    if days == 1 { return "yesterday" }
+    if days < 14 { return "$days days ago" }
+    if days < 60 { return "${days / 7} weeks ago" }
+    "${days / 30} months ago"
+}
+
+/// The open tabs, the one on screen and the sidebar, kept between launches.
+@derive(std.Json)
+pub struct Session {
+    pub tabs: Vec<str> = []
+    pub active: str = ""
+    pub sidebar: bool = true
+}
+
+pub fn State.session(s: State) -> Session {
+    Session { tabs: s.tabs.clone(), active: s.active.clone(), sidebar: s.sidebar }
+}

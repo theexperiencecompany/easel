@@ -1,0 +1,52 @@
+import { useEffect, useState } from "react";
+import { listen } from "./listen.ts";
+import type { Canvas, Picture } from "./layout.ts";
+
+type Event =
+  | { type: "canvas"; canvas: Canvas }
+  | { type: "picture"; frame: string; picture: Picture }
+  | { type: "missing"; missing: Canvas["missing"] }
+  | { type: "waiting"; waiting: boolean }
+  | { type: "data" }
+  | { type: "note"; n: number; text: string };
+
+export type Note = { key: number; text: string };
+
+/** One project's canvas, kept current while agents change it. `dataVersion` moves when its sample data does. */
+export function useProject(id: string) {
+  const [canvas, setCanvas] = useState<Canvas | null>(null);
+  const [problem, setProblem] = useState<string | null>(null);
+  const [dataVersion, setDataVersion] = useState(0);
+  const [note, setNote] = useState<Note | null>(null);
+
+  useEffect(() => {
+    let current = true;
+    setCanvas(null);
+    setProblem(null);
+    const load = async () => {
+      const response = await fetch(`/api/projects/${id}/canvas`);
+      const answer = await response.json();
+      if (!current) return;
+      if (response.ok) setCanvas(answer);
+      else setProblem(answer.error);
+    };
+    const change = (part: Partial<Canvas>) => setCanvas((canvas) => canvas && { ...canvas, ...part });
+    const hear = (message: unknown) => {
+      const event = message as Event;
+      switch (event.type) {
+        case "canvas": return setCanvas(event.canvas);
+        case "picture": return setCanvas((canvas) => canvas && { ...canvas, pictures: { ...canvas.pictures, [event.frame]: event.picture } });
+        case "missing": return change({ missing: event.missing });
+        case "waiting": return change({ waiting: event.waiting });
+        case "data": return setDataVersion((version) => version + 1);
+        case "note": return setNote({ key: Date.now(), text: `Comment ${event.n}: ${event.text}` });
+      }
+    };
+    void load();
+    // Loads again on every connection, so nothing sent before it is missed.
+    const stop = listen(id, hear, () => void load());
+    return () => { current = false; stop(); };
+  }, [id]);
+
+  return { canvas, problem, dataVersion, note, setNote };
+}

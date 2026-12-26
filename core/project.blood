@@ -1,0 +1,262 @@
+/// The projects on this machine, and safe changes to one of them.
+namespace easel.core
+
+pub struct Project {
+    /// `<slug>-<6 hex>`, unique on this machine.
+    pub id: str
+    /// The worktree it is in.
+    pub root: str
+    pub slug: str
+}
+
+/// A project as the home page and `easel ls` show it.
+@derive(std.Json)
+pub struct Listed {
+    pub id: str
+    pub root: str
+    pub slug: str
+    pub title: str
+    pub branch: str
+    /// When any of its files last changed, in seconds since 1970.
+    pub changed: i64
+    /// Why it cannot be read, or empty.
+    pub problem: str = ""
+}
+
+@derive(std.Json)
+struct Entry { id: str, root: str, slug: str }
+
+/// How long to wait for another agent's edit. One takes milliseconds.
+const LOCK_SECONDS: i64 = 10
+
+const STARTER: str = """
+// Design this frame with the app's real components: import them as the app does.
+export default function NAME() {
+  return <main style={{ padding: 24 }}>FRAME</main>;
+}
+
+"""
+
+pub fn Project.at(root: str, slug: str) -> Project {
+    let hash = std.crypto.sha256(root)
+    let id = "$slug-"
+    std.text.push_hex_u64(mut id, hash[0].to_u64() * 65_536 + hash[1].to_u64() * 256 + hash[2].to_u64(), 6)
+    Project { id, root: root.clone(), slug: slug.clone() }
+}
+
+pub fn Project.dir(p: Project) -> str { "${p.root}/.easel/${p.slug}" }
+pub fn Project.canvas(p: Project) -> str { "${p.dir()}/canvas.json" }
+pub fn Project.file(p: Project, frame: str) -> str { "${p.dir()}/$frame.tsx" }
+
+/// The folder name for a title, such as `todo-sidebar`; empty when it has no letters or digits.
+pub fn slug_of(title: str) -> str {
+    let out = ""
+    let gap = false
+    let small = std.text.ascii_lower_str(title)
+    for i in 0..small.len() {
+        let c = small.byte(i)
+        if c >= 'a' && c <= 'z' || c >= '0' && c <= '9' {
+            if gap && !out.is_empty() { out.push("-") }
+            gap = false
+            if out.len() >= 40 { return out }
+            out.push(small[i..i + 1])
+        } else { gap = true }
+    }
+    out
+}
+
+priv fn entry_path(state: str, id: str) -> str { "$state/projects/$id.json" }
+
+/// Records the project on this machine, so the app and the server can find it.
+pub fn Project.register(p: Project, state: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let path = entry_path(state, p.id)
+    if std.sys.Fs.exists(path)? { return }
+    std.sys.Fs.make_dir_all("$state/projects")?
+    std.sys.Fs.write_atomic(path, "${std.json.encode(Entry { id: p.id.clone(), root: p.root.clone(), slug: p.slug.clone() })}\n")?
+}
+
+/// Makes a project with an empty canvas in `w`.
+pub fn create(state: str, w: Worktree, title: str) -> Project needs { std.sys.Fs, std.sys.Clock } fails { Problem, std.sys.IoError, std.Malformed } {
+    let slug = slug_of(title)
+    if slug.is_empty() { fail misuse("The title needs letters a-z or digits, since it names the project's folder.") }
+    let p = Project.at(w.root, slug)
+    w.exclude_easel()?
+    std.sys.Fs.make_dir_all(p.dir())?
+    let lock = p.lock()?
+    defer std.sys.Fs.Lock.release(move lock)
+    if std.sys.Fs.exists(p.canvas())? {
+        fail misuse("This worktree already has a project \"$slug\". Use it with: easel layout -p $slug\nOr choose another title.")
+    }
+    p.write(Layout.new(title))?
+    p.register(state)?
+    p
+}
+
+/// Every project in the worktree at `root`.
+pub fn in_worktree(root: str) -> Vec<Project> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let out: Vec<Project> = []
+    let dir = "$root/.easel"
+    if !std.sys.Fs.exists(dir)? { return out }
+    for e in std.sys.Fs.list(dir)? {
+        if is_name(e.name) && std.sys.Fs.exists("$dir/${e.name}/canvas.json")? { out.push(Project.at(root, e.name)) }
+    }
+    out
+}
+
+/// Every project on this machine. Forgets those whose canvas is gone.
+pub fn registered(state: str) -> Vec<Project> needs { std.sys.Fs } fails { Problem, std.sys.IoError, std.Malformed } {
+    let out: Vec<Project> = []
+    if !std.sys.Fs.exists("$state/projects")? { return out }
+    for e in std.sys.Fs.list("$state/projects")? {
+        if e.name.starts_with(".") || !e.name.ends_with(".json") { continue }
+        let path = "$state/projects/${e.name}"
+        let entry = std.json.decode<Entry>(std.sys.Fs.read_text(path)?) catch {
+            _ => fail problem("$path is not valid. Delete it, then run any easel command in that project's worktree."),
+        }
+        let p = Project { id: entry.id, root: entry.root, slug: entry.slug }
+        if std.sys.Fs.exists(p.canvas())? { out.push(move p) } else {
+            // Another process may have forgotten it first.
+            std.sys.Fs.remove(path) catch { e => if !(e.kind is .NotFound) { fail e } }
+        }
+    }
+    out
+}
+
+/// Every project on this machine, the last changed first.
+pub fn list(state: str) -> Vec<Listed> needs { std.sys.Fs } fails { Problem, std.sys.IoError, std.Malformed } {
+    let out: Vec<Listed> = []
+    for p in registered(state)? { out.push(p.listed()?) }
+    out.sort_by { a, b => b.changed.cmp(a.changed) }
+    out
+}
+
+priv fn Project.listed(p: Project) -> Listed needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let l = Listed { id: p.id.clone(), root: p.root.clone(), slug: p.slug.clone(), title: p.slug.clone(), branch: "", changed: 0 }
+    try { l.title = p.read()?.title.clone() } catch { Problem { message, .. } => { l.problem = message }, e => fail e }
+    if std.sys.Fs.exists("${p.root}/.git")? { l.branch = open_worktree(p.root)?.branch()? }
+    for e in std.sys.Fs.list(p.dir())? {
+        if e.name.starts_with(".") { continue }
+        let at = std.sys.Fs.stat("${p.dir()}/${e.name}")?.modified.ns / 1_000_000_000
+        if at > l.changed { l.changed = at }
+    }
+    l
+}
+
+pub fn Project.read(p: Project) -> Layout needs { std.sys.Fs } fails { Problem, std.sys.IoError, std.Malformed } {
+    let text = std.sys.Fs.read_text(p.canvas())?
+    let l = std.json.decode<Layout>(text) catch {
+        std.json.Bad { at, expected, .. } => fail problem("${p.canvas()} is not valid: expected $expected at byte $at. Only the easel command should write it."),
+    }
+    l.check() catch { Problem { message, .. } => fail problem("${p.canvas()} is not valid: $message. Only the easel command should write it.") }
+    l
+}
+
+priv fn Project.write(p: Project, l: Layout) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.write_atomic(p.canvas(), "${std.json.encode_pretty_with(l, std.json.PrettyOptions {})}\n")?
+}
+
+/// The system drops the lock when its holder ends, however it ends, so a crash leaves nothing to clean up.
+priv fn Project.lock(p: Project) -> std.sys.Fs.Lock needs { std.sys.Fs, std.sys.Clock } fails { Problem, std.sys.IoError } {
+    std.sys.Fs.lock_path_within("${p.canvas()}.${std.sys.Clock.now()}", std.time.seconds(LOCK_SECONDS)) catch {
+        e => {
+            if e.kind is .TimedOut { fail problem("Another easel command has been changing ${p.slug} for $LOCK_SECONDS seconds. Look for a stuck one with: ps ax | grep easel") }
+            fail e
+        }
+    }
+}
+
+/// Adds frames to the canvas and makes the files that are missing. `copy` is the frame whose
+/// file, and unless given its size and theme, the new ones start from.
+pub fn Project.add(p: Project, names: Vec<str>, place: Place, size: Option<Size>, theme: Option<Theme>, copy: Option<str>) -> Layout needs { std.sys.Fs, std.sys.Clock } fails { Problem, std.sys.IoError, std.Malformed } {
+    let lock = p.lock()?
+    defer std.sys.Fs.Lock.release(move lock)
+    let l = p.read()?
+    let frame = Frame { width: DEFAULT_SIZE.width, height: DEFAULT_SIZE.height, theme: .Dark }
+    let source: Option<str> = .None
+    if copy is .Some(from) {
+        frame = l.frame(from)?
+        source = .Some(std.sys.Fs.read_text(p.file(from))?)
+    }
+    if size is .Some(s) {
+        frame.width = s.width
+        frame.height = s.height
+    }
+    if theme is .Some(t) { frame.theme = t }
+    l.add(names, place, frame)?
+    if source.is_some() {
+        for n in names {
+            if std.sys.Fs.exists(p.file(n))? { fail misuse("${p.file(n)} already exists, so nothing was copied. Drop --copy to use that file, or choose another name.") }
+        }
+    }
+    for n in names {
+        if std.sys.Fs.exists(p.file(n))? { continue }
+        let text = source.clone() ?? STARTER.replace("NAME", component_name(n)).replace("FRAME", n)
+        std.sys.write_text(p.file(n), text)?
+    }
+    p.write(l)?
+    l
+}
+
+/// `v2-phone` as `V2Phone`.
+priv fn component_name(frame: str) -> str {
+    let out = if frame.byte(0) <= '9' { "Frame" } else { "" }
+    for part in frame.split("-") {
+        if part.is_empty() { continue }
+        out.push(std.text.ascii_upper_str(part[0..1].clone()).clone())
+        out.push(part[1..])
+    }
+    out
+}
+
+/// Runs `change` on the layout while no one else can edit it, then saves it.
+pub fn Project.edit(p: Project, change: (mut Layout) -> () fails E) -> Layout needs { std.sys.Fs, std.sys.Clock } fails { Problem, std.sys.IoError, std.Malformed, E } {
+    let lock = p.lock()?
+    defer std.sys.Fs.Lock.release(move lock)
+    let l = p.read()?
+    change(mut l)?
+    p.write(l)?
+    l
+}
+
+/// Takes the frame off the canvas and deletes its file.
+pub fn Project.remove_frame(p: Project, name: str) needs { std.sys.Fs, std.sys.Clock } fails { Problem, std.sys.IoError, std.Malformed } {
+    let _ = p.edit { l => l.remove(name)? }?
+    if std.sys.Fs.exists(p.file(name))? { std.sys.Fs.remove(p.file(name))? }
+}
+
+/// Deletes the project's folder, and nothing else in the worktree.
+pub fn Project.delete(p: Project, state: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.remove_tree(p.dir())?
+    if std.sys.Fs.exists(entry_path(state, p.id))? { std.sys.Fs.remove(entry_path(state, p.id))? }
+}
+
+/// The project a command means: `wanted` by folder name or id, else the only one in the
+/// worktree at `root`. Never a guess between several.
+pub fn choose(state: str, root: Option<str>, wanted: Option<str>) -> Project needs { std.sys.Fs } fails { Problem, std.sys.IoError, std.Malformed } {
+    let here: Vec<Project> = if root is .Some(r) { in_worktree(r)? } else { [] }
+    let .Some(name) = wanted else {
+        if here.len() == 1 {
+            here[0].register(state)?
+            return here[0].clone()
+        }
+        if here.is_empty() {
+            let place = if root is .Some(r) { "in $r" } else { "here, and this folder is not in a git worktree" }
+            fail misuse("There is no Easel project $place. Make one with: easel new \"<title>\"\nOr name one from easel ls with -p <project>.")
+        }
+        fail misuse("This worktree has ${here.len()} projects. Name one with -p, or set EASEL_PROJECT: ${std.text.join([p.slug.clone() for p in here], ", ")}")
+    }
+    for p in here {
+        if p.slug == name || p.id == name {
+            p.register(state)?
+            return p.clone()
+        }
+    }
+    let all = registered(state)?
+    let matching: Vec<Project> = [p.clone() for p in all if p.slug == name || p.id == name]
+    if matching.len() == 1 { return matching[0].clone() }
+    if matching.len() > 1 {
+        fail misuse("Several worktrees have a project \"$name\". Name one by its id with -p: ${std.text.join([p.id.clone() for p in matching], ", ")}")
+    }
+    let known: Vec<str> = [p.slug.clone() for p in all]
+    fail misuse("There is no project \"$name\".${did_you_mean(name, known)} See them with: easel ls")
+}

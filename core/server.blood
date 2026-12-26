@@ -1,0 +1,192 @@
+/// Easel's local server: starting it, and the calls agents make to it.
+namespace easel.core
+
+@derive(Eq, std.Json)
+pub struct Reply {
+    /// `you` for the person, or `agent`.
+    pub from: str
+    pub text: str
+}
+
+@derive(Eq, std.Json)
+pub struct Comment {
+    pub n: u64
+    /// `open` or `done`.
+    pub status: str
+    /// `.None` when it is about the canvas as a whole.
+    pub frame: Option<str>
+    pub text: str
+    pub element: Option<str>
+    pub component: Option<str>
+    pub source: Option<str>
+    pub replies: Vec<Reply> = []
+}
+
+@derive(Eq, std.Json)
+pub struct Shot {
+    pub frame: str
+    pub path: Option<str>
+    pub error: Option<str>
+    /// Things to know that did not stop the picture, such as a request with no sample data.
+    pub notes: Vec<str> = []
+}
+
+@derive(std.Json)
+struct Health { ok: bool }
+@derive(std.Json)
+struct Refusal { error: str }
+@derive(std.Json)
+struct ShotAsk { frames: Vec<str> }
+@derive(std.Json)
+struct DoneAsk { note: str }
+@derive(std.Json)
+struct ReplyAsk { text: str }
+
+const DEFAULT_PORT: str = "4777"
+const START_SECONDS: u64 = 20
+const STOP_BLOCK_MS: u64 = 60_000
+const SHOT_MS: u64 = 180_000
+const SECOND: u64 = 1_000_000_000
+
+/// Plain HTTP to this machine, which is all the server speaks.
+pub const LOCAL_HTTP: http.ClientFetchConfig = http.ClientFetchConfig { allow_http: true, allow_private_ips: true }
+
+pub fn base_url() -> str needs { std.sys.Env } { "http://127.0.0.1:${std.sys.Env.var("EASEL_PORT") ?? DEFAULT_PORT}" }
+
+enum Health.State { Up, Down, Stranger }
+
+priv fn health(url: str) -> Health.State needs { http.Client } {
+    let req = http.ClientRequest.get("$url/api/health").with_timeout(http.ClientTimeout { connect_ms: 1000, headers_ms: 3000, total_ms: 3000, idle_ms: 3000 })
+    let answer = http.Client.execute(req) catch {
+        http.ClientError.Request { kind: .Connect { .. }, .. } => return .Down,
+        http.ClientError.Request { kind: .Timeout { .. }, .. } => return .Down,
+        _ => return .Stranger,
+    }
+    let ok = answer.json<Health>() catch { _ => return .Stranger }
+    if ok.ok { .Up } else { .Down }
+}
+
+/// Starts the server unless it runs, and returns once it answers.
+pub fn ensure_server() needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, http.Client } fails { Problem, std.sys.IoError } {
+    let url = base_url()
+    if is_up(url)? { return }
+    let state = state_dir()
+    let main = "${home(state)?}/server/src/main.ts"
+    if !std.sys.Fs.exists(main)? { fail problem("Easel's server is missing: $main. Run install.sh in the Easel folder again.") }
+    // Two commands that both find it down must not both start it.
+    let lock = std.sys.Fs.lock_path_within("$state/server", std.time.seconds(START_SECONDS.to_i64() + 5))?
+    defer std.sys.Fs.Lock.release(move lock)
+    if is_up(url)? { return }
+    let log = "$state/server.log"
+    start(node(state), main, log)?
+    let end = std.sys.Clock.now() + START_SECONDS * SECOND
+    while std.sys.Clock.now() < end {
+        if is_up(url)? { return }
+        std.sys.Clock.sleep(std.time.millis(50))
+    }
+    fail problem("Easel's server did not answer at $url within $START_SECONDS seconds. Read why in $log")
+}
+
+priv fn is_up(url: str) -> bool needs { http.Client } fails { Problem } {
+    match health(url) {
+        .Up => true,
+        .Down => false,
+        .Stranger => fail problem("Something other than Easel answers at $url. Stop it, or set EASEL_PORT to a free port."),
+    }
+}
+
+/// The Node that `install.sh` found. An app opened from Finder has no `PATH` to look it up on.
+priv fn node(state: str) -> str needs { std.sys.Fs } {
+    let path = (std.sys.Fs.read_text("$state/node") ?? "").trim()
+    if !path.is_empty() && (std.sys.Fs.exists(path) ?? false) { path } else { "node" }
+}
+
+priv fn start(node: str, main: str, log: str) needs { std.sys.Process } fails { Problem, std.sys.IoError } {
+    let cmd = std.sys.command(node)
+    std.sys.arg(mut cmd, main)
+    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions {
+        stdin: .Null,
+        stdout: .File { path: log.clone(), append: true },
+        stderr: .File { path: log.clone(), append: true },
+        own_group: true,
+        reset_sigpipe: true,
+        detached: true,
+    }) catch {
+        e => {
+            if e.kind is .NotFound { fail problem("Node is not on PATH, and Easel's server needs it. Install Node 24, then run install.sh in the Easel folder again.") }
+            fail e
+        }
+    }
+    let freed = child.detach()
+    match move freed {
+        .Ok(_) => {}
+        .Err(failed) => {
+            let std.sys.IoDetachError { child, error } = move failed
+            child.abort()
+            fail error
+        }
+    }
+}
+
+/// The answer to `req`. One the server refused becomes a `Problem` with its own words.
+priv fn call(move req: http.ClientRequest, ms: u64) -> http.ClientResponse needs { http.Client } fails { Problem, http.ClientError } {
+    let answer = http.Client.execute(req.with_timeout(http.ClientTimeout { connect_ms: 2000, headers_ms: ms, total_ms: ms, idle_ms: ms }))?
+    if answer.status < 400 || answer.status == 503 { return answer }
+    let said = answer.json<Refusal>() catch { _ => fail problem("Easel's server answered ${answer.status}: ${answer.text() ?? ""}") }
+    fail problem(said.error)
+}
+
+priv fn project_url(id: str) -> str needs { std.sys.Env } { "${base_url()}/api/projects/$id" }
+
+pub fn comments(id: str) -> Vec<Comment> needs { std.sys.Env, http.Client } fails { Problem, http.ClientError } {
+    call(http.ClientRequest.get("${project_url(id)}/comments"), 10_000)?.json<Vec<Comment>>()?
+}
+
+/// The open comments once the person sends them, or `.None` when `ms` passes or the server asks to be called again.
+pub fn wait(id: str, ms: u64) -> Option<Vec<Comment>> needs { std.sys.Env, http.Client } fails { Problem, http.ClientError } {
+    let answer = call(http.ClientRequest.get("${project_url(id)}/wait"), std.num.min(ms, STOP_BLOCK_MS)) catch {
+        http.ClientError.Request { kind: .Timeout { phase: .Header | .Total | .Idle }, .. } => return .None,
+        e => fail e,
+    }
+    if answer.status == 204 { return .None }
+    .Some(answer.json<Vec<Comment>>()?)
+}
+
+pub fn finish(id: str, n: u64, note: str) needs { std.sys.Env, http.Client } fails { Problem, http.ClientError } {
+    let _ = call(http.ClientRequest.post("${project_url(id)}/comments/$n/done").with_json(DoneAsk { note: note.clone() }), 10_000)?
+}
+
+pub fn reply(id: str, n: u64, text: str) needs { std.sys.Env, http.Client } fails { Problem, http.ClientError } {
+    let _ = call(http.ClientRequest.post("${project_url(id)}/comments/$n/reply").with_json(ReplyAsk { text: text.clone() }), 10_000)?
+}
+
+/// Pictures of `frames`, or of all when empty. `.None` when no app is there to take them.
+pub fn shoot(id: str, frames: Vec<str>) -> Option<Vec<Shot>> needs { std.sys.Env, http.Client } fails { Problem, http.ClientError } {
+    let answer = call(http.ClientRequest.post("${project_url(id)}/shot").with_json(ShotAsk { frames: frames.clone() }), SHOT_MS)?
+    if answer.status == 503 { return .None }
+    .Some(answer.json<Vec<Shot>>()?)
+}
+
+/// Shows the app, in front of other windows only when `front`.
+pub fn start_app(state: str, front: bool) needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { Problem, std.sys.IoError } {
+    let app = "${home(state)?}/build/Easel.app"
+    if !std.sys.Fs.exists(app)? { fail problem("The Easel app is not built: $app is missing. Run install.sh in the Easel folder again.") }
+    let cmd = std.sys.command("open")
+    if !front { std.sys.arg(mut cmd, "-g") }
+    for name in ["EASEL_DIR", "EASEL_PORT"] {
+        if std.sys.Env.var(name) is .Some(value) {
+            std.sys.arg(mut cmd, "--env")
+            std.sys.arg(mut cmd, "$name=$value")
+        }
+    }
+    std.sys.arg(mut cmd, app)
+    let _ = std.sys.Process.run(cmd) catch {
+        std.sys.Nonzero { output } => fail problem("The Easel app did not start: ${output.stderr.trim()}"),
+        std.sys.IoError { path, kind } => fail std.sys.io(kind, path),
+    }
+}
+
+/// Tells the app which project to show.
+pub fn Project.show(p: Project, state: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.write_atomic("$state/open", "${p.id}\n")?
+}

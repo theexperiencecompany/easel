@@ -1,0 +1,28 @@
+:root {
+  --ground: #ececee;
+  --ink: #1b1b1f;
+  --quiet: #5c5c66;
+  --chip: #ffffff;
+  --accent: #0a84ff;
+  --warning: #b35c00;
+  font: 13px/1.4 -apple-system, system-ui, sans-serif;
+  color: var(--ink);
+  background: var(--ground);
+}
+@media (prefers-color-scheme: dark) {
+  :root { --ground: #161618; --ink: #f4f4f6; --quiet: #a5a5b0; --chip: #2c2c30; --warning: #f0a04b; }
+}
+* { box-sizing: border-box; }
+body { margin: 0; }
+body, .view { overflow: hidden; overscroll-behavior: none; }
+.view { position: fixed; inset: 0; user-select: none; -webkit-user-select: none; cursor: default; }
+.view canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
+.world { position: absolute; transform-origin: 0 0; }
+.world iframe { position: absolute; border: 0; border-radius: 12px; opacity: 0; }
+.world iframe.drawn { opacity: 1; }
+.world iframe.dark { background: #111111; }
+.world iframe.light { background: #ffffff; }
+
+.empty { display: grid; place-content: center; height: 100vh; margin: 0; padding: 32px; color: var(--quiet); text-align: center; white-space: pre-wrap; }
+.status { position: fixed; top: 16px; left: 50%; max-width: 60ch; transform: translateX(-50%); pointer-events: none; }
+.status span { display: block; padding: 8px 14px; border-radius: 18px; background: var(--chip); box-shadow: 0 4px 20px rgb(0 0 0 / 0.16); }

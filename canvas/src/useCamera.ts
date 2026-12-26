@@ -1,0 +1,155 @@
+import { type RefObject, useCallback, useEffect, useLayoutEffect, useRef } from "react";
+import { type Camera, fit, type Rect, zoomAt } from "./layout.ts";
+
+const SETTLE_MS = 120;
+const PADDING = 80;
+const WHEEL_ZOOM = 0.01;
+const KEY_ZOOM = 1.25;
+
+type Options = {
+  view: RefObject<HTMLDivElement | null>; world: RefObject<HTMLDivElement | null>;
+  /** Remembers the camera under this name. null means the camera is not used. */
+  saveAs: string | null;
+  focused: string | null;
+  onMove(camera: Camera): void; onSettle(camera: Camera): void; onUnfocus(): void; bounds(): Rect; frameRect(name: string): Rect | undefined;
+};
+/** WebKit's trackpad pinch. Not in TypeScript's DOM types. */
+type Gesture = UIEvent & { scale: number; clientX: number; clientY: number };
+type Place = (x: number, y: number) => { x: number; y: number };
+
+/** Pan and zoom. Moves the DOM directly: React does not run while the camera moves. */
+export function useCamera(options: Options) {
+  const camera = useRef<Camera>({ x: 0, y: 0, zoom: 1 });
+  const latest = useRef(options);
+  latest.current = options;
+  const settling = useRef<ReturnType<typeof setTimeout>>(undefined);
+  const drawing = useRef(0);
+
+  const move = useCallback((next: Camera) => {
+    camera.current = next;
+    if (!drawing.current) {
+      drawing.current = requestAnimationFrame(() => {
+        drawing.current = 0;
+        const { world } = latest.current;
+        if (!world.current) return;
+        const { x, y, zoom } = camera.current;
+        world.current.style.transform = `translate(${x}px, ${y}px) scale(${zoom})`;
+        latest.current.onMove(camera.current);
+        // Agentation moves its markers when the page scrolls, and to it this is a scroll.
+        document.dispatchEvent(new Event("scroll"));
+      });
+    }
+    clearTimeout(settling.current);
+    settling.current = setTimeout(() => {
+      const { saveAs, onSettle } = latest.current;
+      if (saveAs) localStorage.setItem(`camera/${saveAs}`, JSON.stringify(camera.current));
+      onSettle(camera.current);
+      document.dispatchEvent(new Event("scroll"));
+    }, SETTLE_MS);
+  }, []);
+
+  const show = useCallback((rect: Rect) => {
+    const view = latest.current.view.current;
+    if (view) move(fit(rect, { width: view.clientWidth, height: view.clientHeight }, PADDING));
+  }, [move]);
+
+  /** Listens on the canvas and inside every running design. `place` turns that window's points into canvas ones. */
+  const listen = useCallback((target: Window, place: Place, insideFrame: string | null) => {
+    const stop = new AbortController();
+    const options = { signal: stop.signal, passive: false, capture: true };
+    let scale = 1;
+
+    target.addEventListener("wheel", (event) => {
+      if (event.ctrlKey || event.metaKey) {
+        event.preventDefault();
+        return move(zoomAt(camera.current, place(event.clientX, event.clientY), Math.exp(-event.deltaY * WHEEL_ZOOM)));
+      }
+      // A design scrolls itself only after it was clicked, so passing over one never traps the canvas.
+      if (insideFrame && latest.current.focused === insideFrame && canScroll(event)) return;
+      event.preventDefault();
+      move({ ...camera.current, x: camera.current.x - event.deltaX, y: camera.current.y - event.deltaY });
+    }, options);
+
+    target.addEventListener("gesturestart", (event) => { event.preventDefault(); scale = 1; }, options);
+    target.addEventListener("gesturechange", (event) => {
+      event.preventDefault();
+      const gesture = event as Gesture;
+      move(zoomAt(camera.current, place(gesture.clientX, gesture.clientY), gesture.scale / scale));
+      scale = gesture.scale;
+    }, options);
+
+    target.addEventListener("keydown", (event) => {
+      const { view, focused, onUnfocus, bounds, frameRect } = latest.current;
+      const typing = (event.target as Element | null)?.closest?.("input, textarea, select, [contenteditable]");
+      const middle = { x: (view.current?.clientWidth ?? 0) / 2, y: (view.current?.clientHeight ?? 0) / 2 };
+      const focusedRect = focused ? frameRect(focused) : undefined;
+      if (event.metaKey && (event.key === "=" || event.key === "+")) move(zoomAt(camera.current, middle, KEY_ZOOM));
+      else if (event.metaKey && event.key === "-") move(zoomAt(camera.current, middle, 1 / KEY_ZOOM));
+      else if (event.metaKey && event.key === "0") move(zoomAt(camera.current, middle, 1 / camera.current.zoom));
+      else if (!typing && event.shiftKey && event.code === "Digit1") show(bounds());
+      else if (!typing && event.shiftKey && event.code === "Digit2" && focusedRect) show(focusedRect);
+      else {
+        if (event.key === "Escape" && focused) onUnfocus();
+        return;
+      }
+      event.preventDefault();
+    }, options);
+    return () => stop.abort();
+  }, [move, show]);
+
+  useLayoutEffect(() => {
+    const { saveAs, bounds } = latest.current;
+    if (!saveAs) return;
+    const saved = localStorage.getItem(`camera/${saveAs}`);
+    if (saved) move(JSON.parse(saved) as Camera);
+    else show(bounds());
+  }, [move, show]);
+
+  useEffect(() => {
+    const view = latest.current.view.current;
+    if (!latest.current.saveAs || !view) return;
+    const stop = listen(window, (x, y) => ({ x, y }), null);
+
+    // Running designs take their own clicks, so a press that lands here is on the canvas: drag to pan.
+    const press = (event: PointerEvent) => {
+      if (event.button !== 0 && event.button !== 1) return;
+      latest.current.onUnfocus();
+      view.setPointerCapture(event.pointerId);
+      const drag = (moved: PointerEvent) => move({ ...camera.current, x: camera.current.x + moved.movementX, y: camera.current.y + moved.movementY });
+      view.addEventListener("pointermove", drag);
+      view.addEventListener("lostpointercapture", () => view.removeEventListener("pointermove", drag), { once: true });
+    };
+    view.addEventListener("pointerdown", press);
+    const resized = new ResizeObserver(() => latest.current.onSettle(camera.current));
+    resized.observe(view);
+    return () => {
+      stop();
+      view.removeEventListener("pointerdown", press);
+      resized.disconnect();
+      clearTimeout(settling.current);
+    };
+  }, [listen, move]);
+
+  const attachFrame = useCallback((frame: HTMLIFrameElement) => {
+    const inside = frame.contentWindow;
+    if (!inside) return () => {};
+    return listen(inside, (x, y) => {
+      const { left, top } = frame.getBoundingClientRect();
+      return { x: left + x * camera.current.zoom, y: top + y * camera.current.zoom };
+    }, frame.id.replace(/^frame-/, ""));
+  }, [listen]);
+
+  return { camera, attachFrame };
+}
+
+function canScroll(event: WheelEvent): boolean {
+  const vertical = Math.abs(event.deltaY) >= Math.abs(event.deltaX);
+  for (let element = event.target as Element | null; element; element = element.parentElement) {
+    const room = vertical ? element.scrollHeight - element.clientHeight : element.scrollWidth - element.clientWidth;
+    if (room <= 1) continue;
+    const page = element === element.ownerDocument.scrollingElement;
+    const style = element.ownerDocument.defaultView?.getComputedStyle(element);
+    if (page || /auto|scroll/.test((vertical ? style?.overflowY : style?.overflowX) ?? "")) return true;
+  }
+  return false;
+}

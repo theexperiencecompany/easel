@@ -1,0 +1,335 @@
+/// How the window looks. Glass lies behind everything, so whatever is not drawn is glass.
+namespace easel.app
+
+/// The height of the title bar, whose middle the traffic lights sit on.
+pub const TOP: f32 = 52.0
+/// Between the panel and the window's edges.
+pub const GAP: f32 = 8.0
+pub const SIDEBAR: f32 = 236.0
+/// Where the sidebar button starts, right of the traffic lights.
+const LIGHTS: f32 = 90.0
+const BUTTON: f32 = 28.0
+const RADIUS: f32 = 12.0
+const COUNT_GAP: f32 = 8.0
+const TAB_MAX: f32 = 200.0
+const TAB_MIN: f32 = 64.0
+const CARD_MIN: f32 = 250.0
+const CARD_GAP: f32 = 24.0
+const PAGE_PAD: f32 = 32.0
+/// How far a hover has to go before its full text shows: about half a second.
+const TIP_AT: f32 = 0.93
+
+struct Look {
+    text: ui.Color
+    quiet: ui.Color
+    /// The panel Home is drawn on, as opaque as the canvas is.
+    panel: ui.Color
+    /// Over glass or panel: what is chosen, and what the mouse is on.
+    chosen: ui.Color
+    hover: ui.Color
+    empty: ui.Color
+    count: ui.Color
+    dark: bool
+}
+
+/// Colours for what lies on the glass. macOS lays this layer over the glass after its light is
+/// encoded, so white adds up fast and black takes away evenly.
+priv fn on_glass(dark: bool) -> Look {
+    let ink = ink(dark)
+    Look {
+        text: ink.with_alpha(if dark { 0.8 } else { 0.88 })
+        quiet: ink.with_alpha(if dark { 0.26 } else { 0.62 })
+        chosen: ink.with_alpha(if dark { 0.007 } else { 0.1 })
+        hover: ink.with_alpha(if dark { 0.003 } else { 0.05 })
+        ..on_panel(dark)
+    }
+}
+
+/// Colours for what lies on the panel, which mix with it in linear light: there a little white goes
+/// far and a little black does nothing.
+priv fn on_panel(dark: bool) -> Look {
+    let ink = ink(dark)
+    Look {
+        text: ink.with_alpha(if dark { 0.84 } else { 0.96 })
+        quiet: ink.with_alpha(if dark { 0.36 } else { 0.86 })
+        panel: if dark { ui.Color.srgb(22, 22, 24, 1.0) } else { ui.Color.srgb(255, 255, 255, 1.0) }
+        chosen: ink.with_alpha(if dark { 0.05 } else { 0.18 })
+        hover: ink.with_alpha(if dark { 0.02 } else { 0.1 })
+        empty: ink.with_alpha(if dark { 0.012 } else { 0.08 })
+        count: if dark { ui.Color.srgb(10, 132, 255, 1.0) } else { ui.Color.srgb(0, 110, 230, 1.0) }
+        dark
+    }
+}
+
+priv fn ink(dark: bool) -> ui.Color { if dark { ui.Color.srgb(255, 255, 255, 1.0) } else { ui.Color.srgb(0, 0, 0, 1.0) } }
+
+/// Where the panel's left edge comes to rest.
+pub fn rest_left(s: State) -> f32 { if s.sidebar { SIDEBAR } else { GAP } }
+
+/// Draws the window and answers where the panel's left edge is now.
+pub fn draw(s: State, mut v: ui.View<Msg>) -> f32 {
+    let l = on_glass(s.dark)
+    let inside = on_panel(s.dark)
+    let left = v.spring("sidebar", rest_left(s), motion.SETTLE)
+    let open = (left - GAP) / (SIDEBAR - GAP)
+    // The rest of the shortcuts are in the menu bar.
+    v.key(.Tab, ui.Mods { ctrl: true }, .Step { by: 1 })
+    v.key(.Tab, ui.Mods { ctrl: true, shift: true }, .Step { by: -1 })
+    v.stack("root", ui.Box { h: .Fill }) { mut v =>
+        v.row("body", ui.Box { h: .Fill }) { mut v =>
+            let clip = v.style(ui.Style { clip_children: true, opacity: open })
+            v.stack("side", ui.Box { w: .Fixed(left), h: .Fill, style: clip }) { mut v =>
+                if open > 0.01 { sidebar(s, l, mut v) }
+            }
+            v.col("main", ui.Box { h: .Fill, pad: ui.Insets { left: 0.0, top: 0.0, right: GAP, bottom: GAP } }) { mut v =>
+                v.rect("bar", ui.Box { h: .Fixed(TOP) })
+                if !s.shows_canvas() {
+                    let panel = v.style(ui.Style { bg: .Some(l.panel), radius: RADIUS, squircle: true, clip_children: true })
+                    let w = v.width() - left - GAP
+                    v.col("panel", ui.Box { h: .Fill, style: panel }) { mut v => home(s, inside, w, mut v) }
+                }
+            }
+        }
+        title_bar(s, l, left, mut v)
+    }
+    left
+}
+
+priv fn title_bar(s: State, l: Look, left: f32, mut v: ui.View<Msg>) {
+    let start = LIGHTS + BUTTON + 12.0
+    let tabs_at = if left > start { left } else { start }
+    v.stack("title", ui.Box { h: .Fixed(TOP) }) { mut v =>
+        v.rect("drag", ui.Box { h: .Fill })
+        v.on_input { move e => if e.kind is .Down { .. } { .Send(.DragWindow) } else { .Pass } }
+        v.row("things", ui.Box { h: .Fill, align: .Center, pad: ui.Insets { left: LIGHTS, top: 0.0, right: GAP, bottom: 0.0 } }) { mut v =>
+            icon_button(mut v, "toggle", if s.sidebar { "Hide the sidebar" } else { "Show the sidebar" }, "sidebar.left", 15.0, BUTTON, l, .Sidebar)
+            v.spacer("to-tabs", .Fixed(tabs_at - LIGHTS - BUTTON), .Fixed(1.0))
+            tabs(s, l, v.width() - tabs_at - GAP, mut v)
+        }
+    }
+}
+
+priv fn icon_button(mut v: ui.View<Msg>, key: str, label: str, symbol: str, pt: f32, size: f32, l: Look, move msg: Msg) {
+    let st = v.style(ui.Style { radius: size / 4.0 + 1.0, squircle: true, hover_bg: .Some(l.hover), pressed_bg: .Some(l.chosen) })
+    v.row(key, ui.Box { w: .Fixed(size), h: .Fixed(size), align: .Center, justify: .Center, style: st }) { mut v =>
+        v.on_click(move msg)
+        v.describe_click_label(label)
+        v.system_symbol("symbol", symbol, size, pt, ui.FACE_MEDIUM, .Color(l.quiet))
+    }
+}
+
+priv fn tabs(s: State, l: Look, room: f32, mut v: ui.View<Msg>) {
+    let n = s.tabs.len()
+    if n == 0 { return }
+    let gap: f32 = 4.0
+    let each = room / n.to_f32() - gap
+    let w = if each > TAB_MAX { TAB_MAX } else if each < TAB_MIN { TAB_MIN } else { each }
+    v.row("tabs", ui.Box { h: .Fill, gap, align: .Center }) { mut v =>
+        for id in s.tabs {
+            let .Some(at) = s.project(id) else { continue }
+            tab(s.projects[at], id == s.active, w, l, mut v)
+        }
+    }
+}
+
+priv fn tab(p: Row, on: bool, w: f32, l: Look, mut v: ui.View<Msg>) {
+    let h: f32 = 30.0
+    let me = v.scope_id().child(p.id)
+    v.stack(p.id, ui.Box { w: .Fixed(w), h: .Fixed(h) }) { mut v =>
+        let hot = v.hover_within(me)
+        let st = v.style(ui.Style { radius: 9.0, squircle: true, bg: .Some(if on { l.chosen } else { ui.Color.clear() }), hover_bg: .Some(if on { l.chosen } else { l.hover }) })
+        let closing = on || hot
+        let room = w - 12.0 - (if closing { 28.0 } else { 12.0 })
+        let cut = false
+        v.row("tab", ui.Box { h: .Fill, align: .Center, style: st, pad: ui.Insets { left: 12.0, top: 0.0, right: 6.0, bottom: 0.0 } }) { mut v =>
+            v.on_click(.Open { id: p.id.clone() })
+            v.describe(if on { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, p.title)
+            cut = line(mut v, "title", p.title, ui.Font.sized(13.0, if on { ui.FACE_MEDIUM } else { ui.FACE_REGULAR }), if on { l.text } else { l.quiet }, room)
+            if closing { icon_button(mut v, "close", "Close ${p.title}", "xmark", 9.0, 20.0, l, .Close { id: p.id.clone() }) }
+        }
+        tip(mut v, p.title, cut && hot, h + 6.0, l)
+    }
+}
+
+priv fn sidebar(s: State, l: Look, mut v: ui.View<Msg>) {
+    let w = SIDEBAR - 16.0
+    v.col("list", ui.Box { w: .Fixed(SIDEBAR), h: .Fill, gap: 2.0, pad: ui.Insets { left: 8.0, top: TOP + 4.0, right: 8.0, bottom: 0.0 } }) { mut v =>
+        let on = s.active.is_empty()
+        let st = v.style(ui.Style { radius: 9.0, squircle: true, bg: .Some(if on { l.chosen } else { ui.Color.clear() }), hover_bg: .Some(if on { l.chosen } else { l.hover }) })
+        v.row("home", ui.Box { h: .Fixed(32.0), align: .Center, gap: 8.0, style: st, pad: ui.Insets.xy(10.0, 0.0) }) { mut v =>
+            v.on_click(.Home)
+            v.system_symbol("icon", "house", 18.0, 13.0, ui.FACE_MEDIUM, .Color(l.text))
+            let font = v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_MEDIUM), color: .Some(l.text) })
+            v.text("label", "Home", font)
+        }
+        if s.projects.is_empty() { return }
+        v.row("heading", ui.Box { h: .Fixed(34.0), align: .End, pad: ui.Insets { left: 10.0, top: 0.0, right: 0.0, bottom: 6.0 } }) { mut v =>
+            let font = v.style(ui.Style { font: ui.Font.sized(11.0, ui.FACE_SEMIBOLD), color: .Some(l.quiet) })
+            v.text("label", "Projects", font)
+        }
+        v.scroll("projects", ui.Box { h: .Fill, gap: 2.0 }) { mut v =>
+            for p in s.projects { project_row(p, p.id == s.active, w, l, mut v) }
+            v.spacer("end", .Fill, .Fixed(GAP))
+        }
+    }
+}
+
+priv fn project_row(p: Row, on: bool, w: f32, l: Look, mut v: ui.View<Msg>) {
+    let h: f32 = 46.0
+    let me = v.scope_id().child(p.id)
+    v.stack(p.id, ui.Box { w: .Fixed(w), h: .Fixed(h) }) { mut v =>
+        let hot = v.hover_within(me)
+        let st = v.style(ui.Style { radius: 9.0, squircle: true, bg: .Some(if on { l.chosen } else { ui.Color.clear() }), hover_bg: .Some(if on { l.chosen } else { l.hover }) })
+        let room = w - 20.0 - count_room(p.open)
+        let cut = false
+        v.row("row", ui.Box { h: .Fill, align: .Center, gap: COUNT_GAP, style: st, pad: ui.Insets.xy(10.0, 0.0) }) { mut v =>
+            v.on_click(.Open { id: p.id.clone() })
+            v.describe_click_label(p.title)
+            v.col("words", ui.Box { w: .Fixed(room), gap: 1.0 }) { mut v =>
+                cut = line(mut v, "title", p.title, ui.Font.sized(13.0, ui.FACE_MEDIUM), l.text, room)
+                if line(mut v, "branch", p.branch, ui.Font.sized(11.0, ui.FACE_REGULAR), l.quiet, room) { cut = true }
+            }
+            if p.open > 0 { count(p.open, l, mut v) }
+        }
+        tip(mut v, "${p.title}\n${p.branch}", cut && hot, h + 4.0, l)
+    }
+}
+
+priv fn count_width(n: u64) -> f32 { if n > 99 { 34.0 } else if n > 9 { 26.0 } else { 18.0 } }
+/// What a count takes from the words before it.
+priv fn count_room(n: u64) -> f32 { if n == 0 { 0.0 } else { count_width(n) + COUNT_GAP } }
+
+priv fn count(n: u64, l: Look, mut v: ui.View<Msg>) {
+    let st = v.style(ui.Style { bg: .Some(l.count), radius: 9.0 })
+    v.row("count", ui.Box { w: .Fixed(count_width(n)), h: .Fixed(18.0), align: .Center, justify: .Center, style: st }) { mut v =>
+        let font = v.style(ui.Style { font: ui.Font.aligned(11.0, ui.FACE_SEMIBOLD, .Center), color: .Some(ui.Color.srgb(255, 255, 255, 1.0)) })
+        v.text("n", if n > 99 { "99+" } else { "$n" }, font)
+        v.describe(0, if n == 1 { "1 open comment" } else { "$n open comments" })
+    }
+}
+
+priv fn home(s: State, l: Look, w: f32, mut v: ui.View<Msg>) {
+    if !s.server_problem.is_empty() && !s.active.is_empty() { return message(mut v, "exclamationmark.triangle", "Easel's server did not start", s.server_problem, "", w, l) }
+    if !s.problem.is_empty() { return message(mut v, "exclamationmark.triangle", "The projects cannot be listed", s.problem, "", w, l) }
+    if s.projects.is_empty() { return message(mut v, "rectangle.on.rectangle", "No designs yet", "A project appears here when a coding agent runs", "easel new \"Todo sidebar\"", w, l) }
+    let room = w - PAGE_PAD * 2.0
+    let n = ((room + CARD_GAP) / (CARD_MIN + CARD_GAP)).to_u64()
+    let cols = if n < 1 { 1 } else { n }
+    let card_w = (room - CARD_GAP * (cols - 1).to_f32()) / cols.to_f32()
+    v.scroll("cards", ui.Box { h: .Fill, gap: 28.0, pad: ui.Insets.xy(PAGE_PAD, PAGE_PAD) }) { mut v =>
+        let i: u64 = 0
+        while i < s.projects.len() {
+            v.row_ix(i, ui.Box { gap: CARD_GAP }) { mut v =>
+                for k in i..std.num.min(i + cols, s.projects.len()) { card(s.projects[k], s.now, card_w, l, mut v) }
+            }
+            i += cols
+        }
+    }
+}
+
+priv fn card(p: Row, now: i64, w: f32, l: Look, mut v: ui.View<Msg>) {
+    let h = w * 0.625
+    let me = v.scope_id().child(p.id)
+    v.stack(p.id, ui.Box { w: .Fixed(w), h: .Fixed(h + 52.0) }) { mut v =>
+        let hot = v.hover_within(me)
+        let cut = false
+        v.col("card", ui.Box { h: .Fill, gap: 2.0 }) { mut v =>
+            v.on_click(.Open { id: p.id.clone() })
+            v.describe_click_label(p.title)
+            let frame = v.style(ui.Style {
+                bg: .Some(l.empty)
+                radius: 10.0
+                squircle: true
+                clip_children: true
+                shadow_blur: if hot { 18.0 } else { 8.0 }
+                shadow_dy: if hot { 6.0 } else { 2.0 }
+                shadow_alpha: if hot { 0.28 } else { 0.14 }
+                transition: .Curve(motion.SWIFT.enter)
+            })
+            v.stack("cover", ui.Box { w: .Fixed(w), h: .Fixed(h), style: frame }) { mut v =>
+                if p.cover.is_none() {
+                    v.row("none", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                        v.system_symbol("icon", "rectangle.on.rectangle", 32.0, 22.0, ui.FACE_REGULAR, .Color(l.quiet.with_alpha(0.35)))
+                    }
+                } else { v.image("image", ui.Size { w, h }, p.cover) }
+            }
+            v.spacer("space", .Fill, .Fixed(8.0))
+            v.row("name", ui.Box { h: .Fixed(18.0), align: .Center, gap: COUNT_GAP }) { mut v =>
+                cut = line(mut v, "title", p.title, ui.Font.sized(13.0, ui.FACE_SEMIBOLD), l.text, w - count_room(p.open))
+                if p.open > 0 { count(p.open, l, mut v) }
+            }
+            let when = ago(now, p.changed)
+            if line(mut v, "about", if p.branch.is_empty() { when } else { "$when on ${p.branch}" }, ui.Font.sized(12.0, ui.FACE_REGULAR), l.quiet, w) { cut = true }
+        }
+        tip(mut v, "${p.title}\n${p.branch}", cut && hot, h + 54.0, l)
+    }
+}
+
+priv fn message(mut v: ui.View<Msg>, symbol: str, title: str, text: str, command: str, w: f32, l: Look) {
+    v.col("message", ui.Box { h: .Fill, align: .Center, justify: .Center, gap: 8.0 }) { mut v =>
+        v.system_symbol("icon", symbol, 48.0, 34.0, ui.FACE_REGULAR, .Color(l.quiet))
+        let big = v.style(ui.Style { font: ui.Font.aligned(17.0, ui.FACE_SEMIBOLD, .Center), color: .Some(l.text) })
+        v.text("title", title, big)
+        let small = v.style(ui.Style { font: ui.Font.aligned(13.0, ui.FACE_REGULAR, .Center), color: .Some(l.quiet) })
+        v.col("text-box", ui.Box { w: .Hug, max_w: if w < 520.0 { w - 40.0 } else { 480.0 }, align: .Center }) { mut v => v.text("text", text, small) }
+        if command.is_empty() { return }
+        v.spacer("space", .Fixed(1.0), .Fixed(4.0))
+        let box = v.style(ui.Style { bg: .Some(l.empty), radius: 9.0, squircle: true })
+        v.row("command", ui.Box { w: .Hug, style: box, pad: ui.Insets.xy(14.0, 9.0) }) { mut v =>
+            let mono = v.style(ui.Style { font: ui.Font.sized(12.5, ui.FACE_MONO), color: .Some(l.text) })
+            v.text("text", command, mono)
+        }
+    }
+}
+
+/// One line of text, cut with an ellipsis when it is wider than `room`. Answers whether it was cut.
+priv fn line(mut v: ui.View<Msg>, key: str, text: str, font: ui.Font, color: ui.Color, room: f32) -> bool {
+    let (shown, cut) = fit(mut v, text, font, room)
+    let st = v.style(ui.Style { font, color: .Some(color) })
+    v.text_box(key, shown, .Fixed(if room > 1.0 { room } else { 1.0 }), .Hug, st)
+    cut
+}
+
+/// `text`, or as much of it as `room` holds before an ellipsis. Characters are measured one by one
+/// and added up, because each new width costs a pass and these come out of the cache.
+pub fn fit(mut v: ui.View<Msg>, text: str, font: ui.Font, room: f32) -> (str, bool) {
+    if v.measure_text(text, font) <= room { return (text.clone(), false) }
+    let dots = v.measure_text("…", font)
+    let used: f32 = dots
+    let end: u64 = 0
+    let at: u64 = 0
+    let full = false
+    while at < text.len() {
+        let next = at + 1
+        while next < text.len() && !text.is_char_boundary(next) { next += 1 }
+        used += v.measure_text(text[at..next], font)
+        if used > room { full = true }
+        if !full { end = next }
+        at = next
+    }
+    ("${text[0..end].trim()}…", true)
+}
+
+/// The full text below something whose text is cut, once the mouse has rested on it.
+priv fn tip(mut v: ui.View<Msg>, text: str, wanted: bool, y: f32, l: Look) {
+    let waited = v.spring("tip", if wanted { 1.0 } else { 0.0 }, motion.DRIFT)
+    if !wanted || waited < TIP_AT { return }
+    let st = v.style(ui.Style {
+        overlay: true
+        blocks_input: false
+        bg: .Some(if l.dark { ui.Color.srgb(74, 74, 79, 1.0) } else { ui.Color.srgb(255, 255, 255, 1.0) })
+        radius: 7.0
+        pad: ui.Insets.xy(9.0, 5.0)
+        shadow_blur: 14.0
+        shadow_dy: 3.0
+        shadow_alpha: 0.3
+        fade_enter: true
+    })
+    v.col("tip-place", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: 0.0, top: y, right: 0.0, bottom: 0.0 } }) { mut v =>
+        v.col("tip", ui.Box { w: .Hug, h: .Hug, max_w: 420.0, style: st }) { mut v =>
+            v.decorative()
+            let font = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_REGULAR), color: .Some(ink(l.dark).with_alpha(0.9)) })
+            for part in text.split("\n") { if !part.is_empty() { v.label_styled(part, font) } }
+        }
+    }
+}

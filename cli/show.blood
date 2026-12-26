@@ -1,0 +1,67 @@
+/// How comments and pictures read as text.
+namespace easel.cli
+
+/// Comments under the frame they are about, those on the whole canvas last.
+pub fn comments_text(p: easel.core.Project, all: Vec<easel.core.Comment>) -> str {
+    let out = ""
+    let frames: Vec<str> = []
+    for c in all { if c.frame is .Some(f) && !frames.contains(f) { frames.push(f.clone()) } }
+    for f in frames {
+        out.push("$f  .easel/${p.slug}/$f.tsx\n")
+        for c in all { if c.frame == .Some(f.clone()) { push_comment(mut out, c) } }
+    }
+    if all.any({ c => c.frame.is_none() }) {
+        out.push("Whole canvas\n")
+        for c in all { if c.frame.is_none() { push_comment(mut out, c) } }
+    }
+    out
+}
+
+priv fn push_comment(mut out: str, c: easel.core.Comment) {
+    let mark = if c.status == "done" { " (done)" } else { "" }
+    out.push("  #${c.n}$mark ${c.text.trim().replace("\n", "\n     ")}\n")
+    let on: Vec<str> = []
+    if c.element is .Some(e) && !e.is_empty() { on.push(e.clone()) }
+    if c.component is .Some(name) && !name.is_empty() { on.push(name.clone()) }
+    if !on.is_empty() { out.push("     on ${std.text.join(on, " in ")}\n") }
+    if c.source is .Some(s) { out.push("     $s\n") }
+    for r in c.replies { out.push("     ${if r.from == "you" { "person" } else { "agent" }}: ${r.text.trim().replace("\n", "\n     ")}\n") }
+}
+
+pub fn shots_text(shots: Vec<easel.core.Shot>) -> str {
+    let out = ""
+    for s in shots {
+        if s.error is .Some(why) { out.push("${s.frame}  FAILED: ${why.trim().replace("\n", "\n  ")}\n") } else { out.push("${s.frame}  ${s.path ?? ""}\n") }
+        for n in s.notes { out.push("  $n\n") }
+    }
+    out
+}
+
+/// Projects in aligned columns.
+pub fn projects_text(all: Vec<easel.core.Listed>, now: i64) -> str {
+    if all.is_empty() { return "No projects yet. In a git worktree, run: easel new \"<title>\"\n" }
+    let slug: u64 = 0
+    let title: u64 = 0
+    let branch: u64 = 0
+    for p in all {
+        slug = std.num.max(slug, p.slug.len())
+        title = std.num.max(title, p.title.len())
+        branch = std.num.max(branch, p.branch.len())
+    }
+    let out = ""
+    for p in all {
+        out.push("${padded(p.slug, slug)}  ${padded(p.title, title)}  ${padded(p.branch, branch)}  ${padded(age(now - p.changed), 8)}  ${p.root}\n")
+        if !p.problem.is_empty() { out.push("  ${p.problem}\n") }
+    }
+    out
+}
+
+priv fn padded(text: str, width: u64) -> str {
+    let out = text.clone()
+    while out.len() < width { out.push(" ") }
+    out
+}
+
+priv fn age(seconds: i64) -> str {
+    if seconds < 60 { "just now" } else if seconds < 3600 { "${seconds / 60}m ago" } else if seconds < 86_400 { "${seconds / 3600}h ago" } else { "${seconds / 86_400}d ago" }
+}

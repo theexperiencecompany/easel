@@ -1,0 +1,42 @@
+import { existsSync } from "node:fs";
+import path from "node:path";
+import { UserError } from "./projects.ts";
+import type { Workspace } from "./workspace.ts";
+
+export type SampleRequest = { params: Record<string, string>; query: Record<string, string>; body: unknown };
+type Samples = Record<string, unknown>;
+export type Match = { answer: unknown; params: Record<string, string> };
+
+/** Finds the entry for a call. Keys look like "GET /todos/:id"; an exact path beats one with parameters. */
+export function matchSample(samples: Samples, method: string, pathname: string): Match | null {
+  const wanted = split(pathname);
+  let best: Match | null = null;
+  for (const [key, answer] of Object.entries(samples)) {
+    const [keyMethod, keyPath = ""] = key.trim().split(/\s+/);
+    const parts = split(keyPath);
+    if (keyMethod?.toUpperCase() !== method || parts.length !== wanted.length) continue;
+    const params: Record<string, string> = {};
+    const fits = parts.every((part, index) => {
+      const value = wanted[index] as string;
+      if (!part.startsWith(":")) return part === value;
+      params[part.slice(1)] = value;
+      return true;
+    });
+    if (fits && (!best || Object.keys(params).length < Object.keys(best.params).length)) best = { answer, params };
+  }
+  return best;
+}
+
+const split = (pathname: string) => pathname.split("/").filter(Boolean).map(decodeURIComponent);
+
+/** The answer from the project's data.ts, or undefined when it has none for this call. */
+export async function sampleAnswer(workspace: Workspace, dir: string, method: string, url: URL, body: unknown): Promise<unknown> {
+  const file = path.join(dir, "data.ts");
+  if (!existsSync(file)) return undefined;
+  const module = await workspace.vite.ssrLoadModule(file);
+  if (!module.default) throw new UserError(500, "data.ts has no default export");
+  const match = matchSample(module.default as Samples, method, url.pathname);
+  if (!match) return undefined;
+  const { answer, params } = match;
+  return typeof answer === "function" ? (await answer({ params, query: Object.fromEntries(url.searchParams), body } satisfies SampleRequest)) ?? null : answer;
+}

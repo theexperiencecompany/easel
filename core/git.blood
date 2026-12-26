@@ -1,0 +1,51 @@
+/// What Easel needs to know about a git worktree, read from its files.
+namespace easel.core
+
+pub struct Worktree {
+    pub root: str
+    /// This worktree's own git folder: `.git`, or the folder a worktree's `.git` file names.
+    pub git_dir: str
+    /// The folder all worktrees of the repository share.
+    pub common_dir: str
+}
+
+/// The worktree holding `from`, an absolute path, or `.None` outside git.
+pub fn find_worktree(from: str) -> Option<Worktree> needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let dir = from.clone()
+    loop {
+        if std.sys.Fs.exists("$dir/.git")? { return .Some(open_worktree(dir)?) }
+        let up = std.path.parent(dir) catch { _ => return .None }
+        if up == dir { return .None }
+        dir = up
+    }
+}
+
+pub fn open_worktree(root: str) -> Worktree needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let dot = "$root/.git"
+    if std.sys.Fs.stat(dot)?.kind is .Dir { return Worktree { root: root.clone(), git_dir: dot.clone(), common_dir: dot } }
+    let link = std.sys.Fs.read_text(dot)?.trim()
+    let named = if link.starts_with("gitdir:") { link[7..].trim() } else { link }
+    let git_dir = std.path.normalize(std.path.join(root, named))
+    let common = "$git_dir/commondir"
+    let common_dir = if std.sys.Fs.exists(common)? { std.path.normalize(std.path.join(git_dir, std.sys.Fs.read_text(common)?.trim())) } else { git_dir.clone() }
+    Worktree { root: root.clone(), git_dir, common_dir }
+}
+
+/// The checked out branch, or the short commit when there is none.
+pub fn Worktree.branch(w: Worktree) -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let head = std.sys.Fs.read_text("${w.git_dir}/HEAD")?.trim()
+    let prefix = "ref: refs/heads/"
+    if head.starts_with(prefix) { head[prefix.len()..].clone() } else { head[..std.num.min(head.len(), 7)].clone() }
+}
+
+/// Hides `.easel/` from git on this machine only, in every worktree of the repository.
+pub fn Worktree.exclude_easel(w: Worktree) needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let path = "${w.common_dir}/info/exclude"
+    std.sys.Fs.make_dir_all("${w.common_dir}/info")?
+    let text = if std.sys.Fs.exists(path)? { std.sys.Fs.read_text(path)? } else { "" }
+    for line in text.lines() { if line.trim() == ".easel/" { return } }
+    let fd = std.sys.Fs.open(path, .Append)?
+    defer std.sys.Fs.close_quiet(move fd)
+    let gap = if text.is_empty() || text.ends_with("\n") { "" } else { "\n" }
+    std.sys.Fs.write_all(fd, "$gap.easel/\n")?
+}

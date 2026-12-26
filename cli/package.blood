@@ -1,0 +1,9 @@
+/// The `easel` command.
+Package {
+    name: "easel.cli"
+    entry: "easel.cli.main"
+    deps: [
+        Dep { name: "easel.core", caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+    ]
+}

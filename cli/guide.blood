@@ -1,0 +1,36 @@
+/// What `easel guide` prints: how an agent works with Easel.
+namespace easel.cli
+
+const GUIDE: str = """
+Easel puts designs made of this codebase's real React components on a canvas.
+A person looks, tries them and comments. You write the files and fix what they say.
+
+1. Make a project, once per idea:
+     easel new "Todo sidebar"
+2. Add frames. Say where relative to other frames, there are no coordinates:
+     easel add v1                          right of the last frame
+     easel add v2 --after v1 --copy v1     a variation, starting from v1's file
+     easel add v2-phone --under v2 --size phone
+     easel add empty error --section "States"
+3. Edit .easel/<project>/<frame>.tsx. Its default export is a component with no
+   props. Import components exactly as the app does, and never redraw one that
+   exists. Saving updates the canvas at once.
+4. Look at your work before anyone else does, and fix what is wrong:
+     easel shot v2          prints the picture's path. Open the picture.
+   A frame that fails prints its error instead.
+5. Show it and wait. This returns when the person sends comments:
+     easel open
+     easel wait
+6. Fix each comment in the file it names, take a new shot, then close it:
+     easel done 3 "Moved the button to the top"
+     easel reply 4 "Which of the two lists?"
+   Go back to 5 until the person is happy.
+
+Real data: frames get sample data. Describe it in .easel/<project>/data.ts, or
+use a running API with: easel api http://localhost:8000
+
+See where everything is: easel layout
+Several projects in one worktree: add -p <project>, or set EASEL_PROJECT.
+Nothing in .easel/ is committed. Move a design you keep into the app yourself.
+
+"""

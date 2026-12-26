@@ -1,0 +1,9 @@
+/// Reading and writing projects, starting the server, and its HTTP calls. Used by `cli` and `app`.
+Package {
+    name: "easel.core"
+    caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler]
+    deps: [
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+    ]
+    test_deps: [Dep { name: "verify", source: .Blood }]
+}

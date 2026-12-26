@@ -1,0 +1,51 @@
+/// Easel's projects on disk and its server, for the command line and the app.
+namespace easel.core
+
+pub const VERSION: str = "0.1.0"
+
+/// Something the person or agent can fix; `message` says what happened and what to do next.
+@derive(Eq)
+pub struct Problem {
+    pub message: str
+    /// The command was typed wrong, rather than failing.
+    pub usage: bool = false
+}
+
+pub fn problem(message: str) -> Problem { Problem { message: message.clone() } }
+pub fn misuse(message: str) -> Problem { Problem { message: message.clone(), usage: true } }
+
+/// `~/.easel`, or `EASEL_DIR`: which projects exist, their pictures, and the server's log.
+pub fn state_dir() -> str needs { std.sys.Env } {
+    std.sys.Env.var("EASEL_DIR") ?? "${std.sys.Env.var("HOME") ?? "."}/.easel"
+}
+
+/// Where this repository is on this machine, as `install.sh` recorded it.
+pub fn home(state: str) -> str needs { std.sys.Fs } fails { Problem } {
+    let text = std.sys.Fs.read_text("$state/home") catch {
+        _ => fail problem("Easel is not installed: $state/home is missing. Run install.sh in the Easel folder."),
+    }
+    text.trim()
+}
+
+/// ` Did you mean "x"?` for the name in `known` closest to `name`, or nothing.
+pub fn did_you_mean(name: str, known: Vec<str>) -> str {
+    let best: u64 = if name.len() <= 2 { 1 } else if name.len() <= 6 { 2 } else { 3 }
+    let found: Option<str> = .None
+    for k in known {
+        if std.text.damerau_levenshtein(k, name, best) is .Some(d) && (d < best || found.is_none()) {
+            best = d
+            found = .Some(k.clone())
+        }
+    }
+    if found is .Some(k) { return " Did you mean \"$k\"?" }
+    for k in known {
+        if name.len() > 2 && (k.contains(name) || name.contains(k)) { return " Did you mean \"$k\"?" }
+    }
+    ""
+}
+
+test "a close name is suggested and a far one is not" {
+    assert did_you_mean("v2-phnoe", ["v1", "v2-phone"]) == " Did you mean \"v2-phone\"?"
+    assert did_you_mean("sidebar", ["v1", "todo-sidebar"]) == " Did you mean \"todo-sidebar\"?"
+    assert did_you_mean("checkout", ["v1", "v2"]) == ""
+}

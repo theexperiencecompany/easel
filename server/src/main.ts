@@ -1,0 +1,312 @@
+import { createReadStream, existsSync, readFileSync } from "node:fs";
+import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
+import path from "node:path";
+import { Readable } from "node:stream";
+import { pipeline } from "node:stream/promises";
+import type { ReadableStream as WebStream } from "node:stream/web";
+import { setFlagsFromString } from "node:v8";
+import type { Annotation } from "agentation";
+import { Comments } from "./comments.ts";
+import { serveLibrary } from "./deps.ts";
+import { Hub, isOwnPage } from "./events.ts";
+import { HOME, ORIGIN, PORT } from "./paths.ts";
+import { COVER, Pictures, RENDERER } from "./pictures.ts";
+import { changedAt, designFile, getProject, type Project, pictureFile, readCanvas, readPicture, UserError, watchProject } from "./projects.ts";
+import { sampleAnswer } from "./sample.ts";
+import { type Compiled, originalSource } from "./source.ts";
+import { compileError, framePage, openWorkspace, workspaceFor } from "./workspace.ts";
+
+// Compiling makes a lot of short-lived text. A small young heap returns it sooner, at no measured cost in speed.
+setFlagsFromString("--max-semi-space-size=4");
+
+const WAIT_MS = 50_000;
+const PICTURE_DELAY_MS = 1200;
+const EXIT_AFTER_IDLE_MS = 30 * 60_000;
+const PAGES = path.join(HOME, "canvas/dist");
+const TYPES: Record<string, string> = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".png": "image/png", ".jpg": "image/jpeg", ".woff2": "font/woff2", ".svg": "image/svg+xml" };
+
+const hub = new Hub();
+const pictures = new Pictures(hub);
+const comments = new Map<string, Comments>();
+/** Calls a design made that its sample data does not answer, by project then frame. */
+const missing = new Map<string, Map<string, Set<string>>>();
+const pictureTimers = new Map<string, NodeJS.Timeout>();
+let lastRequest = Date.now();
+
+const http = createServer((req, res) => {
+  lastRequest = Date.now();
+  handle(req, res).catch((error: unknown) => {
+    if (!(error instanceof UserError)) console.error(new Date().toISOString(), req.method, req.url, error);
+    if (res.headersSent) return res.end();
+    json(res, error instanceof UserError ? error.status : 500, { error: error instanceof Error ? error.message : String(error) });
+  });
+});
+
+async function handle(req: IncomingMessage, res: ServerResponse) {
+  const url = new URL(req.url ?? "/", ORIGIN);
+  const method = req.method ?? "GET";
+  if (!isOwnPage(req)) throw new UserError(403, "Easel only answers its own pages and commands on this Mac");
+
+  const [area = "", id = "", ...rest] = url.pathname.split("/").filter(Boolean).map(decodeURIComponent);
+  switch (area) {
+    case "w": {
+      const workspace = await workspaceFor(url.pathname);
+      if (!workspace) throw new UserError(404, "This page is from before Easel restarted. Reload it");
+      if (await serveLibrary(workspace, url, res)) return;
+      return workspace.vite.middlewares(req, res, () => json(res, 404, { error: "Not found" }));
+    }
+    case "canvas": case "render": return file(res, path.join(PAGES, "index.html"));
+    case "assets": return file(res, path.join(PAGES, "assets", path.basename(url.pathname)), true);
+    case "shots": return file(res, path.join(path.dirname(pictureFile(getProject(id), "")), path.basename(rest[0] ?? "")), true);
+    case "frame": return frame(res, getProject(id), rest[0] ?? "", url.searchParams.get("theme") === "light" ? "light" : "dark");
+    case "data": return data(req, res, getProject(id), url);
+    case "agentation": return agentation(req, res, getProject(id), rest);
+    case "api": return api(req, res, method, id, rest);
+    default: throw new UserError(404, "Not found");
+  }
+}
+
+async function api(req: IncomingMessage, res: ServerResponse, method: string, area: string, [id = "", action = "", ...rest]: string[]) {
+  if (area === "health") return json(res, 200, { ok: true });
+  if (area === "jobs" && method === "POST") {
+    pictures.finished(id, ((await body(req)) as { error: string | null }).error);
+    return json(res, 200, { ok: true });
+  }
+  if (area !== "projects") throw new UserError(404, "Not found");
+  const project = getProject(id);
+  switch (`${method} ${action}`) {
+    case "GET canvas": return json(res, 200, canvasState(project));
+    case "GET why": return json(res, 200, { error: await compileError(await open(project), designFile(project, rest[0] ?? "")) });
+    case "GET comments": return json(res, 200, commentsOf(project).list());
+    case "GET wait": return wait(res, project);
+    case "POST send":
+      commentsOf(project).send();
+      return json(res, 200, { ok: true });
+    case "POST origin": {
+      const { component, compiled } = (await body(req)) as { component: string | null; compiled: Compiled | null };
+      commentsOf(project).setOrigin(rest[0] ?? "", { component, source: compiled && (await originalSource(compiled)) });
+      return json(res, 200, { ok: true });
+    }
+    case "POST shot": return shot(req, res, project);
+    case "POST comments": {
+      const n = Number(rest[0]);
+      const { note, text } = (await body(req)) as { note?: string; text?: string };
+      if (rest[1] === "done") {
+        const annotation = commentsOf(project).done(n, note);
+        hub.send(`agentation/${project.id}`, { type: "annotation.updated", payload: annotation }, "annotation.updated");
+        hub.send(project.id, { type: "note", n, text: note ?? "Done" });
+      } else if (rest[1] === "reply" && text) {
+        commentsOf(project).reply(n, text);
+        hub.send(project.id, { type: "note", n, text });
+      } else throw new UserError(404, "Not found");
+      return json(res, 200, { ok: true });
+    }
+    default: throw new UserError(404, "Not found");
+  }
+}
+
+const open = (project: Project) => openWorkspace(project.root, http, designsChanged);
+
+function commentsOf(project: Project): Comments {
+  let store = comments.get(project.id);
+  if (!store) comments.set(project.id, (store = new Comments(project)));
+  return store;
+}
+
+function canvasState(project: Project) {
+  const canvas = readCanvas(project);
+  const pictures = Object.keys(canvas.frames).flatMap((name) => {
+    const picture = readPicture(project, name);
+    return picture ? [[name, picture] as const] : [];
+  });
+  return { id: project.id, ...canvas, pictures: Object.fromEntries(pictures), waiting: commentsOf(project).waiting, missing: missingOf(project) };
+}
+
+const missingOf = (project: Project) => Object.fromEntries([...(missing.get(project.id) ?? [])].map(([name, calls]) => [name, [...calls]]));
+
+async function frame(res: ServerResponse, project: Project, name: string, theme: string) {
+  if (!existsSync(designFile(project, name))) throw new UserError(404, `No design ${name}.tsx in ${project.dir}`);
+  missing.get(project.id)?.delete(name);
+  res.writeHead(200, { "content-type": "text/html", "cache-control": "no-store" });
+  res.end(await framePage(await open(project), project, name, theme, readCanvas(project).frames[name]?.height === null));
+}
+
+async function data(req: IncomingMessage, res: ServerResponse, project: Project, url: URL) {
+  const workspace = await open(project);
+  const { api: source } = readCanvas(project);
+  const method = req.method ?? "GET";
+  const inner = new URL(url.pathname.slice(`/data/${project.id}`.length) + url.search, ORIGIN);
+  if (source !== "sample") return proxy(req, res, new URL(inner.pathname + inner.search, source));
+
+  if (inner.pathname.startsWith(workspace.adapter.apiPrefix)) inner.pathname = inner.pathname.slice(workspace.adapter.apiPrefix.length);
+  const answer = await sampleAnswer(workspace, project.dir, method, inner, method === "GET" ? null : await body(req));
+  if (answer !== undefined) return json(res, 200, answer);
+
+  const call = `${method} ${inner.pathname}`;
+  const name = new URL(req.headers.referer ?? ORIGIN).pathname.split("/")[3];
+  if (name) {
+    const frames = missing.get(project.id) ?? new Map<string, Set<string>>();
+    missing.set(project.id, frames.set(name, (frames.get(name) ?? new Set()).add(call)));
+    hub.send(project.id, { type: "missing", missing: missingOf(project) });
+  }
+  // 404, because GAIA retries server errors and would slow the design down.
+  json(res, 404, { error: `No sample data for ${call}. Add "${call}" to ${path.join(project.dir, "data.ts")}` });
+}
+
+async function proxy(req: IncomingMessage, res: ServerResponse, target: URL) {
+  const headers = new Headers();
+  for (const [name, value] of Object.entries(req.headers)) if (value && !["host", "origin", "referer", "connection", "content-length"].includes(name)) headers.set(name, String(value));
+  const hasBody = !["GET", "HEAD"].includes(req.method ?? "GET");
+  const answer = await fetch(target, { method: req.method, headers, body: hasBody ? await raw(req) : undefined, redirect: "manual" }).catch((error: Error) => {
+    throw new UserError(502, `The API at ${target.origin} does not answer: ${error.message}`);
+  });
+  res.writeHead(answer.status, { "content-type": answer.headers.get("content-type") ?? "application/json" });
+  if (!answer.body) return res.end();
+  await pipeline(Readable.fromWeb(answer.body as WebStream), res);
+}
+
+async function wait(res: ServerResponse, project: Project) {
+  const gone = new AbortController();
+  res.on("close", () => gone.abort());
+  const store = commentsOf(project);
+  const pending = store.wait(WAIT_MS, gone.signal);
+  hub.send(project.id, { type: "waiting", waiting: store.waiting });
+  const sent = await pending;
+  // The command calls again straight after a timeout, so only a real stop changes what the person sees.
+  setTimeout(() => hub.send(project.id, { type: "waiting", waiting: store.waiting }), 1000);
+  if (sent) return json(res, 200, sent);
+  res.writeHead(204).end();
+}
+
+async function shot(req: IncomingMessage, res: ServerResponse, project: Project) {
+  const { frames } = readCanvas(project);
+  const asked = ((await body(req)) as { frames?: string[] }).frames ?? [];
+  const unknown = asked.find((name) => !frames[name]);
+  if (unknown) throw new UserError(404, `No frame ${unknown}. Run: easel layout`);
+  const taken = [];
+  for (const name of asked.length > 0 ? asked : Object.keys(frames)) {
+    const error = await takePicture(project, name);
+    taken.push({ frame: name, path: pictureFile(project, name), error, notes: [...(missing.get(project.id)?.get(name) ?? [])].map((call) => `No sample data for ${call}`) });
+  }
+  coverSoon(project);
+  json(res, 200, taken);
+}
+
+async function takePicture(project: Project, name: string): Promise<string | null> {
+  const error = await pictures.take(project, name);
+  const picture = readPicture(project, name);
+  if (picture) hub.send(project.id, { type: "picture", frame: name, picture });
+  return error;
+}
+
+function coverSoon(project: Project) {
+  later(`${project.id}/${COVER}`, () => pictures.take(project, COVER));
+}
+
+function later(key: string, work: () => Promise<unknown>) {
+  clearTimeout(pictureTimers.get(key));
+  pictureTimers.set(key, setTimeout(() => {
+    pictureTimers.delete(key);
+    if (hub.has(RENDERER)) work().catch((error: unknown) => console.error(key, error));
+  }, PICTURE_DELAY_MS));
+}
+
+/** Someone saved a file: retake the pictures of the designs that use it, for projects open in the app. */
+function designsChanged(root: string, files: string[]) {
+  for (const id of openCanvases) {
+    const project = getProject(id);
+    if (project.root !== root) continue;
+    for (const design of files) {
+      if (path.dirname(design) !== project.dir) continue;
+      const name = path.basename(design, ".tsx");
+      if (readCanvas(project).frames[name]) later(`${id}/${name}`, () => takePicture(project, name));
+    }
+    coverSoon(project);
+  }
+}
+
+const openCanvases = new Set<string>();
+
+function watchCanvas(project: Project): () => void {
+  openCanvases.add(project.id);
+  const stop = watchProject(project, (name) => {
+    if (name === "canvas.json") {
+      if (!existsSync(path.join(project.dir, name))) return;
+      hub.send(project.id, { type: "canvas", canvas: canvasState(project) });
+      refreshPictures(project);
+    } else if (name === "data.ts") hub.send(project.id, { type: "data" });
+  });
+  refreshPictures(project);
+  return () => {
+    stop();
+    if (!hub.has(project.id)) openCanvases.delete(project.id);
+  };
+}
+
+/** Pictures are missing or older than their design. */
+function refreshPictures(project: Project) {
+  const old = Object.keys(readCanvas(project).frames).filter((name) => changedAt(pictureFile(project, name)) < changedAt(designFile(project, name)));
+  for (const name of old) later(`${project.id}/${name}`, () => takePicture(project, name));
+  if (old.length > 0 || changedAt(pictureFile(project, COVER)) < changedAt(path.join(project.dir, "canvas.json"))) coverSoon(project);
+}
+
+/** The part of Agentation's sync protocol its toolbar uses. Every project is one session. */
+async function agentation(req: IncomingMessage, res: ServerResponse, project: Project, [area = "", id = "", action = ""]: string[]) {
+  const store = commentsOf(project);
+  const session = { id: store.session, url: `${ORIGIN}/canvas/${project.id}`, status: "active", createdAt: new Date(0).toISOString() };
+  switch (`${req.method} ${area}${action && `/${action}`}`) {
+    case "GET health": return json(res, 200, { status: "ok" });
+    case "GET sessions": return id ? json(res, 200, { ...session, annotations: store.annotations }) : json(res, 200, [session]);
+    case "POST sessions": return json(res, 201, session);
+    case "GET sessions/events": return hub.stream(req, res, `agentation/${project.id}`);
+    case "POST sessions/annotations": return json(res, 201, store.put((await body(req)) as Annotation));
+    case "PATCH annotations": return json(res, 200, store.edit(id, (await body(req)) as Partial<Annotation>));
+    case "DELETE annotations":
+      store.remove(id);
+      return json(res, 200, { success: true });
+    default: throw new UserError(404, "Not found");
+  }
+}
+
+async function raw(req: IncomingMessage): Promise<Buffer<ArrayBuffer>> {
+  const chunks: Buffer[] = [];
+  for await (const chunk of req) chunks.push(chunk as Buffer);
+  return Buffer.concat(chunks);
+}
+
+async function body(req: IncomingMessage): Promise<unknown> {
+  const text = (await raw(req)).toString();
+  if (!text) return {};
+  if (!req.headers["content-type"]?.includes("json")) return text;
+  return JSON.parse(text);
+}
+
+function json(res: ServerResponse, status: number, value: unknown) {
+  res.writeHead(status, { "content-type": "application/json" });
+  res.end(JSON.stringify(value));
+}
+
+function file(res: ServerResponse, name: string, forever = false) {
+  if (!existsSync(name)) throw new UserError(404, `No file ${path.basename(name)}`);
+  res.writeHead(200, { "content-type": TYPES[path.extname(name)] ?? "application/octet-stream", "cache-control": forever ? "max-age=31536000, immutable" : "no-cache" });
+  if (name.endsWith(".html")) return res.end(readFileSync(name));
+  createReadStream(name).pipe(res);
+}
+
+hub.attach(http, (topic) => {
+  if (topic === RENDERER) return () => pictures.stopped();
+  try {
+    return watchCanvas(getProject(topic));
+  } catch (error) {
+    console.error(topic, error);
+    return () => {};
+  }
+});
+http.listen(PORT, "127.0.0.1", () => console.log(`Easel is on ${ORIGIN}`));
+http.on("error", (error: NodeJS.ErrnoException) => {
+  console.error(error.code === "EADDRINUSE" ? `Port ${PORT} is taken. Another Easel is running, or set EASEL_PORT` : error);
+  process.exit(1);
+});
+setInterval(() => {
+  if (hub.idle && Date.now() - lastRequest > EXIT_AFTER_IDLE_MS) process.exit(0);
+}, 60_000).unref();

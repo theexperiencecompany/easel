@@ -1,0 +1,87 @@
+/// The command line.
+namespace easel.cli
+
+@derive(cli.Command)
+@cli.Command(name: "easel", about: "Design with this codebase's real components on a canvas. Start with: easel guide")
+pub struct Args {
+    @cli.Command(short: "p", env: "EASEL_PROJECT", value_name: "PROJECT", help: "the project, when the worktree has several") project: Option<str>
+    command: Command
+}
+
+/// Where a frame goes.
+@derive(cli.Command)
+pub struct Placement {
+    @cli.Command(value_name: "TITLE", conflicts: "after before under", help: "at the right end of this section, made if new") section: Option<str>
+    @cli.Command(value_name: "FRAME", conflicts: "before under", help: "right of this frame") after: Option<str>
+    @cli.Command(value_name: "FRAME", conflicts: "under", help: "left of this frame") before: Option<str>
+    @cli.Command(value_name: "FRAME", help: "below this frame, in its column") under: Option<str>
+}
+
+@derive(cli.Command)
+pub enum Command {
+    @cli.Command(help: "Show how to work with Easel")
+    Guide
+    @cli.Command(help: "Make a project in this git worktree")
+    New { @cli.Command(positional: true, help: "what it is about, such as \"Todo sidebar\"") title: str }
+    @cli.Command(help: "List every project on this machine")
+    Ls { @cli.Command(help: "print JSON") json: bool }
+    @cli.Command(help: "Delete a project and its designs")
+    RmProject {
+        @cli.Command(positional: true, help: "its name from easel ls") slug: str
+        @cli.Command(help: "really delete it") yes: bool
+    }
+    @cli.Command(help: "Add frames, right of the last one unless told where")
+    Add {
+        @cli.Command(positional: true, help: "names such as v2-phone") frame: Vec<str>
+        place: Placement
+        @cli.Command(value_name: "SIZE", help: "phone, tablet, desktop, a width, or WxH (default: 480, as high as the content)") size: Option<str>
+        @cli.Command(help: "dark (default) or light") theme: Option<easel.core.Theme>
+        @cli.Command(value_name: "FRAME", help: "start from this frame's file, size and theme") copy: Option<str>
+    }
+    @cli.Command(help: "Move a frame")
+    Move {
+        @cli.Command(positional: true) frame: str
+        place: Placement
+    }
+    @cli.Command(help: "Change a frame's size or theme")
+    Set {
+        @cli.Command(positional: true) frame: str
+        @cli.Command(value_name: "SIZE", help: "phone, tablet, desktop, a width, or WxH") size: Option<str>
+        @cli.Command(help: "dark or light") theme: Option<easel.core.Theme>
+    }
+    @cli.Command(help: "Rename a section")
+    RenameSection {
+        @cli.Command(positional: true) from: str
+        @cli.Command(positional: true) to: str
+    }
+    @cli.Command(help: "Remove a frame and delete its file")
+    Rm { @cli.Command(positional: true) frame: str }
+    @cli.Command(help: "Print what is where on the canvas")
+    Layout
+    @cli.Command(help: "Take pictures and print their paths, of every frame unless named")
+    Shot {
+        @cli.Command(positional: true) frame: Vec<str>
+        @cli.Command(help: "print JSON") json: bool
+    }
+    @cli.Command(help: "Wait until the person sends comments, then print them")
+    Wait {
+        @cli.Command(value_name: "MIN", help: "give up after this many minutes") timeout: Option<u64>
+        @cli.Command(help: "print JSON") json: bool
+    }
+    @cli.Command(help: "Print the open comments")
+    Comments {
+        @cli.Command(help: "with the done ones") all: bool
+        @cli.Command(help: "print JSON") json: bool
+    }
+    @cli.Command(help: "Mark comments done: easel done 3 4 \"what changed\"")
+    Done { @cli.Command(positional: true, value_name: "N", help: "comment numbers, then what changed") words: Vec<str> }
+    @cli.Command(help: "Answer a comment")
+    Reply {
+        @cli.Command(positional: true, value_name: "N") n: str
+        @cli.Command(positional: true) text: str
+    }
+    @cli.Command(help: "Choose where frames get API data")
+    Api { @cli.Command(positional: true, value_name: "sample|URL") source: str }
+    @cli.Command(help: "Show the project in the Easel app")
+    Open
+}

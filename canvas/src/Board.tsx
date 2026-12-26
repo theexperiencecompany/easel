@@ -1,0 +1,126 @@
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { FrameView } from "./FrameView.tsx";
+import { type Camera, type Canvas, chooseLive, fit, layout } from "./layout.ts";
+import { onDesignMessage } from "./messages.ts";
+import { frameAt, missingNote, Painter, type Scene } from "./painter.ts";
+import { useCamera } from "./useCamera.ts";
+
+const COVER_PADDING = 48;
+/** A few designs keep running after they stop being near, so going back and forth does not restart them. */
+const KEEP_LIVE = 5;
+/** With the app out of sight this long, nothing runs. */
+const HIDDEN_MS = 60_000;
+
+const same = (a: string[], b: string[]) => a.length === b.length && a.every((name, index) => name === b[index]);
+
+/** One project's canvas: a painted surface with the few running designs laid over it. */
+export function Board({ canvas, cover, dataVersion }: { canvas: Canvas; cover: boolean; dataVersion: number }) {
+  const view = useRef<HTMLDivElement>(null);
+  const surface = useRef<HTMLCanvasElement>(null);
+  const world = useRef<HTMLDivElement>(null);
+  const painter = useRef<Painter | null>(null);
+  const [measured, setMeasured] = useState<Record<string, number>>({});
+  const [live, setLive] = useState<string[]>([]);
+  const [focused, setFocused] = useState<string | null>(null);
+  const placed = useMemo(() => layout(canvas, measured), [canvas, measured]);
+  const scene = useRef<Scene>({ canvas, placed, focused, labels: !cover });
+  scene.current = { canvas, placed, focused, labels: !cover };
+
+  const viewSize = () => ({ width: view.current?.clientWidth ?? 0, height: view.current?.clientHeight ?? 0 });
+  const paint = useCallback((camera: Camera) => painter.current?.draw(scene.current, camera), []);
+
+  const settle = useCallback((camera: Camera) => {
+    painter.current?.dropWaiting();
+    paint(camera);
+    if (cover) return;
+    const near = chooseLive(scene.current.placed.frames, camera, viewSize());
+    setLive((before) => {
+      const next = [...near, ...before.filter((name) => !near.includes(name))].filter((name) => scene.current.placed.frames.has(name)).slice(0, KEEP_LIVE);
+      return same(before, next) ? before : next;
+    });
+  }, [cover, paint]);
+
+  const { camera, attachFrame } = useCamera({
+    view, world, saveAs: cover ? null : canvas.id, focused,
+    onMove: paint, onSettle: settle, onUnfocus: () => setFocused(null),
+    bounds: () => scene.current.placed.bounds, frameRect: (name) => scene.current.placed.frames.get(name),
+  });
+
+  useLayoutEffect(() => {
+    if (!surface.current) return;
+    let queued = 0;
+    const repaint = () => { queued ||= requestAnimationFrame(() => { queued = 0; paint(camera.current); announceCover(); }); };
+    const announceCover = () => {
+      if (cover && !painter.current?.busy) parent.postMessage({ easel: true, frame: "cover", type: "ready" }, location.origin);
+    };
+    const made = new Painter(surface.current, repaint);
+    painter.current = made;
+    const scheme = matchMedia("(prefers-color-scheme: dark)");
+    const recolor = () => { made.readColors(); repaint(); };
+    scheme.addEventListener("change", recolor);
+    if (cover) camera.current = fit(scene.current.placed.bounds, viewSize(), COVER_PADDING);
+    repaint();
+    return () => {
+      cancelAnimationFrame(queued);
+      scheme.removeEventListener("change", recolor);
+      made.close();
+      painter.current = null;
+    };
+  }, [cover, paint, camera]);
+
+  useLayoutEffect(() => paint(camera.current), [placed, focused, paint, camera]);
+  // Frames move when one is added or grows, so what is near can change without the camera moving.
+  useEffect(() => { if (!cover) settle(camera.current); }, [placed, settle, camera, cover]);
+
+  useEffect(() => onDesignMessage((message) => {
+    if (message.type === "size") setMeasured((before) => (before[message.frame] === message.height ? before : { ...before, [message.frame]: message.height }));
+  }), []);
+
+  useEffect(() => {
+    let timer: ReturnType<typeof setTimeout>;
+    const change = () => {
+      clearTimeout(timer);
+      if (document.hidden) timer = setTimeout(() => setLive([]), HIDDEN_MS);
+      else settle(camera.current);
+    };
+    document.addEventListener("visibilitychange", change);
+    return () => { clearTimeout(timer); document.removeEventListener("visibilitychange", change); };
+  }, [settle, camera]);
+
+  // A picture comes alive when the pointer reaches it, so it is running by the time it is clicked.
+  const hover = ({ clientX, clientY }: { clientX: number; clientY: number }) => {
+    const name = frameAt(placed, camera.current, clientX, clientY);
+    if (name) setLive((before) => (before.includes(name) ? before : [name, ...before].slice(0, KEEP_LIVE)));
+    const note = name && missingNote(canvas.missing[name]);
+    if (view.current) view.current.title = name ? (note ? `${name}\n${note}` : name) : "";
+  };
+
+  if (placed.frames.size === 0) return <p className="empty">Nothing here yet. Designs appear as the agent adds them.</p>;
+  return (
+    <div ref={view} className="view" onPointerMove={hover}>
+      <canvas ref={surface} />
+      <div ref={world} className="world">
+        {/* In name order, because moving an iframe in the page reloads it. */}
+        {live.toSorted().map((name) => {
+          const rect = placed.frames.get(name);
+          return rect && (
+            <FrameView
+              key={name}
+              project={canvas.id}
+              name={name}
+              theme={canvas.frames[name]?.theme ?? "dark"}
+              x={rect.x}
+              y={rect.y}
+              width={rect.width}
+              height={rect.height}
+              hasPicture={canvas.pictures[name] !== undefined}
+              dataVersion={dataVersion}
+              onFocus={setFocused}
+              attach={attachFrame}
+            />
+          );
+        })}
+      </div>
+    </div>
+  );
+}

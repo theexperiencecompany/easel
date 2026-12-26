@@ -1,0 +1,137 @@
+namespace easel.core
+
+const NAMES: [str; 6] = ["a", "b", "c", "d-1", "e", "f"]
+const TITLES: [str; 3] = ["Designs", "States", "Phone"]
+
+priv fn any_place(mut t: std.Tape) -> Place {
+    let near = NAMES[t.pick(6)].clone()
+    match t.pick(5) {
+        0 => .End
+        1 => .In(TITLES[t.pick(3)].clone())
+        2 => .After(near)
+        3 => .Before(near)
+        _ => .Under(near)
+    }
+}
+
+priv fn sorted(names: Vec<str>) -> Vec<str> {
+    let out = names.clone()
+    out.sort()
+    out
+}
+
+/// One random edit, and the frames that must be on the canvas after it.
+priv fn step(mut t: std.Tape, mut l: Layout, before: Vec<str>) -> Vec<str> {
+    let expected = before.clone()
+    let name = NAMES[t.pick(6)].clone()
+    match t.pick(5) {
+        0 | 1 => {
+            let names: Vec<str> = [name.clone()]
+            if t.pick(2) == 1 { names.push(NAMES[t.pick(6)].clone()) }
+            if (try l.add(names, any_place(mut t), Frame { width: 480, height: .None, theme: .Dark })).is_ok() { expected.append_cloned(names) }
+        }
+        2 | 3 => { let _ = try l.move_to(name, any_place(mut t)) }
+        _ => if (try l.remove(name)).is_ok() { expected.retain { n => n != name } }
+    }
+    sorted(expected)
+}
+
+priv fn is_whole(l: Layout, expected: Vec<str>) -> bool {
+    if (try l.check()).is_err() || sorted(l.names()) != expected || l.frames.len() != expected.len() { return false }
+    for s in l.sections {
+        if s.columns.is_empty() { return false }
+        for c in s.columns { if c.is_empty() { return false } }
+    }
+    true
+}
+
+test "no edit loses or repeats a frame, or leaves a column or section empty" {
+    verify.property(seed: 7, trials: 2000) { mut t =>
+        let l = Layout.new("Any")
+        let frames: Vec<str> = []
+        for _ in 0..12 {
+            frames = step(mut t, mut l, frames)
+            if !is_whole(l, frames) { return false }
+        }
+        true
+    }
+}
+
+priv const PLAIN: Frame = Frame { width: 480, height: .None, theme: .Dark }
+
+priv fn columns(l: Layout) -> str {
+    std.text.join([std.text.join([std.text.join(c, "/") for c in s.columns], " ") for s in l.sections], " | ")
+}
+
+test "frames land where they are told, in the order given" {
+    let l = Layout.new("Order")
+    l.add(["v1", "v2"], .End, PLAIN)?
+    assert columns(l) == "v1 v2"
+    l.add(["a", "b"], .After("v1"), PLAIN)?
+    assert columns(l) == "v1 a b v2"
+    l.add(["c", "d"], .Before("v1"), PLAIN)?
+    assert columns(l) == "c d v1 a b v2"
+    l.add(["e", "f"], .Under("v1"), PLAIN)?
+    assert columns(l) == "c d v1/e/f a b v2"
+    l.add(["g"], .In("States"), PLAIN)?
+    l.add(["h"], .In("Designs"), PLAIN)?
+    assert columns(l) == "c d v1/e/f a b v2 h | g"
+    l.add(["i"], .End, PLAIN)?
+    assert columns(l) == "c d v1/e/f a b v2 h | g i"
+}
+
+test "moving the only frame of a section within it keeps the section where it is" {
+    let l = Layout.new("Move")
+    l.add(["v1"], .In("One"), PLAIN)?
+    l.add(["v2"], .In("Two"), PLAIN)?
+    l.move_to("v1", .In("One"))?
+    assert l.sections[0].title == "One" && columns(l) == "v1 | v2"
+    l.move_to("v1", .Under("v2"))?
+    assert l.sections.len() == 1 && columns(l) == "v2/v1"
+}
+
+priv fn message(r: Result<(), Problem>) -> str { if r is .Err(p) { p.message.clone() } else { "" } }
+
+test "a refused add changes nothing, and says what to do" {
+    let l = Layout.new("Refuse")
+    l.add(["v1", "v2-phone"], .End, PLAIN)?
+    assert message(try l.add(["v3", "v1"], .End, PLAIN)).contains("already on the canvas")
+    assert message(try l.add(["v3", "v3"], .End, PLAIN)).contains("given twice")
+    assert message(try l.add(["v3"], .After("v2-phnoe"), PLAIN)).contains("Did you mean \"v2-phone\"?")
+    assert message(try l.add(["cover"], .End, PLAIN)).contains("Easel uses itself")
+    assert message(try l.add(["../x"], .End, PLAIN)).contains("cannot be a frame name")
+    assert message(try l.move_to("v1", .Under("v1"))).contains("next to itself")
+    assert columns(l) == "v1 v2-phone" && l.frames.len() == 2
+}
+
+test "sizes" {
+    assert parse_size("phone")? == Size { width: 390, height: .Some(844) }
+    assert parse_size("480")? == Size { width: 480, height: .None }
+    assert parse_size("480x800")? == Size { width: 480, height: .Some(800) }
+    for bad in ["", "x", "480x", "x480", "1x2x3", "0", "99999", "-5", "phnoe"] { assert (try parse_size(bad)).is_err() }
+}
+
+test "canvas.json is the shape in CONTRACT.md" {
+    let l = Layout.new("Todo sidebar")
+    l.add(["v1"], .In("Versions"), PLAIN)?
+    assert std.json.encode(l) == r#"{"title":"Todo sidebar","api":"sample","sections":[{"title":"Versions","columns":[["v1"]]}],"frames":{"v1":{"width":480,"height":null,"theme":"dark"}}}"#
+}
+
+test "a canvas.json that breaks the rules is refused" {
+    let twice = std.json.decode<Layout>(r#"{"title":"x","api":"sample","sections":[{"title":"s","columns":[["v1"],["v1"]]}],"frames":{"v1":{"width":1,"height":null,"theme":"dark"}}}"#)?
+    assert message(try twice.check()).contains("two places")
+    let lost = std.json.decode<Layout>(r#"{"title":"x","api":"sample","sections":[],"frames":{"v1":{"width":1,"height":null,"theme":"dark"}}}"#)?
+    assert message(try lost.check()).contains("in no column")
+}
+
+test "slugs" {
+    assert slug_of("Todo sidebar") == "todo-sidebar"
+    assert slug_of("  Größe & Co. 2!  ") == "gr-e-co-2"
+    assert slug_of("→") == ""
+    assert is_name(slug_of("A very long title that goes on and on and on for ever"))
+}
+
+test "a project's id is its folder and the start of its root's sha256" {
+    // printf /tmp/x | shasum -a 256
+    assert Project.at("/tmp/x", "todo").id == "todo-2e56aa"
+}

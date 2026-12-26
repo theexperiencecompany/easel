@@ -1,0 +1,282 @@
+/// The layout of one canvas, as `canvas.json` keeps it, and the edits agents make to it.
+/// Every edit keeps each frame in exactly one column, with no empty column or section.
+namespace easel.core
+
+@derive(Copy, Eq, Show, std.Json, cli.Value)
+pub enum Theme {
+    @std.Json(rename_all: "lowercase") Dark
+    Light
+}
+
+@derive(Copy, Eq, Show, std.Json)
+pub struct Frame {
+    pub width: u64
+    /// `.None` fits the content.
+    pub height: Option<u64>
+    pub theme: Theme
+}
+
+@derive(Eq, std.Json)
+pub struct Section {
+    pub title: str
+    /// Columns run left to right, the frames in one top to bottom.
+    pub columns: Vec<Vec<str>>
+}
+
+@derive(std.Json)
+pub struct Layout {
+    pub title: str
+    /// `sample`, or the base URL of a running API.
+    pub api: str
+    pub sections: Vec<Section>
+    pub frames: Map<str, Frame>
+}
+
+/// Where a frame goes, always relative to what is there.
+@derive(Eq, Show)
+pub enum Place {
+    /// A new column at the right end of the last section.
+    End
+    /// A new column at the right end of this section, which is made if it is new.
+    In { section: str }
+    After { frame: str }
+    Before { frame: str }
+    /// Below this frame, in its column.
+    Under { frame: str }
+}
+
+@derive(Copy, Eq)
+pub struct Size {
+    pub width: u64
+    pub height: Option<u64>
+}
+
+pub const DEFAULT_SIZE: Size = Size { width: 480, height: .None }
+/// The first section of a canvas, until it is renamed.
+pub const FIRST_SECTION: str = "Designs"
+const SIDE_MIN: u64 = 16
+const SIDE_MAX: u64 = 6000
+
+pub fn Layout.new(title: str) -> Layout {
+    Layout { title: title.clone(), api: "sample", sections: [], frames: Map.new() }
+}
+
+pub fn parse_size(text: str) -> Size fails { Problem } {
+    match text {
+        "phone" => { return Size { width: 390, height: .Some(844) } }
+        "tablet" => { return Size { width: 834, height: .Some(1194) } }
+        "desktop" => { return Size { width: 1440, height: .Some(900) } }
+        _ => {}
+    }
+    let parts = text.split("x")
+    if parts.len() > 2 { fail bad_size(text) }
+    let width = side(parts[0], text)?
+    Size { width, height: if parts.len() == 2 { .Some(side(parts[1], text)?) } else { .None } }
+}
+
+priv fn side(text: str, whole: str) -> u64 fails { Problem } {
+    let n = std.num.parse_u64(text) catch { _ => fail bad_size(whole) }
+    if n < SIDE_MIN || n > SIDE_MAX { fail misuse("Size \"$whole\" is out of range: each side is $SIDE_MIN to $SIDE_MAX.") }
+    n
+}
+
+priv fn bad_size(text: str) -> Problem {
+    misuse("Size \"$text\" is not one of phone, tablet, desktop, a width such as 480, or a size such as 480x800.")
+}
+
+/// `[a-z0-9][a-z0-9-]*`: frame names and project folders.
+pub fn is_name(text: str) -> bool {
+    if text.is_empty() || text.starts_with("-") { return false }
+    for i in 0..text.len() {
+        let c = text.byte(i)
+        if !(c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '-') { return false }
+    }
+    true
+}
+
+pub fn check_new_name(name: str) fails { Problem } {
+    if !is_name(name) { fail misuse("\"$name\" cannot be a frame name: use small letters, digits and dashes, such as v2-phone.") }
+    // `data.ts` is a project's sample data, and `cover.png` its picture on the home page.
+    if name == "data" || name == "cover" { fail misuse("\"$name\" is a name Easel uses itself. Choose another.") }
+}
+
+/// Fails unless the file could have been written by these edits.
+pub fn Layout.check(l: Layout) fails { Problem } {
+    let seen: Set<str> = Set.new()
+    for s in l.sections {
+        for c in s.columns {
+            for f in c {
+                if !is_name(f) { fail problem("\"$f\" is not a frame name") }
+                if !l.frames.contains(f) { fail problem("frame \"$f\" is in a column but not in \"frames\"") }
+                if !seen.insert(f.clone()) { fail problem("frame \"$f\" is in two places") }
+            }
+        }
+    }
+    for f in l.frames.keys_view() {
+        if !seen.contains(f) { fail problem("frame \"$f\" is in no column") }
+    }
+}
+
+struct Spot {
+    section: u64
+    column: u64
+    row: u64
+}
+
+priv fn Layout.find(l: Layout, frame: str) -> Spot fails { Problem } {
+    for s in 0..l.sections.len() {
+        for c in 0..l.sections[s].columns.len() {
+            for r in 0..l.sections[s].columns[c].len() {
+                if l.sections[s].columns[c][r] == frame { return Spot { section: s, column: c, row: r } }
+            }
+        }
+    }
+    let known = l.names()
+    if known.is_empty() { fail misuse("There is no frame \"$frame\": the canvas is empty. Add one with: easel add $frame") }
+    let hint = did_you_mean(frame, known)
+    fail misuse("There is no frame \"$frame\".$hint Frames: ${std.text.join(known, ", ")}")
+}
+
+/// Every frame in reading order.
+pub fn Layout.names(l: Layout) -> Vec<str> {
+    let out: Vec<str> = []
+    for s in l.sections { for c in s.columns { for f in c { out.push(f.clone()) } } }
+    out
+}
+
+pub fn Layout.frame(l: Layout, name: str) -> Frame fails { Problem } {
+    let _ = l.find(name)?
+    l.frames.lookup(name) ?? fail problem("frame \"$name\" has no size")
+}
+
+priv fn Layout.put(mut l: Layout, name: str, place: Place) fails { Problem } {
+    let column: Vec<str> = [name.clone()]
+    match place {
+        .End => {
+            if l.sections.is_empty() { l.sections.push(Section { title: FIRST_SECTION, columns: [] }) }
+            let last = l.sections.len() - 1
+            l.sections[last].columns.push(move column)
+        }
+        .In { section } => {
+            for i in 0..l.sections.len() {
+                if l.sections[i].title == section {
+                    l.sections[i].columns.push(move column)
+                    return
+                }
+            }
+            if section.trim().is_empty() { fail misuse("A section needs a title.") }
+            l.sections.push(Section { title: section.clone(), columns: [move column] })
+        }
+        .After { frame } => {
+            let at = l.find(frame)?
+            insert_at(mut l.sections[at.section].columns, at.column + 1, move column)
+        }
+        .Before { frame } => {
+            let at = l.find(frame)?
+            insert_at(mut l.sections[at.section].columns, at.column, move column)
+        }
+        .Under { frame } => {
+            let at = l.find(frame)?
+            insert_at(mut l.sections[at.section].columns[at.column], at.row + 1, name.clone())
+        }
+    }
+}
+
+/// `i` comes from a spot that was just found, so it is never past the end.
+priv fn insert_at<T>(mut v: Vec<T>, i: u64, move x: T) {
+    v.insert(i, move x) catch { _ => assert false }
+}
+
+priv fn Layout.take(mut l: Layout, name: str) fails { Problem } {
+    let at = l.find(name)?
+    let _ = l.sections[at.section].columns[at.column].try_remove(at.row)
+    if l.sections[at.section].columns[at.column].is_empty() { let _ = l.sections[at.section].columns.try_remove(at.column) }
+    if l.sections[at.section].columns.is_empty() { let _ = l.sections.try_remove(at.section) }
+}
+
+/// Adds `names` in order at `place`, all of them or none.
+pub fn Layout.add(mut l: Layout, names: Vec<str>, place: Place, frame: Frame) fails { Problem } {
+    let new: Set<str> = Set.new()
+    for name in names {
+        check_new_name(name)?
+        if l.frames.contains(name) {
+            fail misuse("Frame \"$name\" is already on the canvas. Edit its file, or choose another name.")
+        }
+        if !new.insert(name.clone()) { fail misuse("Frame \"$name\" is given twice.") }
+    }
+    let next = place.clone()
+    for name in names {
+        l.put(name, next)?
+        l.frames.insert(name.clone(), frame)
+        next = match place {
+            .End | .In { .. } | .Before { .. } => next.clone(),
+            .After { .. } => .After(name.clone()),
+            .Under { .. } => .Under(name.clone()),
+        }
+    }
+}
+
+pub fn Layout.move_to(mut l: Layout, name: str, place: Place) fails { Problem } {
+    match place {
+        .After { frame } | .Before { frame } | .Under { frame } => {
+            if frame == name { fail misuse("\"$name\" cannot be placed next to itself. Name another frame.") }
+            let _ = l.find(frame)?
+        }
+        .End | .In { .. } => {}
+    }
+    // An empty name holds the old spot, so a section keeps its place when its only frame moves within it.
+    let at = l.find(name)?
+    l.sections[at.section].columns[at.column][at.row] = ""
+    l.put(name, place)?
+    l.take("")?
+}
+
+pub fn Layout.resize(mut l: Layout, name: str, size: Option<Size>, theme: Option<Theme>) fails { Problem } {
+    let f = l.frame(name)?
+    if size is .Some(s) {
+        f.width = s.width
+        f.height = s.height
+    }
+    if theme is .Some(t) { f.theme = t }
+    l.frames.insert(name.clone(), f)
+}
+
+pub fn Layout.rename_section(mut l: Layout, from: str, to: str) fails { Problem } {
+    if to.trim().is_empty() { fail misuse("A section needs a title.") }
+    let titles: Vec<str> = [s.title.clone() for s in l.sections]
+    if from != to && titles.contains(to) { fail misuse("There is already a section \"$to\". Move frames into it with: easel move <frame> --section \"$to\"") }
+    for i in 0..l.sections.len() {
+        if l.sections[i].title == from {
+            l.sections[i].title = to.clone()
+            return
+        }
+    }
+    let hint = did_you_mean(from, titles)
+    fail misuse("There is no section \"$from\".$hint Sections: ${std.text.join(titles, ", ")}")
+}
+
+pub fn Layout.remove(mut l: Layout, name: str) fails { Problem } {
+    l.take(name)?
+    let _ = l.frames.shift_remove(name)
+}
+
+pub fn size_text(f: Frame) -> str {
+    if f.height is .Some(h) { "${f.width}x$h" } else { "${f.width} wide" }
+}
+
+/// The canvas as indented text, for a reader who cannot see it.
+pub fn Layout.text(l: Layout, slug: str) -> str {
+    let out = "${l.title} ($slug), API: ${l.api}\n"
+    if l.sections.is_empty() { out.push("  empty\n") }
+    for s in l.sections {
+        out.push("\n${s.title}\n")
+        for i in 0..s.columns.len() {
+            out.push("  column ${i + 1}\n")
+            for name in s.columns[i] {
+                let shown = if l.frames.lookup(name) is .Some(f) { "${size_text(f)}, ${std.json.encode(f.theme).replace("\"", "")}" } else { "" }
+                out.push("    $name  $shown\n")
+            }
+        }
+    }
+    out
+}

@@ -1,0 +1,69 @@
+// Runs in every design before its code. Plain script, so nothing of the design can run first.
+(() => {
+  const tell = (message) => parent.postMessage({ easel: true, frame: __EASEL__.frame, ...message }, location.origin);
+
+  // Frames share an origin. Each gets its own storage, so one design's saved state never leaks into another.
+  const storage = () => {
+    const values = new Map();
+    return new Proxy({
+      getItem: (key) => values.get(String(key)) ?? null,
+      setItem: (key, value) => void values.set(String(key), String(value)),
+      removeItem: (key) => void values.delete(String(key)),
+      clear: () => values.clear(),
+      key: (index) => [...values.keys()][index] ?? null,
+    }, {
+      get: (target, key) => (key === "length" ? values.size : key in target ? target[key] : values.get(key)),
+      set: (_target, key, value) => (values.set(key, String(value)), true),
+      deleteProperty: (_target, key) => (values.delete(key), true),
+      ownKeys: () => [...values.keys()],
+      getOwnPropertyDescriptor: (_target, key) => values.has(key) ? { value: values.get(key), enumerable: true, configurable: true } : undefined,
+    });
+  };
+  for (const name of ["localStorage", "sessionStorage"]) Object.defineProperty(window, name, { value: storage(), configurable: true });
+
+  let failed = false;
+  const show = (text) => {
+    failed = true;
+    const box = document.createElement("pre");
+    box.id = "easel-error";
+    box.style.cssText = "position:fixed;inset:0;z-index:2147483647;margin:0;padding:24px;overflow:auto;background:#2a1214;color:#ffd9d9;font:13px/1.5 ui-monospace,monospace;white-space:pre-wrap;overflow-wrap:anywhere";
+    box.textContent = text;
+    document.getElementById("easel-error")?.remove();
+    document.documentElement.append(box);
+    tell({ type: "error", text });
+  };
+  // Only the app's own files help: library lines and the server's address are noise.
+  const readable = (error) => {
+    const lines = String(error?.stack ?? error).split("\n");
+    const useful = lines.filter((line) => !line.includes("http") || !/\/vite\/deps\/|\/node_modules\/|\/server\/(runtime|adapters)\//.test(line));
+    const message = String(error?.message ?? error);
+    if (!useful[0]?.includes(message)) useful.unshift(message);
+    return useful.join("\n").replace(/https?:\/\/[^/]+\/w\/[^/]+\/(@fs)?/g, "").replace(/\?[tv]=[\w.]+/g, "");
+  };
+  __EASEL__.tell = tell;
+  __EASEL__.crashed = (error) => show(readable(error));
+  __EASEL__.show = show;
+  __EASEL__.failed = async () => {
+    const response = await fetch(`/api/projects/${__EASEL__.project}/why/${__EASEL__.frame}`);
+    const missing = performance.getEntriesByType("resource").filter(({ responseStatus }) => responseStatus >= 400).map(({ name }) => name);
+    show((await response.json()).error ?? ["The design did not load, but every file it imports compiles.", ...missing].join("\n"));
+  };
+  addEventListener("error", (event) => { if (event.error && !failed) __EASEL__.crashed(event.error); });
+
+  // "Settled" means it is safe to take a picture: fonts and images are in, and nothing has changed for a moment.
+  __EASEL__.settle = async () => {
+    let changedAt = performance.now();
+    const changed = () => { changedAt = performance.now(); };
+    const page = new MutationObserver(changed);
+    page.observe(document, { subtree: true, childList: true, characterData: true, attributes: true });
+    const loads = new PerformanceObserver(changed);
+    loads.observe({ type: "resource" });
+    const deadline = performance.now() + 5000;
+    while (performance.now() < deadline && (performance.now() - changedAt < 300 || document.fonts.status !== "loaded" || [...document.images].some((image) => !image.complete && image.loading !== "lazy"))) {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    page.disconnect();
+    loads.disconnect();
+    if (!failed) tell({ type: "ready" });
+  };
+})();
