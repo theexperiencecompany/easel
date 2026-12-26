@@ -43,6 +43,7 @@ static bool is_web(NSURL *url) { return [@[ @"http", @"https", @"mailto" ] conta
 @end
 
 @interface WKPreferences (EaselPrivate)
+- (void)_setAllowsPictureInPictureMediaPlayback:(BOOL)on;
 + (NSArray *)_features;
 - (void)_setEnabled:(BOOL)on forFeature:(id)feature;
 @end
@@ -106,6 +107,9 @@ static NSTimeInterval g_moved;
     [conf.userContentController addScriptMessageHandler:self name:@"easel"];
     [conf.preferences setValue:@YES forKey:@"developerExtrasEnabled"];
     draw_at_full_speed(conf.preferences);
+    // A video in a design plays as it does in Safari. AirPlay is on unless told otherwise.
+    conf.preferences.elementFullscreenEnabled = YES;
+    if ([conf.preferences respondsToSelector:@selector(_setAllowsPictureInPictureMediaPlayback:)]) [conf.preferences _setAllowsPictureInPictureMediaPlayback:YES];
     conf.preferences.inactiveSchedulingPolicy = sleeps ? WKInactiveSchedulingPolicySuspend : WKInactiveSchedulingPolicyNone;
     _view = [[EaselWebView alloc] initWithFrame:(NSRect){NSZeroPoint, kRenderSize} configuration:conf];
     _view.navigationDelegate = self;
@@ -134,8 +138,15 @@ static NSTimeInterval g_moved;
     [c addUserScript:[[WKUserScript alloc] initWithSource:js injectionTime:WKUserScriptInjectionTimeAtDocumentStart forMainFrameOnly:YES]];
 }
 
+// Ends what plays, also when it left the page for the full screen or a window of its own.
+- (void)quiet {
+    [self.view pauseAllMediaPlaybackWithCompletionHandler:nil];
+    [self.view closeAllMediaPresentationsWithCompletionHandler:nil];
+}
+
 - (void)drop {
     self.dropped = YES;
+    [self quiet];
     [self.asking invalidate];
     [self.view.configuration.userContentController removeScriptMessageHandlerForName:@"easel"];
     [self.view removeFromSuperview];
@@ -162,6 +173,7 @@ static NSTimeInterval g_moved;
     self.url = [NSURL URLWithString:[g_base stringByAppendingString:path]];
     self.section = nil;
     if (!self.loaded) return [self load];
+    [self quiet];
     [self.view evaluateJavaScript:[NSString stringWithFormat:@"window.easelShow(%@)", js_string(ident)] completionHandler:nil];
     check_server();
 }
@@ -344,6 +356,7 @@ void go_to_section(NSString *title) { [g_canvas.web goToSection:title]; }
 
 - (void)viewDidDisappear {
     [super viewDidDisappear];
+    [self.web quiet];
     NSUInteger now = ++self.visits;
     later(kDropAfter, ^{
         if (now != self.visits) return;

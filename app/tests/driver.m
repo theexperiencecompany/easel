@@ -31,12 +31,12 @@ static void find_web(NSView *v, NSMutableArray *out) {
     for (NSView *s in v.subviews) find_web(s, out);
 }
 
+// The canvas is 0 and the picture page 1, whichever window they are in: a video takes its page to the full screen.
 static WKWebView *web(int which) {
-    NSMutableArray *all = [NSMutableArray new];
-    for (NSWindow *w in NSApp.windows) {
-        if (which == 0 ? w == window() : (w.styleMask & NSWindowStyleMaskTitled) == 0) find_web(w.contentView.superview ?: w.contentView, all);
-    }
-    return all.firstObject;
+    NSMutableArray<WKWebView *> *all = [NSMutableArray new];
+    for (NSWindow *w in NSApp.windows) find_web(w.contentView.superview ?: w.contentView, all);
+    for (WKWebView *v in all) if ([v.URL.path isEqual:@"/render"] == (which == 1)) return v;
+    return nil;
 }
 
 // x and y count from the window's top left, as a picture of it does.
@@ -255,7 +255,8 @@ static void run(NSString *line) {
         if ([m containsString:@"ctrl"]) mods |= NSEventModifierFlagControl;
         if ([m containsString:@"shift"]) mods |= NSEventModifierFlagShift;
         if ([m containsString:@"opt"]) mods |= NSEventModifierFlagOption;
-        key([arg(1) isEqual:@"tab"] ? (mods & NSEventModifierFlagShift ? @"\x19" : @"\t") : arg(1), arg(2).intValue, mods);
+        NSDictionary *named = @{@"tab": mods & NSEventModifierFlagShift ? @"\x19" : @"\t", @"space": @" "};
+        key(named[arg(1)] ?: arg(1), arg(2).intValue, mods);
     } else if ([what isEqual:@"size"]) {
         NSRect f = window().frame;
         [window() setFrame:NSMakeRect(f.origin.x, NSMaxY(f) - y, x, y) display:YES];
