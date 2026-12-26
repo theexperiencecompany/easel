@@ -17,6 +17,7 @@ for (const folder of build.scan) for (const file of sourceFiles(folder)) want(re
 // Compiled code asks for these, though no source file mentions them.
 add("react/jsx-dev-runtime", ["jsxDEV", "Fragment"]);
 add("react/jsx-runtime", ["jsx", "jsxs", "Fragment"]);
+if (!build.production) add("react-refresh/runtime", [], true);
 for (const name of build.whole) if (wanted[name]) wanted[name].whole = true;
 
 const mode = build.production ? "production" : "development";
@@ -46,12 +47,14 @@ const plugin: Plugin = {
     // Two copies of React in one page break every hook, and packages can bring their own.
     const single = SINGLE.exec(source) && importer !== undefined ? build.from.map((folder) => resolver.sync(folder, source).path).find(Boolean) : null;
     if (single) return single;
-    if (builtinModules.includes(source.replace(/^node:/, ""))) return "\0nothing";
+    if (builtinModules.includes(source.replace(/^node:/, "")) || /\.wasm(\?|$)/.test(source)) return "\0nothing";
     if (importer?.startsWith("easel-library:")) return resolver.sync(places.get(source) ?? build.from[0] ?? "", source).path ?? null;
     return null;
   },
   load(id) {
     if (id === "\0nothing") return "export default {}";
+    // Only for the server, such as next/og's image code.
+    if (/\.wasm(\?|$)/.test(id)) return "export default {}";
     if (id.endsWith(".css")) return { code: `const s=document.createElement("style");s.textContent=${JSON.stringify(readFileSync(id, "utf8"))};document.head.append(s)`, moduleType: "js" };
     if (!id.startsWith("easel-library:")) return null;
     const name = id.slice("easel-library:".length);

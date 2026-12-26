@@ -26,4 +26,6 @@ pub extern service Native {
     fn watch(folders: [u8]) = "easel_watch"
     /// Opens a folder in Finder.
     fn reveal(folder: [u8]) = "easel_reveal"
+    /// Adds a line to `app.log`, for what goes wrong where nobody is looking.
+    fn note(line: [u8]) = "easel_note"
 }

@@ -4,7 +4,8 @@ namespace easel.serve
 
 const RENDERER: str = "renderer"
 const COVER: str = "cover"
-const TIMEOUT_MS: u64 = 40_000
+const TIMEOUT_MS: u64 = 15_000
+const NEVER_CAME_BACK: str = "It never finished drawing"
 const COVER_DELAY_MS: u64 = 1_500
 const KEEP_MS: u64 = 500
 /// Components drawn at once. More gain little: by then most of the time is drawing them.
@@ -59,6 +60,11 @@ struct Pictures {
     jobs: Vec<Job> = []
     calls: Vec<Call> = []
     count: u64 = 0
+    /// Frames whose batch never came back, as `<project>/<frame>`. Each is drawn by itself, to
+    /// find the one that is to blame.
+    suspects: Set<str> = Set.new()
+    /// Jobs the renderer was drawing when it went away.
+    lost: Vec<str> = []
     /// Something changed, so see what can start.
     look: bool = false
 }
@@ -78,6 +84,17 @@ fn together(from: Vec<Wanted>, most: u64) -> Vec<Wanted> {
         found.push(each.clone())
     }
     found
+}
+
+/// The first of `from` that can share a page and are not suspects, or one suspect.
+fn Pictures.batch(q: Pictures, from: Vec<Wanted>) -> Vec<Wanted> {
+    let out: Vec<Wanted> = []
+    for w in from {
+        let alone = q.suspects.contains("${w.id}/${w.frame}")
+        if alone && out.is_empty() { return [w.clone()] }
+        if !alone && out.len() < TOGETHER { out.push(w.clone()) }
+    }
+    out
 }
 
 fn Pictures.is_running(q: Pictures, id: str, frame: str) -> bool {
@@ -110,10 +127,11 @@ fn Pictures.want(mut q: Pictures, id: str, frames: Vec<str>, png: bool) {
 
 /// Starts what can be started.
 fn Server.start_pictures(mut s: Server) needs { std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Unix, std.sys.Poll, std.sys.Net, std.sys.Process, std.sys.Stdio, std.sys.Random } {
+    for name in move std.mem.take(mut s.pictures.lost) { s.fail_job(name, NEVER_CAME_BACK) }
     s.pictures.look = false
     while s.pictures.busy() < AT_ONCE && s.net.has(RENDERER) {
         let asked: Vec<Wanted> = [w.clone() for w in s.pictures.asked if !s.pictures.is_running(w.id, w.frame)]
-        let wanted = together(asked, TOGETHER)
+        let wanted = s.pictures.batch(together(asked, std.u64.MAX))
         // Agents look at the PNG. For the canvas the smaller ones do, and they are four times quicker to write.
         let png = true
         if wanted.is_empty() {
@@ -145,8 +163,7 @@ priv fn Server.next_seen(mut s: Server) -> (Vec<Wanted>, bool) needs { std.sys.F
         let names: Vec<str> = [w.frame.clone() for w in mates]
         let old: Set<str> = Set.new()
         for name in s.old(i, names, png) { let _ = old.insert(name.clone()) }
-        let wanted: Vec<Wanted> = []
-        for w in mates { if wanted.len() < TOGETHER && !s.pictures.is_running(id, w.frame) && old.contains(w.frame) { wanted.push(w.clone()) } }
+        let wanted = s.pictures.batch([w.clone() for w in mates if !s.pictures.is_running(id, w.frame) && old.contains(w.frame)])
         let considered: Set<str> = Set.new()
         for w in (if wanted.is_empty() { mates } else { wanted.clone() }) { let _ = considered.insert(w.frame.clone()) }
         let left: Vec<str> = []
@@ -224,6 +241,7 @@ fn Server.finish_job(mut s: Server, name: str, results: Map<str, Drawn>) needs {
     if s.pictures.jobs[at].done { return }
     s.timers.retain { t => t.due != .Late(name.clone()) }
     s.pictures.look = true
+    if s.retry_alone(at, results) { return }
     s.pictures.jobs[at].done = true
     let failed: u64 = 0
     let all: Map<str, Drawn> = Map.new()
@@ -245,6 +263,30 @@ fn Server.finish_job(mut s: Server, name: str, results: Map<str, Drawn>) needs {
     }
 }
 
+/// A component can loop for ever and take its whole batch with it. True when the batch is drawn again, one by one.
+priv fn Server.retry_alone(mut s: Server, at: u64, results: Map<str, Drawn>) -> bool needs { std.sys.Stdio } {
+    let job = s.pictures.jobs[at].clone()
+    if job.wanted.len() < 2 { return false }
+    for w in job.wanted {
+        let why = if results.lookup(w.frame) is .Some(found) { found.error ?? "" } else { "" }
+        if !why.starts_with(NEVER_CAME_BACK) || job.broken.contains(w.frame) { return false }
+    }
+    let _ = s.pictures.jobs.try_remove(at)
+    let again: Vec<str> = []
+    for w in job.wanted {
+        let _ = s.pictures.suspects.insert("${w.id}/${w.frame}")
+        again.push(w.frame.clone())
+    }
+    for seen in mut s.pictures.seen {
+        if seen.id == job.wanted[0].id {
+            again.append_cloned(seen.frames)
+            seen.frames = again.clone()
+        }
+    }
+    std.sys.Stdio.eprintln("${job.wanted[0].id}/${job.wanted[0].frame}: ${job.wanted.len()} never came back, drawing each alone")
+    true
+}
+
 /// Records the pictures and tells who waits for them. `parts` are the files each frame is made of.
 fn Server.settle_job(mut s: Server, name: str, parts: Map<str, Vec<str>>) needs { std.sys.Fs, std.sys.Clock } {
     let .Some(at) = s.pictures.job(name) else { return }
@@ -253,6 +295,7 @@ fn Server.settle_job(mut s: Server, name: str, parts: Map<str, Vec<str>>) needs 
     s.pictures.look = true
     let now = now_ms()
     for w in job.wanted {
+        let _ = s.pictures.suspects.remove("${w.id}/${w.frame}")
         let result = job.results.lookup(w.frame) ?? Drawn { height: .None, error: .None }
         for call in mut s.pictures.calls { if call.id == w.id && call.frames.contains(w.frame) && !call.answers.contains(w.frame) { call.answers.insert(w.frame.clone(), result.error.clone()) } }
         s.pictures.asked.retain { a => a.id != w.id || a.frame != w.frame }
@@ -295,8 +338,9 @@ fn Server.tell_news(mut s: Server) needs { std.sys.Clock } {
 fn Server.renderer_gone(mut s: Server) {
     if s.net.has(RENDERER) { return }
     for call in mut s.pictures.calls { for f in call.frames.clone() { if !call.answers.contains(f) { call.answers.insert(f.clone(), .Some("The Easel app closed before it took this picture")) } } }
-    // What the person is looking at stays, for when it is back.
     s.pictures.asked = []
-    s.pictures.jobs = []
-    s.timers.retain { t => !(t.due is .Late(_)) }
+    // The page was restarted because it hung, or the app closed. Either way what it was drawing did
+    // not finish. What the person is looking at stays, for when it is back.
+    for job in s.pictures.jobs { if !job.done { s.pictures.lost.push(job.name.clone()) } }
+    s.pictures.look = true
 }

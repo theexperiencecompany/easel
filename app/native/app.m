@@ -29,6 +29,8 @@ void note(NSString *line) {
     close(fd);
 }
 
+void easel_note(const uint8_t *line, size_t len) { note(text_of(line, len)); }
+
 @interface EaselApp : NSObject <NSApplicationDelegate>
 @end
 

@@ -26,8 +26,8 @@ priv fn serve() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.
 /// Runs until AppKit ends the process.
 priv fn app() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Clock, Native } {
     let dir = easel.core.state_dir()
-    let _ = try std.sys.Fs.make_dir_all("$dir/shots")
     Native.start(dir, easel.core.base_url())
+    std.sys.Fs.make_dir_all("$dir/shots") catch { std.sys.IoError { path, kind } => Native.note("cannot make $path: $kind") }
 
     let s = State {}
     refresh(mut s, dir)
@@ -58,7 +58,7 @@ priv fn app() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Clock, Native } {
         }
         let session = std.json.encode(s.session())
         if session != saved {
-            let _ = try std.sys.Fs.write_atomic("$dir/app.json", session)
+            std.sys.Fs.write_atomic("$dir/app.json", session) catch { std.sys.IoError { path, kind } => Native.note("cannot write $path: $kind") }
             saved = session
         }
     }
@@ -76,16 +76,17 @@ priv fn show_sections(s: State) needs { std.sys.Fs, Native } {
     Native.sections(s.active, section_lines(std.sys.Fs.read_text("${s.projects[i].dir}/canvas.json") ?? "{}") ?? "")
 }
 
+/// What was open last time. The first launch has nothing to read, and what cannot be read opens Home.
 priv fn last_session(dir: str) -> Session needs { std.sys.Fs } {
     let text = std.sys.Fs.read_text("$dir/app.json") catch { _ => return Session {} }
     std.json.decode<Session>(text) catch { _ => Session {} }
 }
 
 /// The project `easel open` asked for since the last look, or nothing.
-priv fn asked_for(dir: str) -> str needs { std.sys.Fs } {
+priv fn asked_for(dir: str) -> str needs { std.sys.Fs, Native } {
     let id = (std.sys.Fs.read_text("$dir/open") ?? "").trim()
     // Taken, so that asking for the same project again is news again.
-    if !id.is_empty() { let _ = try std.sys.Fs.remove("$dir/open") }
+    if !id.is_empty() { done_with("$dir/open") }
     id
 }
 
@@ -94,7 +95,11 @@ priv fn look(dir: str) needs { std.sys.Fs, Native } {
     let path = (std.sys.Fs.read_text("$dir/look") ?? "").trim()
     if path.is_empty() { return }
     Native.look(path)
-    let _ = try std.sys.Fs.remove("$dir/look")
+    done_with("$dir/look")
+}
+
+priv fn done_with(path: str) needs { std.sys.Fs, Native } {
+    std.sys.Fs.remove(path) catch { std.sys.IoError { path, kind } => Native.note("cannot remove $path: $kind") }
 }
 
 /// Reads the projects again and shows them.

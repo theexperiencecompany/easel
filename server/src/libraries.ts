@@ -28,7 +28,7 @@ export type LibraryBuild = {
 };
 
 /** Change this when build-libraries.ts builds differently, so nothing old is used. */
-const FORMAT = 4;
+const FORMAT = 5;
 const run = promisify(execFile);
 
 /**
@@ -42,6 +42,8 @@ export class Libraries {
   #index: LibraryIndex = { libraries: {} };
   #folder = "";
   #building: Promise<void> | null = null;
+  /** Packages a build failed on. Asking again would fail again, and hold up everything else. */
+  readonly #broken = new Set<string>();
   #missing: Wanted = {};
   readonly #resolver = new ResolverFactory({ conditionNames: ["browser", "import", "module", "development", "default"], mainFields: ["browser", "module", "main"], extensions: [".mjs", ".js", ".cjs", ".json"] });
 
@@ -64,7 +66,13 @@ export class Libraries {
       missing.names.push(...names);
       missing.whole ||= whole;
       // Several files are compiled at once, and each may miss something: wait a moment and build for all of them.
-      this.#building ??= new Promise((resolve) => setTimeout(resolve, 30)).then(() => this.#build()).finally(() => { this.#building = null; });
+      this.#building ??= new Promise((resolve) => setTimeout(resolve, 30)).then(() => {
+        const asked = Object.keys(this.#missing);
+        return this.#build().catch((error: unknown) => {
+          for (const each of asked) if (!(each in this.#index.libraries)) this.#broken.add(each);
+          console.error(`Could not build ${asked.join(", ")}:`, error instanceof Error ? error.message.slice(0, 2000) : error);
+        });
+      }).finally(() => { this.#building = null; });
       await this.#building;
     }
     return this.#index.libraries[name] ?? null;
@@ -86,6 +94,7 @@ export class Libraries {
   }
 
   #exists(name: string): boolean {
+    if (this.#broken.has(name)) return false;
     if (name in this.#index.libraries) return true;
     return this.#settings.from.some((folder) => /\.[cm]?js$/.test(this.#resolver.sync(folder, name).path ?? ""));
   }

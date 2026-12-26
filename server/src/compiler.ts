@@ -14,7 +14,8 @@ import { UserError } from "./projects.ts";
 import { Styles } from "./styles.ts";
 
 const RUNTIME = path.join(HOME, "server/runtime");
-const NOTHING = path.join(RUNTIME, "nothing.js");
+/** Stands in for the `events` package Node has built in. */
+const EVENTS = path.join(RUNTIME, "events.js");
 const CLIENT = path.join(RUNTIME, "client.js");
 const NEXT = ["dynamic", "error", "image", "link", "navigation", "script", "font/google", "font/local"];
 const SCRIPT = /\.[cm]?[jt]sx?$/;
@@ -260,13 +261,17 @@ export class Compiler {
       const library = await this.#libraries.get(target, names, whole || dynamic);
       if (library) return { url: this.#libraries.url(this.base, library), commonjs: library.commonjs };
     }
+    // Server code that shares a file with a component. It may be imported, but never used here.
+    if (target.startsWith("next/") || (builtinModules.includes(target.replace(/^node:/, "")) && target !== "events")) {
+      const { names } = readClause(clause);
+      return { url: `${this.base}none/${encodeURIComponent(target)}/${names.join(",")}` };
+    }
     const resolver = target.endsWith(".css") ? this.#styleResolver : this.#resolver;
     // Packages belong to the app, so designs and Easel's own files look them up from inside it.
     const outside = isPackage(target) && (importer.startsWith(this.#designs) || importer.startsWith(HOME));
     const folders = outside ? [path.join(this.#app, "src"), path.join(HOME, "server")] : [path.dirname(importer)];
     const file = path.isAbsolute(target) && existsSync(target) && statSync(target).isFile() ? target : folders.map((folder) => resolver.sync(folder, target).path).find(Boolean);
-    // Shared code sometimes names a Node module it only uses on the server.
-    if (!file && builtinModules.includes(target.replace(/^node:/, ""))) return { url: this.url(NOTHING), file: NOTHING };
+    if (!file && target === "events") return { url: this.url(EVENTS), file: EVENTS };
     if (!file) {
       const line = code.slice(0, at).split("\n").length;
       const original = await this.originalLine(importer, line + 0, 1).catch(() => null);

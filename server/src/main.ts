@@ -191,6 +191,11 @@ async function code(req: IncomingMessage, res: ServerResponse, url: URL, key: st
       const [, id = "", frame = ""] = name.match(/^\/([^/]+)\/([^/]+)\.js$/) ?? [];
       return script(res, await frameEntry(workspace, getProject(id), frame), { "cache-control": "no-store" });
     }
+    case "none": {
+      const [from = "", names = ""] = rest.slice(1).split("/");
+      const fail = (name: string) => `() => { throw new Error(${JSON.stringify(`${name} from ${decodeURIComponent(from)} only works on the server`)}); }`;
+      return script(res, names.split(",").filter(Boolean).map((name) => (name === "default" ? `export default ${fail(name)};` : `export const ${name} = ${fail(name)};`)).join("\n"), { "cache-control": "no-cache" });
+    }
     case "changed": return res.end(String(compiler.changedAt));
     case "a": return file(res, allowed(workspace, name));
     case "public": return file(res, path.join(workspace.app, "public", path.normalize(name)));

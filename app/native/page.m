@@ -16,6 +16,9 @@ static const NSTimeInterval kRestAfter = 5;
 static const NSTimeInterval kAskEvery = 2, kRenderPatience = 6, kCanvasPatience = 10;
 static const NSSize kRenderSize = {1440, 900};
 static const CGFloat kShotScale = 2;
+// Pictures wait while the person moves the canvas, which halves its frames otherwise: until it has
+// been still for a moment, but never so long that the server gives up on them.
+static const NSTimeInterval kStill = 0.3, kLongestWait = 15;
 
 static void later(NSTimeInterval seconds, dispatch_block_t block) {
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(seconds * NSEC_PER_SEC)), dispatch_get_main_queue(), block);
@@ -51,7 +54,18 @@ static void draw_at_full_speed(WKPreferences *preferences) {
 @interface EaselWebView : WKWebView
 @end
 
+// When the person last moved a page, by the clock that stops while the Mac sleeps.
+static NSTimeInterval g_moved;
+
 @implementation EaselWebView
+- (void)scrollWheel:(NSEvent *)e {
+    g_moved = CACurrentMediaTime();
+    [super scrollWheel:e];
+}
+- (void)magnifyWithEvent:(NSEvent *)e {
+    g_moved = CACurrentMediaTime();
+    [super magnifyWithEvent:e];
+}
 - (BOOL)performKeyEquivalent:(NSEvent *)e { return [NSApp.mainMenu performKeyEquivalent:e] || [super performKeyEquivalent:e]; }
 @end
 
@@ -218,9 +232,15 @@ static void draw_at_full_speed(WKPreferences *preferences) {
 - (void)userContentController:(WKUserContentController *)c didReceiveScriptMessage:(WKScriptMessage *)message {
     NSDictionary *m = message.body;
     if (![m isKindOfClass:NSDictionary.class]) return;
-    if (self.hidden) [self work];
+    if (self.hidden) [self draw:m since:CACurrentMediaTime()];
+}
+
+- (void)draw:(NSDictionary *)m since:(NSTimeInterval)asked {
+    [self work];
+    NSTimeInterval now = CACurrentMediaTime();
+    if (now - g_moved < kStill && now - asked < kLongestWait) return later(kStill / 3, ^{ [self draw:m since:asked]; });
     if ([m[@"type"] isEqual:@"snaps"]) snaps(self.view, m);
-    if ([m[@"type"] isEqual:@"size"] && self.hidden) {
+    if ([m[@"type"] isEqual:@"size"]) {
         [self.hidden setContentSize:NSMakeSize(MAX(1, [m[@"width"] doubleValue]), MAX(1, [m[@"height"] doubleValue]))];
         [self.view evaluateJavaScript:@"window.easelSized()" completionHandler:nil];
     }

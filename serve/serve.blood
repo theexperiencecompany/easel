@@ -181,7 +181,7 @@ priv fn Server.run_timers(mut s: Server) -> bool needs { std.sys.Fs, std.sys.Clo
             }
             .Waiting { id } => { if (try s.project(id)) is .Ok(at) { s.tell_waiting(at) } }
             .WaitOver { client } => s.stop_waiting(client)
-            .Late { job } => s.fail_job(job, "No picture after ${TIMEOUT_MS / 1000} s")
+            .Late { job } => s.fail_job(job, "$NEVER_CAME_BACK, after ${TIMEOUT_MS / 1000} s")
             .KeepTaken { id } => {
                 for o in s.open {
                     if o.project.id == id && !o.fresh.is_empty() { o.fresh[0].save() catch { e => std.sys.Stdio.eprintln("${e.path}: ${std.sys.IoKind.message(e.kind)}") } }

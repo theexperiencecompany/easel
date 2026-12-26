@@ -1,4 +1,4 @@
-// Stands in for a Node module in the browser. EventEmitter is the one shared code really uses there.
+// Node's EventEmitter, for shared code that uses it in the browser too.
 export class EventEmitter {
   #listeners = new Map();
   on(name, listener) { this.#listeners.set(name, [...(this.#listeners.get(name) ?? []), listener]); return this; }

@@ -89,7 +89,7 @@ fn Server.read_requests(mut s: Server, i: u64) needs { std.sys.Fs, std.sys.Clock
                 let got = s.net.list[i].got.view_range(0, end)
                 let own = is_own(text_of(got, head, "host"), text_of(got, head, "origin"))
                 let target = http.target(got, head)
-                let r = Request { method: std.text.show(head.method), target, parts: parts_of(http.path(got, head)), body: std.bytes.Bytes.from_vec(std.slice.to_vec(s.net.list[i].got.view_range(end, whole))), head: std.text.from_utf8_lossy(got) }
+                let r = Request { method: std.text.from_utf8_lossy(got[..std.num.min(got.len, 8)]).split(" ")[0].clone(), target, parts: parts_of(http.path(got, head)), body: std.bytes.Bytes.from_vec(std.slice.to_vec(s.net.list[i].got.view_range(end, whole))), head: std.text.from_utf8_lossy(got) }
                 let socket_key = if head.is_upgrade() { text_of(got, head, "sec-websocket-key") } else { "" }
                 s.net.list[i].got.consume(whole)
                 s.net.list[i].scanned = 0
@@ -144,6 +144,7 @@ priv fn Server.route(mut s: Server, i: u64, r: Request) needs { std.sys.Fs, std.
     let pages = "${s.home}/canvas/dist"
     match r.part(0) {
         "canvas" | "render" => s.send_file(i, "$pages/index.html", NO_CACHE)?
+        "sample.svg" => s.send_file(i, "${s.home}/server/runtime/sample.svg", NO_CACHE)?
         "assets" => s.send_file(i, "$pages/assets/${last_part(r.part(r.parts.len() - 1))}", FOREVER)?
         "shots" => {
             let at = s.project(r.part(1))?
