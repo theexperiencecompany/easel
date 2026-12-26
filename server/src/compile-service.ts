@@ -162,7 +162,10 @@ async function code(req: IncomingMessage, res: ServerResponse, url: URL, key: st
     case "f": {
       const tag = await compiler.tag(allowed(workspace, name));
       if (req.headers["if-none-match"] === tag) return res.writeHead(304, { etag: tag }).end();
-      return script(res, await compiler.script(name), { etag: tag, "cache-control": "no-cache" });
+      const text = await compiler.script(name);
+      // Compiling can build the packages anew, or meet a save. Then it is not sure which of the two this is.
+      const sure = (await compiler.tag(name)) === tag;
+      return script(res, text, { ...(sure && { etag: tag }), "cache-control": "no-cache" });
     }
     case "lib": {
       const library = await Libraries.read(compiler.base, compiler.standIns, name.slice(1));
