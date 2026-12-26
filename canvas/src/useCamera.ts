@@ -14,7 +14,8 @@ type Options = {
   saveAs: string | null;
   focused: string | null;
   onMove(camera: Camera): void; onSettle(camera: Camera): void; /** The canvas itself was clicked, not dragged. */
-  onPick(x: number, y: number): void; onUnfocus(): void; bounds(): Rect; frameRect(name: string): Rect | undefined;
+  onPick(x: number, y: number): void; onUnfocus(): void; /** Whether anything is on screen with this camera. */
+  sees(camera: Camera): boolean; bounds(): Rect; frameRect(name: string): Rect | undefined;
 };
 /** WebKit's trackpad pinch. Not in TypeScript's DOM types. */
 type Gesture = UIEvent & { scale: number; clientX: number; clientY: number };
@@ -53,7 +54,7 @@ export function useCamera(options: Options) {
 
   const show = useCallback((rect: Rect) => {
     const view = latest.current.view.current;
-    if (view) move(fit(rect, { width: view.clientWidth, height: view.clientHeight }, PADDING));
+    if (view) move(fit(rect, { width: view.clientWidth, height: view.clientHeight }, PADDING, covered()));
   }, [move]);
 
   /** Listens on the canvas and inside every running design. `place` turns that window's points into canvas ones. */
@@ -105,7 +106,9 @@ export function useCamera(options: Options) {
     const { saveAs, bounds } = latest.current;
     if (!saveAs) return;
     const saved = localStorage.getItem(`camera/${saveAs}`);
-    if (saved) move(JSON.parse(saved) as Camera);
+    const camera = saved ? (JSON.parse(saved) as Camera) : null;
+    // The canvas or the window may have changed since, and a camera on nothing looks like an empty project.
+    if (camera && latest.current.sees(camera)) move(camera);
     else show(bounds());
   }, [move, show]);
 
@@ -150,7 +153,12 @@ export function useCamera(options: Options) {
     }, frame.id.replace(/^frame-/, ""));
   }, [listen]);
 
-  return { camera, attachFrame };
+  return { camera, attachFrame, show };
+}
+
+function covered() {
+  const style = getComputedStyle(document.documentElement);
+  return { left: Number.parseFloat(style.getPropertyValue("--covered-left")) || 0, top: Number.parseFloat(style.getPropertyValue("--covered-top")) || 0 };
 }
 
 function canScroll(event: WheelEvent): boolean {

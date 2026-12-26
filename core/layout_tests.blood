@@ -3,6 +3,16 @@ namespace easel.core
 const NAMES: [str; 6] = ["a", "b", "c", "d-1", "e", "f"]
 const TITLES: [str; 3] = ["Designs", "States", "Phone"]
 
+const GROUPS: [str; 3] = ["", "todo", "mail"]
+
+priv fn any_section_place(mut t: std.Tape) -> SectionPlace {
+    match t.pick(3) {
+        0 => .Stay
+        1 => .First
+        _ => .After(TITLES[t.pick(3)].clone())
+    }
+}
+
 priv fn any_place(mut t: std.Tape) -> Place {
     let near = NAMES[t.pick(6)].clone()
     match t.pick(5) {
@@ -24,7 +34,9 @@ priv fn sorted(names: Vec<str>) -> Vec<str> {
 priv fn step(mut t: std.Tape, mut l: Layout, before: Vec<str>) -> Vec<str> {
     let expected = before.clone()
     let name = NAMES[t.pick(6)].clone()
-    match t.pick(5) {
+    match t.pick(7) {
+        5 => { let _ = try l.edit_section(TITLES[t.pick(3)], SectionEdit { group: .Some(GROUPS[t.pick(3)].clone()), place: any_section_place(mut t) }) }
+        6 => { let _ = try l.edit_section(TITLES[t.pick(3)], SectionEdit { rename: .Some(TITLES[t.pick(3)].clone()), place: any_section_place(mut t) }) }
         0 | 1 => {
             let names: Vec<str> = [name.clone()]
             if t.pick(2) == 1 { names.push(NAMES[t.pick(6)].clone()) }
@@ -42,10 +54,22 @@ priv fn is_whole(l: Layout, expected: Vec<str>) -> bool {
         if s.columns.is_empty() { return false }
         for c in s.columns { if c.is_empty() { return false } }
     }
-    true
+    let ended: Set<str> = Set.new()
+    let group = ""
+    let titles: Set<str> = Set.new()
+    for s in l.sections {
+        if !titles.insert(s.title.clone()) { return false }
+        if s.group == group { continue }
+        let _ = ended.insert(group)
+        group = s.group.clone()
+        if !group.is_empty() && ended.contains(group) { return false }
+    }
+    // What is saved is what is read back.
+    let again = Layout.decode(l.encode().to_str() ?? "") catch { std.json.Bad { .. } => return false }
+    (again.encode().to_str() ?? "again") == (l.encode().to_str() ?? "")
 }
 
-test "no edit loses or repeats a frame, or leaves a column or section empty" {
+test "no edit loses or repeats a frame, leaves a column or section empty, or splits a group" {
     verify.property(seed: 7, trials: 2000) { mut t =>
         let l = Layout.new("Any")
         let frames: Vec<str> = []
@@ -114,13 +138,25 @@ test "sizes" {
 test "canvas.json is the shape in CONTRACT.md" {
     let l = Layout.new("Todo sidebar")
     l.add(["v1"], .In("Versions"), PLAIN)?
-    assert std.json.encode(l) == r#"{"title":"Todo sidebar","api":"sample","sections":[{"title":"Versions","columns":[["v1"]]}],"frames":{"v1":{"width":480,"height":null,"theme":"dark"}}}"#
+    assert l.encode().to_str()? == """
+{
+  "title": "Todo sidebar",
+  "api": "sample",
+  "sections": [
+    { "title": "Versions", "columns": [["v1"]] }
+  ],
+  "frames": {
+    "v1": { "width": 480, "height": null, "theme": "dark" }
+  }
+}
+
+"""
 }
 
 test "a canvas.json that breaks the rules is refused" {
-    let twice = std.json.decode<Layout>(r#"{"title":"x","api":"sample","sections":[{"title":"s","columns":[["v1"],["v1"]]}],"frames":{"v1":{"width":1,"height":null,"theme":"dark"}}}"#)?
+    let twice = Layout.decode(r#"{"title":"x","api":"sample","sections":[{"title":"s","columns":[["v1"],["v1"]]}],"frames":{"v1":{"width":1,"height":null,"theme":"dark"}}}"#)?
     assert message(try twice.check()).contains("two places")
-    let lost = std.json.decode<Layout>(r#"{"title":"x","api":"sample","sections":[],"frames":{"v1":{"width":1,"height":null,"theme":"dark"}}}"#)?
+    let lost = Layout.decode(r#"{"title":"x","api":"sample","sections":[],"frames":{"v1":{"width":1,"height":null,"theme":"dark"}}}"#)?
     assert message(try lost.check()).contains("in no column")
 }
 
@@ -135,3 +171,36 @@ test "a project's id is its folder and the start of its root's sha256" {
     // printf /tmp/x | shasum -a 256
     assert Project.at("/tmp/x", "todo").id == "todo-2e56aa"
 }
+
+test "fields this version does not know survive a rewrite, wherever they are" {
+    let text = r#"{"title":"x","new":[1, {"a":2}],"api":"sample","sections":[{"title":"s","group":"todo","note":"n","columns":[["v1"]],"tint":"red"}],"frames":{"v1":{"width":480,"height":null,"theme":"dark","label":"done \"x\"","component":{"file":"a/B.tsx","export":"B","seed":3,"props":{"n":1.50,"t":"é"},"wrap":true},"locked":null}}}"#
+    let l = Layout.decode(text)?
+    l.add(["v2"], .Under("v1"), PLAIN)?
+    l.change("v1", FrameEdit { size: .Some(Size { width: 500, height: .None }) })?
+    let out = l.encode().to_str()?
+    for kept in [r#""new":[1, {"a":2}]"#, r#""tint":"red""#, r#""wrap":true"#, r#""locked":null"#, r#""props": {"n":1.50,"t":"é"}"#, r#""label": "done \"x\"""#, r#""note": "n""#, r#""group": "todo""#, r#""seed": 3"#] {
+        assert out.contains(kept)
+    }
+    let as_json = std.json.Value.parse(out)?
+    assert as_json.is_object()
+}
+
+test "groups stay together, and a section takes its group along" {
+    let l = Layout.new("Groups")
+    for title in ["A", "B", "C", "D"] { l.add([slug_of("f $title")], .In(title.clone()), PLAIN)? }
+    l.edit_section("A", SectionEdit { group: .Some("g") })?
+    l.edit_section("C", SectionEdit { group: .Some("g") })?
+    assert titles(l) == "A C B D"
+    l.edit_section("C", SectionEdit { place: .After("D") })?
+    assert titles(l) == "B D C A"
+    l.edit_section("A", SectionEdit { place: .First, rename: .Some("Z") })?
+    assert titles(l) == "Z C B D"
+    l.edit_section("Z", SectionEdit { place: .After("C") })?
+    assert titles(l) == "C Z B D"
+    l.edit_section("B", SectionEdit { place: .After("C") })?
+    assert titles(l) == "C Z B D"
+    assert message(try l.edit_section("B", SectionEdit { rename: .Some("D") })).contains("already a section")
+    assert message(try l.edit_section("Bx", SectionEdit {})).contains("no section")
+}
+
+priv fn titles(l: Layout) -> str { std.text.join([s.title.clone() for s in l.sections], " ") }

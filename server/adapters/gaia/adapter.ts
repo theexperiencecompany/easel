@@ -26,5 +26,6 @@ export const gaia: Adapter = {
   barrels: (app) => [{ name: "@icons", index: path.join(app, "node_modules/@theexperiencecompany/gaia-icons/dist/solid-rounded/index.js") }],
   providers: path.join(import.meta.dirname, "providers.tsx"),
   env: { NEXT_PUBLIC_API_BASE_URL: "globalThis.__EASEL__.api" },
+  openapi: (root) => path.join(root, "apps/api/openapi.json"),
   apiPrefix: "/api/v1",
 };

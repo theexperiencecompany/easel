@@ -1,19 +1,16 @@
-/// The Mac app.
+/// The Mac app. Blood decides; `native/` makes the AppKit views and says what the person did.
 Package {
     name: "easel.app"
     entry: "easel.app.main"
     deps: [
         Dep { name: "easel.core", caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler] }
         Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
-        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
-        Dep { name: "ui.app", source: .Blood, allow_ffi: true }
-        Dep { name: "ui.tokens", source: .Blood }
-        Dep { name: "motion", source: .Blood }
     ]
     ffi: Ffi {
         symbols: ["easel_*"]
+        common: Link { include_dirs: ["native"] }
         macos: Link {
-            c_sources: ["native/webview.m"]
+            c_sources: ["native/app.m", "native/files.m", "native/home.m", "native/page.m", "native/parts.m", "native/pictures.m", "native/pointer.m", "native/project.m", "native/sidebar.m", "native/tabs.m", "native/window.m"]
             c_flags: ["-std=c23", "-fobjc-arc", "-Wall", "-Wextra", "-Wno-unused-parameter"]
             frameworks: ["AppKit", "CoreServices", "ImageIO", "QuartzCore", "UniformTypeIdentifiers", "WebKit"]
         }

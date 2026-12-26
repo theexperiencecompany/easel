@@ -4,13 +4,22 @@ namespace easel.cli
 const YEAR_MINUTES: u64 = 525_600
 const MINUTE: u64 = 60_000_000_000
 const SECOND: u64 = 1_000_000_000
+const MOST_VARIATIONS: u64 = 50
 /// How long the app may take to open before a picture is given up on.
 const APP_SECONDS: u64 = 30
 
 struct Context {
     state: str
+    cwd: str
     worktree: Option<easel.core.Worktree>
     project: Option<str>
+}
+
+@derive(std.Json)
+struct CatalogReport {
+    project: str
+    changes: easel.core.Merged
+    skipped: Vec<easel.core.Skipped>
 }
 
 priv fn Context.choose(c: Context) -> easel.core.Project needs { std.sys.Fs } fails { easel.core.Problem, std.sys.IoError, std.Malformed } {
@@ -40,6 +49,15 @@ priv fn where_text(l: easel.core.Layout, name: str) -> str {
         }
     }
     ""
+}
+
+/// The file behind a frame, to edit or to know.
+priv fn source_text(p: easel.core.Project, l: easel.core.Layout, name: str) -> str fails { easel.core.Problem } {
+    if l.frame(name)?.component is .Some(c) { "$name  ${c.file}#${c.name} seed ${c.seed}" } else { p.file(name) }
+}
+
+priv fn outside_git() -> easel.core.Problem {
+    easel.core.misuse("This folder is not in a git repository. Go to the codebase you are designing for, then try again.")
 }
 
 priv fn number(text: str) -> Option<u64> {
@@ -93,11 +111,12 @@ priv fn run(a: Args) -> u8
         print(GUIDE)?
         return 0
     }
-    let c = Context { state: easel.core.state_dir(), worktree: easel.core.find_worktree(std.sys.Fs.resolve(".")?)?, project: if (a.project ?? "").is_empty() { .None } else { a.project.clone() } }
+    let cwd = std.sys.Fs.resolve(".")?
+    let c = Context { state: easel.core.state_dir(), worktree: easel.core.find_worktree(cwd)?, cwd, project: if (a.project ?? "").is_empty() { .None } else { a.project.clone() } }
     match a.command {
         .Guide => {}
         .New { title } => {
-            let .Some(w) = c.worktree else { fail easel.core.misuse("This folder is not in a git repository. Go to the codebase you are designing for, then run easel new again.") }
+            let .Some(w) = c.worktree else { fail outside_git() }
             let p = easel.core.create(c.state, w, title)?
             print("Made ${p.dir()}\nNext:\n  easel add v1 -p ${p.slug}\n  edit ${p.file("v1")}\n  easel shot v1 -p ${p.slug}\nHow it all works: easel guide\n")?
         }
@@ -112,43 +131,80 @@ priv fn run(a: Args) -> u8
             p.delete(c.state)?
             print("Deleted ${p.dir()}\n")?
         }
-        .Add { frame, place, size, theme, copy } => {
+        .Add { frame, place, size, theme, copy, component, look, group, note } => {
             if frame.is_empty() { fail easel.core.misuse("Name the frames to add, such as: easel add v1") }
-            let sized = size_of_flag(size)?
+            if (group.is_some() || note.is_some()) && place.section.is_none() { fail easel.core.misuse("--group and --note are about a section, so name it with --section.") }
+            let edit = easel.core.FrameEdit { size: size_of_flag(size)?, theme, props: look.props.clone(), seed: look.seed, label: look.label.clone() }
             let p = c.choose()?
-            let l = p.add(frame, place_of(place) ?? .End, sized, theme, copy)?
-            for f in frame { print("${p.file(f)}  ${easel.core.size_text(l.frame(f)?)}, in ${where_text(l, f)}\n")? }
+            let l = p.add(easel.core.NewFrames {
+                names: frame.clone(),
+                place: place_of(place) ?? .End,
+                edit,
+                copy: copy.clone(),
+                component: if component is .Some(spec) { .Some(easel.core.find_component(p.root, c.cwd, spec)?) } else { .None },
+                section: easel.core.SectionEdit { group: group.clone(), note: note.clone() },
+            })?
+            for f in frame { print("${source_text(p, l, f)?}  ${easel.core.size_text(l.frame(f)?)}, in ${where_text(l, f)}\n")? }
         }
         .Move { frame, place } => {
             let .Some(to) = place_of(place) else { fail easel.core.misuse("Say where $frame goes with one of --section, --after, --before or --under.") }
             let l = c.choose()?.edit { l => l.move_to(frame, to)? }?
             print("$frame is now in ${where_text(l, frame)}\n")?
         }
-        .Set { frame, size, theme } => {
-            let sized = size_of_flag(size)?
-            if sized.is_none() && theme.is_none() { fail easel.core.misuse("Say what to change with --size or --theme.") }
-            let l = c.choose()?.edit { l => l.resize(frame, sized, theme)? }?
-            print("$frame is now ${easel.core.size_text(l.frame(frame)?)}\n")?
+        .Set { frame, size, theme, look } => {
+            let edit = easel.core.FrameEdit { size: size_of_flag(size)?, theme, props: look.props.clone(), seed: look.seed, label: look.label.clone() }
+            if edit.size.is_none() && theme.is_none() && edit.props.is_none() && edit.seed.is_none() && edit.label.is_none() {
+                fail easel.core.misuse("Say what to change with --size, --theme, --label, --props or --seed.")
+            }
+            let l = c.choose()?.edit { l => l.change(frame, edit)? }?
+            let f = l.frame(frame)?
+            print("$frame is now ${easel.core.size_text(f)}, ${easel.core.theme_name(f.theme)}\n")?
         }
-        .RenameSection { from, to } => {
-            let _ = c.choose()?.edit { l => l.rename_section(from, to)? }?
-            print("\"$from\" is now \"$to\"\n")?
+        .Section { title, rename, note, group, first, after } => {
+            if rename.is_none() && note.is_none() && group.is_none() && !first && after.is_none() {
+                fail easel.core.misuse("Say what to change with --rename, --note, --group, --first or --after. To see its frames: easel layout --section \"$title\"")
+            }
+            let place: easel.core.SectionPlace = if first { .First } else if after is .Some(other) { .After(other.clone()) } else { .Stay }
+            let edit = easel.core.SectionEdit { rename: rename.clone(), note: note.clone(), group: group.clone(), place }
+            let l = c.choose()?.edit { l => l.edit_section(title, edit)? }?
+            let now = rename ?? title.clone()
+            let s = l.sections[l.section(now)?].clone()
+            print("\"$now\" is section ${l.section(now)? + 1} of ${l.sections.len()}${if s.group.is_empty() { "" } else { ", in group \"${s.group}\"" }}\n")?
+        }
+        .Catalog { folder, variations, title, json } => {
+            if variations == 0 || variations > MOST_VARIATIONS { fail easel.core.misuse("--variations is 1 to $MOST_VARIATIONS.") }
+            if title.is_some() && c.project.is_some() { fail easel.core.misuse("Use either --title, for a project of its own, or -p (or EASEL_PROJECT), to add to one.") }
+            let p: Option<easel.core.Project> = if c.project.is_some() { .Some(c.choose()?) } else { .None }
+            let root = if p is .Some(known) { known.root.clone() } else if c.worktree is .Some(w) { w.root.clone() } else { fail outside_git() }
+            let under = if folder is .Some(f) { easel.core.from_root(root, c.cwd, f)? } else { "" }
+            let project = p ?? easel.core.open_or_create(c.state, easel.core.open_worktree(root)?, title ?? easel.core.catalog_title(under))?
+            easel.core.ensure_server()?
+            std.sys.Stdio.eprintln("Reading the components. The first time can take a minute.")
+            let catalog = easel.core.find_components(project.id, under, variations)?
+            let merged = easel.core.Merged {}
+            let l = project.edit { l => merged = l.merge(catalog, under) }?
+            project.forget_pictures(c.state, merged.removed)?
+            print(if json { "${std.json.encode(CatalogReport { project: project.id.clone(), changes: merged, skipped: catalog.skipped.clone() })}\n" } else { catalog_text(project, l, catalog, merged) })?
         }
         .Rm { frame } => {
             let p = c.choose()?
-            p.remove_frame(frame)?
-            print("Removed $frame and deleted ${p.file(frame)}\n")?
+            let had_file = p.read()?.frame(frame)?.component.is_none()
+            p.remove_frame(c.state, frame)?
+            print(if had_file { "Removed $frame and deleted ${p.file(frame)}\n" } else { "Removed $frame\n" })?
         }
-        .Layout => {
+        .Layout { section } => {
             let p = c.choose()?
-            print(p.read()?.text(p.slug))?
+            print(p.read()?.text(p.slug, section)?)?
         }
-        .Shot { frame, json } => {
+        .Shot { frame, section, json } => {
             let p = c.choose()?
             let l = p.read()?
             if l.names().is_empty() { fail easel.core.problem("The canvas is empty. Add a frame first with: easel add v1") }
             for f in frame { let _ = l.frame(f)? }
-            let done = shots(c.state, p, frame)?
+            let wanted = frame.clone()
+            if section is .Some(title) { for column in l.sections[l.section(title)?].columns { wanted.append_cloned(column) } }
+            if wanted.is_empty() { wanted = l.names() }
+            let done = shots(c.state, p, wanted)?
             print(if json { "${std.json.encode(done)}\n" } else { shots_text(done) })?
             if done.any({ s => s.error.is_some() }) { return 1 }
         }
@@ -157,13 +213,13 @@ priv fn run(a: Args) -> u8
             let .Some(all) = await_comments(p.id, timeout)? else {
                 fail easel.core.problem("No comments came in time. Wait again with: easel wait -p ${p.slug}")
             }
-            print(if json { "${std.json.encode(all)}\n" } else { "${comments_text(p, all)}\nFix this, close it with: easel done <n> \"what changed\"\nThen run easel wait again: more comments come while the person looks.\n" })?
+            print(if json { "${std.json.encode(all)}\n" } else { "${comments_text(p, p.read()?, all)}\nFix this, close it with: easel done <n> \"what changed\"\nThen run easel wait again: more comments come while the person looks.\n" })?
         }
         .Comments { all, json } => {
             let p = c.choose()?
             easel.core.ensure_server()?
             let shown: Vec<easel.core.Comment> = [x.clone() for x in easel.core.comments(p.id)? if all || x.status == "open"]
-            print(if json { "${std.json.encode(shown)}\n" } else if shown.is_empty() { "No ${if all { "" } else { "open " }}comments.\n" } else { comments_text(p, shown) })?
+            print(if json { "${std.json.encode(shown)}\n" } else if shown.is_empty() { "No ${if all { "" } else { "open " }}comments.\n" } else { comments_text(p, p.read()?, shown) })?
         }
         .Done { words } => {
             let ns: Vec<u64> = []

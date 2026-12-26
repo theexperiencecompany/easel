@@ -1,13 +1,24 @@
-import type { Camera, Canvas, Placed, Rect } from "./layout.ts";
+import type { Box, Camera, Canvas, Placed, Rect } from "./layout.ts";
 import { PictureCache } from "./pictures.ts";
 
 const RADIUS = 12;
+const BOX_RADIUS = 28;
 const LABEL_FONT = "13px -apple-system, system-ui, sans-serif";
-const TITLE_FONT = "600 17px -apple-system, system-ui, sans-serif";
+const TITLE_FONT = "600 15px -apple-system, system-ui, sans-serif";
+const GROUP_FONT = "700 24px -apple-system, system-ui, sans-serif";
 const LABEL_LIFT = 8;
-const TITLE_LIFT = 36;
+/** A title sits inside the top of its box while there is room, above it when zoomed far out. */
+const TITLE_INSET = 18;
+const TITLE_MIN_HEIGHT = 40;
+const GROUP_LIFT = 14;
+/** Boxes narrower than this on screen have no room for a title. */
+const TITLE_MIN_WIDTH = 56;
 /** Frames narrower than this on screen have no room for a name. */
 const LABEL_MIN_WIDTH = 72;
+const BOX_TITLE_ROOM = 56;
+const BOX_TITLE_INSET = 40;
+const GROUP_ROOM = 140;
+const GROUP_MIN_HEIGHT = 6;
 const PAPER = { dark: "#111111", light: "#ffffff" };
 
 export type Scene = { canvas: Canvas; placed: Placed; focused: string | null; labels: boolean };
@@ -21,7 +32,7 @@ export class Painter {
   readonly #context: CanvasRenderingContext2D;
   readonly #pictures: PictureCache;
   readonly #textWidths = new Map<string, number>();
-  readonly #colors: { ink: string; quiet: string; accent: string; warning: string };
+  readonly #colors: { ink: string; quiet: string; accent: string; warning: string; box: string; edge: string };
 
   constructor(surface: HTMLCanvasElement, onPicture: () => void) {
     const context = surface.getContext("2d");
@@ -31,7 +42,7 @@ export class Painter {
     this.#pictures = new PictureCache(onPicture);
     const style = getComputedStyle(document.documentElement);
     const read = (name: string) => style.getPropertyValue(name).trim();
-    this.#colors = { ink: read("--ink"), quiet: read("--quiet"), accent: read("--accent"), warning: read("--warning") };
+    this.#colors = { ink: read("--ink"), quiet: read("--quiet"), accent: read("--accent"), warning: read("--warning"), box: read("--box"), edge: read("--edge") };
   }
 
   get busy(): boolean {
@@ -59,22 +70,52 @@ export class Painter {
     context.clearRect(0, 0, width, height);
     context.imageSmoothingQuality = "medium";
 
+    for (const box of placed.boxes) {
+      const at = onScreen(box, camera);
+      if (!touches(at, width, height)) continue;
+      this.#box(at, camera.zoom);
+      if (labels) this.#title(box, at, camera.zoom);
+    }
     for (const [name, rect] of placed.frames) {
       const at = onScreen(rect, camera);
-      if (at.x > width || at.y - TITLE_LIFT > height || at.x + at.width < 0 || at.y + at.height < 0) continue;
+      if (!touches(at, width, height)) continue;
       this.#frame(canvas, name, at, camera.zoom, name === focused);
-      if (labels && at.width >= LABEL_MIN_WIDTH) this.#label(name, canvas.missing[name], at, name === focused);
+      if (labels && at.width >= LABEL_MIN_WIDTH) this.#label(canvas.frames[name]?.label ?? name, canvas.missing[name], at, name === focused);
     }
     if (!labels) return;
-    context.font = TITLE_FONT;
+    context.font = GROUP_FONT;
     context.fillStyle = this.#colors.ink;
-    for (const { title, x, y } of placed.titles) context.fillText(title, x * camera.zoom + camera.x, y * camera.zoom + camera.y - (camera.zoom * this.#widest(placed, y) >= LABEL_MIN_WIDTH ? TITLE_LIFT : LABEL_LIFT));
+    for (const { title, x, y } of placed.groups) {
+      const at = onScreen({ x, y, width: 0, height: GROUP_ROOM }, camera);
+      if (at.height >= GROUP_MIN_HEIGHT) context.fillText(title, at.x, at.y + at.height - GROUP_LIFT);
+    }
   }
 
-  #widest(placed: Placed, top: number): number {
-    let widest = 0;
-    for (const rect of placed.frames.values()) if (rect.y === top) widest = Math.max(widest, rect.width);
-    return widest;
+  /** The outline that holds one thing's variations together. */
+  #box(at: Rect, zoom: number) {
+    const context = this.#context;
+    context.beginPath();
+    context.roundRect(at.x, at.y, at.width, at.height, BOX_RADIUS * zoom);
+    context.fillStyle = this.#colors.box;
+    context.fill();
+    context.strokeStyle = this.#colors.edge;
+    context.lineWidth = 1;
+    context.stroke();
+  }
+
+  #title({ title, note }: Box, at: Rect, zoom: number) {
+    if (at.width < TITLE_MIN_WIDTH || BOX_TITLE_ROOM * zoom < TITLE_MIN_HEIGHT / 2) return;
+    const context = this.#context;
+    const x = at.x + Math.max(TITLE_INSET, BOX_TITLE_INSET * zoom);
+    const y = at.y + Math.max(TITLE_INSET + 4, BOX_TITLE_ROOM * zoom * 0.62);
+    const room = at.width - (x - at.x) * 2;
+    context.font = TITLE_FONT;
+    context.fillStyle = this.#colors.ink;
+    const used = this.#text(title, x, y, room);
+    if (!note || room - used < LABEL_MIN_WIDTH) return;
+    context.font = LABEL_FONT;
+    context.fillStyle = this.#colors.quiet;
+    this.#text(note, x + used + 10, y, room - used - 10);
   }
 
   #frame(canvas: Canvas, name: string, at: Rect, zoom: number, focused: boolean) {
@@ -125,8 +166,8 @@ export class Painter {
   }
 
   #width(text: string): number {
-    let width = this.#textWidths.get(text);
-    if (width === undefined) this.#textWidths.set(text, (width = this.#context.measureText(text).width));
+    let width = this.#textWidths.get(`${this.#context.font}${text}`);
+    if (width === undefined) this.#textWidths.set(`${this.#context.font}${text}`, (width = this.#context.measureText(text).width));
     return width;
   }
 }
@@ -136,6 +177,8 @@ export const missingNote = (missing: string[] | undefined) => (missing?.length ?
 export const onScreen = (rect: Rect, camera: Camera): Rect => ({
   x: rect.x * camera.zoom + camera.x, y: rect.y * camera.zoom + camera.y, width: rect.width * camera.zoom, height: rect.height * camera.zoom,
 });
+
+const touches = ({ x, y, width, height }: Rect, right: number, bottom: number) => x < right && y < bottom && x + width > 0 && y + height > 0;
 
 /** The frame at a point on screen, its name included, or null. */
 export function frameAt(placed: Placed, camera: Camera, x: number, y: number): string | null {

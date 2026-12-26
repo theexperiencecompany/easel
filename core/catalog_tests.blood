@@ -1,0 +1,76 @@
+namespace easel.core
+
+priv fn found(group: str, name: str, seeds: u64) -> Found {
+    Found { group: group.clone(), name: name.clone(), file: "src/$group/$name.tsx", symbol: name.clone(), width: 300, height: .None, variations: [Variation { seed: i, label: "look $i" } for i in 0..seeds] }
+}
+
+priv fn outline(l: Layout) -> str {
+    std.text.join(["${s.group}:${s.title}=${std.text.join([std.text.join(c, "/") for c in s.columns], " ")}" for s in l.sections], " | ")
+}
+
+test "one section for each component, one column for each variation" {
+    let l = Layout.new("All")
+    let m = l.merge(Catalog { components: [found("todo", "TodoItem", 2), found("mail", "Row", 1), found("todo", "Row", 1)] }, "")
+    assert outline(l) == "todo:TodoItem=todo-item-1 todo-item-2 | todo:Row (todo)=todo-row-1 | mail:Row=row-1"
+    assert m.added.len() == 4 && m.removed.is_empty()
+    assert l.frame("todo-item-2")?.component == .Some(Component { file: "src/todo/TodoItem.tsx", name: "TodoItem", seed: 1 })
+    l.check()?
+}
+
+test "running again changes nothing when nothing changed" {
+    let l = Layout.new("All")
+    let c = Catalog { components: [found("todo", "TodoItem", 3), found("mail", "Row", 2)] }
+    let _ = l.merge(c, "")
+    let first = l.encode().to_str()?
+    let m = l.merge(c, "")
+    assert m.added.is_empty() && m.removed.is_empty() && m.kept.is_empty() && l.encode().to_str()? == first
+}
+
+test "new and gone components come and go, and what an agent did stays" {
+    let l = Layout.new("All")
+    let _ = l.merge(Catalog { components: [found("todo", "TodoItem", 3), found("todo", "Gone", 2), found("mail", "Row", 2)] }, "")
+    l.change("todo-item-2", FrameEdit { props: .Some(r#"{"title":"Mine"}"#) })?
+    l.change("todo-item-3", FrameEdit { seed: .Some(9) })?
+    l.change("gone-1", FrameEdit { label: .Some("changed") })?
+    l.add(["mine"], .In("My section"), Frame { width: 480, height: .None, theme: .Dark, component: .Some(Component { file: "src/todo/Gone.tsx", name: "Gone" }) })?
+    l.move_to("row-2", .In("My section"))?
+    l.edit_section("TodoItem", SectionEdit { note: .Some("the main one") })?
+
+    // Fewer variations, a new component, and one gone.
+    let m = l.merge(Catalog { components: [found("todo", "TodoItem", 1), found("todo", "New", 1), found("mail", "Row", 2)] }, "")
+    assert outline(l) == "todo:TodoItem=todo-item-1 todo-item-2 todo-item-3 | todo:New=new-1 | mail:Row=row-1 | :My section=mine row-2"
+    assert m.added == ["new-1"]
+    assert m.removed == ["gone-1", "gone-2"]
+    assert m.kept == ["todo-item-2", "todo-item-3"]
+    assert l.sections[0].note == "the main one"
+    let mine = l.frame("todo-item-2")?.component ?? Component { file: "", name: "" }
+    assert mine.props == r#"{"title":"Mine"}"#
+    l.check()?
+}
+
+test "a run on one folder leaves the others alone, and renews labels nobody touched" {
+    let l = Layout.new("All")
+    let _ = l.merge(Catalog { components: [found("todo", "TodoItem", 1), found("mail", "Row", 1)] }, "")
+    let next = found("todo", "TodoItem", 1)
+    next.variations[0].label = "renamed"
+    let m = l.merge(Catalog { components: [next] }, "src/todo")
+    assert m.removed.is_empty() && l.frame("todo-item-1")?.label == "renamed" && l.frames.contains("row-1")
+    let gone = l.merge(Catalog { components: [] }, "src/todo")
+    assert gone.removed == ["todo-item-1"] && outline(l) == "mail:Row=row-1"
+}
+
+test "names and titles" {
+    assert kebab("TodoItem") == "todo-item" && kebab("HTMLPreview2") == "html-preview2" && kebab("X_y") == "x-y"
+    assert catalog_title("") == "All components" && catalog_title("src/todo") == "Todo" && catalog_title("src/todo-list/components") == "Todo list components"
+}
+
+test "the component meant by a file" {
+    assert choose_export("export function TodoItem() {}\nexport const useTodo = 1\nexport const Row = 2", "a/TodoItem.tsx", "")? == "TodoItem"
+    assert choose_export("export default function X() {}", "a/B.tsx", "")? == "default"
+    assert choose_export("const A = 1\nexport {\n  A as Card,\n  b,\n}", "a/x.tsx", "")? == "Card"
+    assert choose_export("export const Row = 2, z", "a/x.tsx", "Row")? == "Row"
+    let several = try choose_export("export const A1 = 1\nexport const B1 = 1", "a/x.tsx", "")
+    assert several is .Err(e) && e.message.contains("--component a/x.tsx#A1")
+    let wrong = try choose_export("export const TodoItem = 1", "a/x.tsx", "TodoItm")
+    assert wrong is .Err(e) && e.message.contains("Did you mean \"TodoItem\"?")
+}

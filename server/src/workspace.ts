@@ -6,7 +6,9 @@ import type { Adapter } from "./adapter.ts";
 import { Compiler } from "./compiler.ts";
 import type { Hub } from "./events.ts";
 import { HOME, STATE } from "./paths.ts";
-import { designFile, type Project, UserError } from "./projects.ts";
+import { Answers } from "./answers.ts";
+import { propsOf } from "./catalog.ts";
+import { type ComponentSource, designFile, type Frame, type Project, readCanvas, UserError } from "./projects.ts";
 
 const ADAPTERS: Adapter[] = [gaia];
 const RUNTIME = path.join(HOME, "server/runtime");
@@ -14,16 +16,16 @@ const BOOT = readFileSync(path.join(RUNTIME, "boot.js"), "utf8");
 const IDLE_MS = 5 * 60_000;
 
 /** One worktree, open while something looks at its designs. */
-export type Workspace = { key: string; root: string; app: string; adapter: Adapter; compiler: Compiler; sheets: string[]; usedAt: number };
+export type Workspace = { key: string; root: string; app: string; adapter: Adapter; compiler: Compiler; answers: Answers | null; sheets: string[]; usedAt: number };
 
 export class Workspaces {
   readonly #open = new Map<string, Workspace>();
   readonly #hub: Hub;
-  readonly #onDesigns: (root: string, files: string[]) => void;
+  readonly #onReached: (root: string, files: string[]) => void;
 
-  constructor(hub: Hub, onDesigns: (root: string, files: string[]) => void) {
+  constructor(hub: Hub, onReached: (root: string, files: string[]) => void) {
     this.#hub = hub;
-    this.#onDesigns = onDesigns;
+    this.#onReached = onReached;
     setInterval(() => this.#closeIdle(), 60_000).unref();
   }
 
@@ -41,9 +43,11 @@ export class Workspaces {
     const compiler = new Compiler({
       root, app, adapter, designs: path.join(root, ".easel"), base: `/w/${key}/`, cache: path.join(STATE, "cache", key),
       onUpdate: (update) => this.#hub.send(`code-${key}`, update),
-      onDesigns: (files) => this.#onDesigns(root, files),
+      onReached: (files) => this.#onReached(root, files),
     });
-    const workspace: Workspace = { key, root, app, adapter, compiler, sheets: adapter.styles(app).sheets, usedAt: Date.now() };
+    const openapi = adapter.openapi(root);
+    const answers = openapi && existsSync(openapi) ? new Answers(openapi, adapter.apiPrefix) : null;
+    const workspace: Workspace = { key, root, app, adapter, compiler, answers, sheets: adapter.styles(app).sheets, usedAt: Date.now() };
     this.#open.set(root, workspace);
     return workspace;
   }
@@ -67,34 +71,51 @@ export class Workspaces {
   }
 }
 
-/** The page a design runs in. `fits` is for a frame as tall as its content. */
-export async function framePage(workspace: Workspace, project: Project, frame: string, theme: string, fits: boolean): Promise<string> {
+/** The gallery's name in addresses. No frame can have it: frame names are lower case. */
+export const GALLERY = "GALLERY";
+
+/** The page a design runs in. A frame as tall as its content must not show a scroll bar while it grows. */
+export async function framePage(workspace: Workspace, project: Project, frame: string, theme: string): Promise<string> {
   const { compiler, adapter } = workspace;
-  // The page asks for its styles once, so they must know a new design's classes before it loads.
-  await compiler.styles.read(designFile(project, frame));
   const settings = JSON.stringify({ project: project.id, frame, code: workspace.key, madeAt: Date.now(), publicFiles: `${compiler.base}public`, env: {}, api: `/data/${project.id}${adapter.apiPrefix}/` });
+  const known = readCanvas(project).frames[frame];
+  // The page asks for its styles once, so they must know a new design's classes before it loads.
+  if (known && !known.component) await compiler.styles.read(designFile(project, frame));
+  const fits = frame === GALLERY || known?.height === null;
   return `<!doctype html>
 <html lang="en" class="${theme}"${fits ? ' style="overflow:hidden"' : ""}>
 <head><meta charset="utf-8"><title>${frame}</title>
 <script>window.__EASEL__ = ${settings}; __EASEL__.api = location.origin + __EASEL__.api</script>
 <script>${BOOT}</script></head>
-<body><div id="easel-root"></div><script type="module" src="${compiler.base}entry/${project.id}/${frame}.js" onerror="__EASEL__.failed()"></script></body>
+<body><script type="module" src="${compiler.base}entry/${project.id}/${frame}.js" onerror="__EASEL__.failed()"></script></body>
 </html>`;
 }
 
 /** The first script of a design's page. */
-export function frameEntry(workspace: Workspace, project: Project, frame: string): Promise<string> {
+export async function frameEntry(workspace: Workspace, project: Project, frame: string): Promise<string> {
   const { compiler, adapter, sheets } = workspace;
+  const known = readCanvas(project).frames[frame];
   const lines = [
     `import ${JSON.stringify(path.join(RUNTIME, "client.js"))};`,
     ...sheets.map((sheet) => `import ${JSON.stringify(sheet)};`),
-    `import { mount } from ${JSON.stringify(path.join(RUNTIME, "mount.tsx"))};`,
+    `import { mount, component, gallery } from ${JSON.stringify(path.join(RUNTIME, "mount.tsx"))};`,
     `import Providers from ${JSON.stringify(adapter.providers)};`,
-    `import Design from ${JSON.stringify(designFile(project, frame))};`,
-    "mount(Design, Providers);",
   ];
-  return compiler.link(entryName(project, frame), lines.join("\n"));
+  if (frame === GALLERY) lines.push("gallery(Providers);");
+  else if (known?.component) {
+    const settings = await drawing(workspace, known.component);
+    lines.push(`import * as source from ${JSON.stringify(path.join(workspace.root, known.component.file))};`, `mount(component(source, ${JSON.stringify(settings)}), Providers);`);
+  } else lines.push(`import Design from ${JSON.stringify(designFile(project, frame))};`, "mount(Design, Providers);");
+  // Not a real file: the name the compiler knows this page's first script by.
+  return compiler.link(path.join(project.dir, `${frame}.entry.js`), lines.join("\n"));
 }
 
-/** Not a real file: the name the compiler knows a page's first script by. */
-export const entryName = (project: Project, frame: string) => path.join(project.dir, `${frame}.entry.js`);
+/** What the gallery needs to draw one frame, or null when the frame is a design of its own. */
+export async function galleryJob(workspace: Workspace, frame: string, { component, width }: Frame) {
+  if (!component) return null;
+  return { frame, width, url: workspace.compiler.url(path.join(workspace.root, component.file)), ...(await drawing(workspace, component)) };
+}
+
+async function drawing(workspace: Workspace, component: ComponentSource) {
+  return { name: component.export, fields: await propsOf(workspace, component), seed: component.seed, props: component.props ?? {} };
+}

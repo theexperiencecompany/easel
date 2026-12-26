@@ -5,6 +5,7 @@ import type { Canvas, Picture } from "./layout.ts";
 type Event =
   | { type: "canvas"; canvas: Canvas }
   | { type: "picture"; frame: string; picture: Picture }
+  | { type: "stale"; frames: string[] }
   | { type: "missing"; missing: Canvas["missing"] }
   | { type: "waiting"; waiting: boolean }
   | { type: "comments"; comments: Canvas["comments"] }
@@ -36,7 +37,8 @@ export function useProject(id: string) {
       const event = message as Event;
       switch (event.type) {
         case "canvas": return setCanvas(event.canvas);
-        case "picture": return setCanvas((canvas) => canvas && { ...canvas, pictures: { ...canvas.pictures, [event.frame]: event.picture } });
+        case "picture": return setCanvas((canvas) => canvas && { ...canvas, pictures: { ...canvas.pictures, [event.frame]: event.picture }, stale: canvas.stale.filter((name) => name !== event.frame) });
+        case "stale": return setCanvas((canvas) => canvas && { ...canvas, stale: [...new Set([...canvas.stale, ...event.frames])] });
         case "missing": return change({ missing: event.missing });
         case "waiting": return change({ waiting: event.waiting });
         case "comments": return change({ comments: event.comments });

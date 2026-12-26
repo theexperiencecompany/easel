@@ -3,7 +3,7 @@
 // blood build easel.cli.main -o build/easel && node --test cli/cli.test.mjs
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { dirname, join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -23,7 +23,7 @@ const test = (name, run) => nodeTest(name, { timeout: 60_000 }, run);
 // Remembers what it was asked in asks.json. `send` and `app` are files the tests make to press Send and to open the app.
 const SERVER = `
 import { createServer } from "node:http";
-import { appendFileSync, existsSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 const dir = process.env.EASEL_DIR;
 writeFileSync(dir + "/server.pid", String(process.pid));
 appendFileSync(dir + "/starts", "x");
@@ -48,6 +48,12 @@ createServer(async (req, res) => {
     return answer(204);
   }
   if (req.url.endsWith("/comments/99/done")) return answer(404, { error: "There is no comment 99." });
+  if (req.url.endsWith("/catalog")) {
+    const { folder, variations } = JSON.parse(body);
+    const all = JSON.parse(readFileSync(dir + "/components", "utf8"));
+    const components = all.filter(([file]) => file.startsWith(folder)).map(([file, group, name]) => ({ group, name, file, export: name, width: 300, height: null, variations: Array.from({ length: variations }, (_, seed) => ({ seed, label: "look " + seed })) }));
+    return answer(200, { components, skipped: Array.from({ length: 30 }, (_, i) => ({ file: "s" + i + ".tsx", reason: i < 20 ? "no exported component" : "reason " + i })) });
+  }
   if (req.url.endsWith("/shot")) {
     if (!existsSync(dir + "/app")) return answer(503, { error: "no app" });
     const { frames } = JSON.parse(body);
@@ -92,6 +98,10 @@ before(async () => {
   env = { ...process.env, EASEL_DIR: state, EASEL_PORT: String(port), EASEL_PROJECT: "", PATH: `${join(tmp, "bin")}:${process.env.PATH}` };
   execFileSync("git", ["init", "-q", "-b", "main", repo]);
   git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "first");
+  mkdirSync(join(repo, "src"));
+  writeFileSync(join(repo, "src/TodoItem.tsx"), "export type Props = {};\nexport function TodoItem() {}\nexport function Row() {}\n");
+  git("add", ".");
+  git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "second");
   git("worktree", "add", "-q", "-b", "side", tree);
 });
 after(stopServer);
@@ -119,7 +129,7 @@ test("frames, their files, copies, and where they are", async () => {
   await ok(["add", "v2-phone", "--under", "v2", "--size", "phone"]);
   await ok(["add", "empty", "--section", "States"]);
   await ok(["move", "v1", "--after", "v2"]);
-  await ok(["rename-section", "Designs", "Versions"]);
+  await ok(["section", "Designs", "--rename", "Versions"]);
   const c = canvas(repo, "todo-sidebar");
   assert.deepEqual(c.sections, [{ title: "Versions", columns: [["v2", "v2-phone"], ["v1"]] }, { title: "States", columns: [["empty"]] }]);
   assert.deepEqual(c.frames.v2, { width: 600, height: null, theme: "light" });
@@ -146,9 +156,20 @@ test("wrong names and flags fail with 2, the closest name, and no change", async
     [["add", "x", "y", "x"], /given twice/],
     [["add"], /Name the frames/],
     [["move", "v1"], /Say where/],
-    [["set", "v1"], /--size or --theme/],
+    [["set", "v1"], /--size, --theme/],
     [["layout", "-p", "todo-sidebr"], /Did you mean "todo-sidebar"/],
-    [["rename-section", "Version", "X"], /Did you mean "Versions"/],
+    [["section", "Version", "--first"], /Did you mean "Versions"/],
+    [["section", "Versions"], /Say what to change/],
+    [["add", "x", "--props", "{}"], /has its own file/],
+    [["add", "x", "--group", "g"], /name it with --section/],
+    [["add", "x", "--component", "src/TodoItem.tsx", "--props", "[1]"], /must be a JSON object/],
+    [["add", "x", "--component", "src/TodoItem.tsx", "--props", "{title: 1}"], /not valid JSON/],
+    [["add", "x", "--component", "src/TodoItem.tsx#TodoItm"], /Did you mean "TodoItem"/],
+    [["add", "x", "--component", "src/Nope.tsx"], /There is no src\/Nope.tsx/],
+    [["add", "x", "--component", "src"], /easel catalog src/],
+    [["catalog", "src/nope"], /There is no src\/nope/],
+    [["catalog", "--variations", "0"], /1 to 50/],
+    [["layout", "--section", "Stats"], /Did you mean "States"/],
     [["done", "fixed"], /comment numbers first/],
     [["api", "localhost:8000"], /neither sample nor a URL/],
     [["rm-project", "todo-sidebar"], /--yes/],
@@ -160,7 +181,28 @@ test("wrong names and flags fail with 2, the closest name, and no change", async
   assert.equal(readFileSync(join(repo, ".easel/todo-sidebar/canvas.json"), "utf8"), was);
 });
 
+test("a frame can be a component with no file, and an agent can change its look", async () => {
+  await ok(["new", "Parts"]);
+  const at = { extra: { EASEL_PROJECT: "parts" } };
+  assert.match(await ok(["add", "a", "b", "--component", "TodoItem.tsx", "--seed", "3", "--section", "Rows", "--group", "todo", "--note", "all rows"], { ...at, cwd: join(repo, "src") }), /^a  src\/TodoItem.tsx#TodoItem seed 3/);
+  await ok(["add", "c", "--copy", "a", "--props", '{ "title": "Hi" }', "--label", "greets"], at);
+  await ok(["set", "b", "--seed", "9", "--label", "nine"], at);
+  assert.deepEqual(canvas(repo, "parts"), {
+    title: "Parts", api: "sample",
+    sections: [{ title: "Rows", group: "todo", note: "all rows", columns: [["a"], ["b"], ["c"]] }],
+    frames: {
+      a: { width: 480, height: null, theme: "dark", component: { file: "src/TodoItem.tsx", export: "TodoItem", seed: 3, props: {} } },
+      b: { width: 480, height: null, theme: "dark", label: "nine", component: { file: "src/TodoItem.tsx", export: "TodoItem", seed: 9, props: {} } },
+      c: { width: 480, height: null, theme: "dark", label: "greets", component: { file: "src/TodoItem.tsx", export: "TodoItem", seed: 3, props: { title: "Hi" } } },
+    },
+  });
+  assert.ok(!existsSync(join(repo, ".easel/parts/a.tsx")));
+  await ok(["rm", "b"], at);
+  assert.deepEqual(placed(canvas(repo, "parts")), ["a", "c"]);
+});
+
 test("never guesses between projects", async () => {
+  await ok(["rm-project", "parts", "--yes"]);
   await ok(["new", "Second"]);
   assert.match((await easel(["layout"])).err, /2 projects.*second, todo-sidebar/);
   assert.match(await ok(["layout", "-p", "second"]), /^Second/);
@@ -276,6 +318,55 @@ test("shot opens the app in the background, prints paths and notes, and fails fo
   assert.match(r.out, /broken  FAILED: Cannot find module/);
 });
 
+test("of many pictures only the failures and a count are printed", async () => {
+  await ok(["add", ...Array.from({ length: 11 }, (_, i) => `m${i}`), "--section", "Many", "-p", "race"]);
+  assert.equal(await ok(["shot", "--section", "Many", "-p", "race"]), "11 pictures are in /shots/<frame>.png\n11 notes, such as missing sample data. Name a frame to read its notes.\n");
+  await ok(["add", "broken", "--under", "m3", "-p", "race"]);
+  const r = await easel(["shot", "--section", "Many", "-p", "race"]);
+  assert.equal(r.code, 1);
+  assert.match(r.out, /^broken  FAILED: Cannot find module\n11 pictures/);
+});
+
+test("rm and rm-project delete their pictures and no others", async () => {
+  await ok(["new", "Pictures"]);
+  await ok(["add", "v1", "v1-b", "-p", "pictures"]);
+  const id = JSON.parse(await ok(["ls", "--json"])).find((p) => p.slug === "pictures").id;
+  const shots = join(state, "shots", id);
+  mkdirSync(shots, { recursive: true });
+  for (const f of ["v1.png", "v1.l.jpg", "v1.m.jpg", "v1.s.jpg", "v1-b.png", "cover.png"]) writeFileSync(join(shots, f), "");
+  await ok(["rm", "v1", "-p", "pictures"]);
+  assert.deepEqual(readdirSync(shots).sort(), ["cover.png", "v1-b.png"]);
+  await ok(["rm-project", "pictures", "--yes"]);
+  assert.ok(!existsSync(shots) && existsSync(join(state, "shots")));
+});
+
+test("catalog makes a canvas, and a second run keeps what agents did", async () => {
+  const components = (list) => writeFileSync(join(state, "components"), JSON.stringify(list));
+  components([["src/a/Card.tsx", "a", "Card"], ["src/b/Card.tsx", "b", "Card"], ["src/a/Old.tsx", "a", "Old"]]);
+  const first = await ok(["catalog", "src", "--variations", "2", "--title", "Every part"]);
+  assert.match(first, /^Every part \(every-part\): 6 frames in 3 sections. Found 3 components.\n6 added, 0 removed, 0 kept as you changed them.\nSkipped 30 files:\n  20  no exported component\n/);
+  assert.ok(first.split("\n").length < 20, first);
+  assert.deepEqual(canvas(repo, "every-part").sections.map((s) => [s.group, s.title, s.columns]), [["a", "Card", [["card-1"], ["card-2"]]], ["a", "Old", [["old-1"], ["old-2"]]], ["b", "Card (b)", [["b-card-1"], ["b-card-2"]]]]);
+  await ok(["set", "card-2", "--props", '{"n":1}', "-p", "every-part"]);
+  components([["src/a/Card.tsx", "a", "Card"], ["src/b/Card.tsx", "b", "Card"], ["src/a/New.tsx", "a", "New"]]);
+  const again = JSON.parse(await ok(["catalog", "src", "--variations", "2", "--json", "-p", "every-part"]));
+  assert.deepEqual(again.changes, { added: ["new-1", "new-2"], removed: ["old-1", "old-2"], kept: ["card-2"] });
+  assert.equal(again.skipped.length, 30);
+  assert.deepEqual(canvas(repo, "every-part").frames["card-2"].component.props, { n: 1 });
+  assert.match(await ok(["catalog", "src"]), /^Src \(src\)/);
+});
+
+test("a canvas of 3000 frames stays short to read and quick to write", async () => {
+  writeFileSync(join(state, "components"), JSON.stringify(Array.from({ length: 300 }, (_, i) => [`src/g${i % 10}/Part${i}.tsx`, `g${i % 10}`, `Part${i}`])));
+  assert.match(await ok(["catalog", "--variations", "10"]), /^All components \(all-components\): 3000 frames in 300 sections/);
+  const text = await ok(["layout", "-p", "all-components"]);
+  assert.match(text, /3000 frames in 300 sections/);
+  assert.match(text, /\[g3\]\n  Part3  10\n/);
+  assert.match(await ok(["layout", "--section", "Part3", "-p", "all-components"]), /part3-10  300 wide, dark, "look 9", src\/g3\/Part3.tsx#Part3 seed 9/);
+  await ok(["add", "one-more", "-p", "all-components"]);
+  assert.equal(placed(canvas(repo, "all-components")).length, 3001);
+});
+
 test("open tells the app which project", async () => {
   await ok(["open", "-p", "todo-sidebar"]);
   assert.match(readFileSync(join(state, "open"), "utf8"), /^todo-sidebar-[0-9a-f]{6}\n$/);
@@ -291,6 +382,7 @@ test("a stranger on the port is named", async () => {
   stopServer();
   await sleep(200);
   const s = (await import("node:http")).createServer((_, res) => res.end("hello")).listen(Number(env.EASEL_PORT), "127.0.0.1");
+  await new Promise((done) => s.once("listening", done));
   const r = await easel(["comments", "-p", "todo-sidebar"]);
   s.close();
   assert.equal(r.code, 1);

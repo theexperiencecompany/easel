@@ -6,6 +6,11 @@
   --chip: #2c2c30;
   --accent: #0a84ff;
   --warning: #f0a04b;
+  --box: rgb(255 255 255 / 0.035);
+  --edge: rgb(255 255 255 / 0.09);
+  /* How much of the page the app's sidebar and toolbar cover. Set by the app. */
+  --covered-left: 0px;
+  --covered-top: 0px;
   font: 13px/1.4 -apple-system, system-ui, sans-serif;
   color: var(--ink);
   background: var(--ground);
@@ -22,7 +27,7 @@ body, .view { overflow: hidden; overscroll-behavior: none; }
 .world iframe.light { background: #ffffff; }
 
 .empty { display: grid; place-content: center; height: 100vh; margin: 0; padding: 32px; color: var(--quiet); text-align: center; white-space: pre-wrap; }
-.status { position: fixed; top: 16px; left: 50%; max-width: 60ch; transform: translateX(-50%); pointer-events: none; }
+.status { position: fixed; top: calc(var(--covered-top) + 16px); left: calc(50% + var(--covered-left) / 2); max-width: 60ch; transform: translateX(-50%); pointer-events: none; }
 .status span { display: block; padding: 8px 14px; border-radius: 18px; background: var(--chip); box-shadow: 0 4px 20px rgb(0 0 0 / 0.16); }
 
 /* The comment box sits under its design and keeps its size at any zoom. */

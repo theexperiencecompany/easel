@@ -1,0 +1,261 @@
+// The web views: the canvas in a tab, and the hidden page that draws designs for pictures.
+#import "easel.h"
+
+static const NSTimeInterval kFirstRetry = 0.1, kLastRetry = 5;
+// While Home is on screen the canvas gives its page back after this. It comes back in a moment, where it was.
+static const NSTimeInterval kDropAfter = 30;
+// How long after its last picture the picture page starts over, to give back what the designs left.
+static const NSTimeInterval kFreshAfter = 30;
+static const NSSize kRenderSize = {1440, 900};
+static const CGFloat kShotScale = 2;
+
+static void later(NSTimeInterval seconds, dispatch_block_t block) {
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(seconds * NSEC_PER_SEC)), dispatch_get_main_queue(), block);
+}
+
+static bool is_local(NSURL *url) {
+    NSString *host = url.host.lowercaseString;
+    return [host isEqualToString:@"127.0.0.1"] || [host isEqualToString:@"localhost"] || [host isEqualToString:@"::1"];
+}
+
+static bool is_web(NSURL *url) { return [@[ @"http", @"https", @"mailto" ] containsObject:url.scheme.lowercaseString ?: @""]; }
+
+@interface WKWebView (EaselPrivate)
+- (void)_setOverrideDeviceScaleFactor:(CGFloat)scale;
+- (void)_setWindowOcclusionDetectionEnabled:(BOOL)on;
+- (void)_killWebContentProcessAndResetState;
+@end
+
+// A design must not swallow the app's own shortcuts, so the menu bar is asked first.
+@interface EaselWebView : WKWebView
+@end
+
+@implementation EaselWebView
+- (BOOL)performKeyEquivalent:(NSEvent *)e { return [NSApp.mainMenu performKeyEquivalent:e] || [super performKeyEquivalent:e]; }
+@end
+
+@interface EaselPage () <WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler>
+@property (nonatomic, readwrite) WKWebView *view;
+@property (nonatomic) NSURL *url;
+@property (nonatomic) BOOL loaded, dropped;
+@property (nonatomic) NSString *section;  // To go to once the page is there.
+@property (nonatomic) NSString *covered;  // Says how much of the page lies under the sidebar and the toolbar.
+@property (nonatomic) NSTimeInterval wait;
+@property (nonatomic) NSUInteger snaps;
+@end
+
+@implementation EaselPage
+
+- (instancetype)initWithPath:(NSString *)path {
+    self = [super init];
+    _url = [NSURL URLWithString:[g_base stringByAppendingString:path]];
+    WKWebViewConfiguration *conf = [WKWebViewConfiguration new];
+    [conf.userContentController addScriptMessageHandler:self name:@"easel"];
+    [conf.preferences setValue:@YES forKey:@"developerExtrasEnabled"];
+    _view = [[EaselWebView alloc] initWithFrame:(NSRect){NSZeroPoint, kRenderSize} configuration:conf];
+    _view.navigationDelegate = self;
+    _view.UIDelegate = self;
+    // The page's own backing would flash white before it paints.
+    [_view setValue:@NO forKey:@"drawsBackground"];
+    return self;
+}
+
+- (void)load {
+    self.loaded = NO;
+    [self.view loadRequest:[NSURLRequest requestWithURL:self.url cachePolicy:NSURLRequestReloadIgnoringLocalCacheData timeoutInterval:60]];
+}
+
+- (void)coverLeft:(CGFloat)left top:(CGFloat)top {
+    NSString *js = [NSString stringWithFormat:@"for (const [k, v] of [['left', %.0f], ['top', %.0f]]) document.documentElement.style.setProperty('--covered-' + k, v + 'px')", left, top];
+    if ([js isEqualToString:self.covered]) return;
+    self.covered = js;
+    if (self.loaded) return [self.view evaluateJavaScript:js completionHandler:nil];
+    // Before the page's own code runs, so that it is laid out right the first time.
+    WKUserContentController *c = self.view.configuration.userContentController;
+    [c removeAllUserScripts];
+    [c addUserScript:[[WKUserScript alloc] initWithSource:js injectionTime:WKUserScriptInjectionTimeAtDocumentStart forMainFrameOnly:YES]];
+}
+
+- (void)drop {
+    self.dropped = YES;
+    [self.view.configuration.userContentController removeScriptMessageHandlerForName:@"easel"];
+    [self.view removeFromSuperview];
+}
+
+- (void)webView:(WKWebView *)view didFailProvisionalNavigation:(WKNavigation *)nav withError:(NSError *)error {
+    // A page that a newer load replaced is no failure.
+    if (error.code == NSURLErrorCancelled) return;
+    start_server();
+    self.wait = self.wait > 0 ? MIN(self.wait * 1.5, kLastRetry) : kFirstRetry;
+    later(self.wait, ^{ if (!self.loaded && !self.dropped) [self load]; });
+}
+
+- (void)webView:(WKWebView *)view didFinishNavigation:(WKNavigation *)nav {
+    self.loaded = YES;
+    self.wait = 0;
+    post(@"server up");
+    if (self.covered) [view evaluateJavaScript:self.covered completionHandler:nil];
+    if (self.section) [self goToSection:self.section];
+}
+
+// Shows another project on the page that is there, which is quicker than a new page.
+- (void)show:(NSString *)ident path:(NSString *)path {
+    self.url = [NSURL URLWithString:[g_base stringByAppendingString:path]];
+    self.section = nil;
+    if (self.loaded) [self.view evaluateJavaScript:[NSString stringWithFormat:@"window.easelShow(%@)", js_string(ident)] completionHandler:nil];
+    else [self load];
+}
+
+- (void)goToSection:(NSString *)title {
+    self.section = self.loaded ? nil : title;
+    if (self.loaded) [self.view evaluateJavaScript:[NSString stringWithFormat:@"window.easelGo(%@)", js_string(title)] completionHandler:nil];
+}
+
+- (void)webViewWebContentProcessDidTerminate:(WKWebView *)view { [self load]; }
+
+// Hundreds of designs leave hundreds of megabytes in the page's process, which WebKit keeps.
+- (void)freshenLater {
+    NSUInteger now = ++self.snaps;
+    later(kFreshAfter, ^{
+        if (now != self.snaps || ![self.view respondsToSelector:@selector(_killWebContentProcessAndResetState)]) return;
+        [self.view _killWebContentProcessAndResetState];
+        [self.hidden setContentSize:kRenderSize];
+        [self load];
+    });
+}
+
+- (void)webView:(WKWebView *)view decidePolicyForNavigationAction:(WKNavigationAction *)action
+                                                  decisionHandler:(void (^)(WKNavigationActionPolicy))decide {
+    NSURL *to = action.request.URL;
+    bool frame = action.targetFrame && !action.targetFrame.isMainFrame;
+    bool clicked = action.navigationType == WKNavigationTypeLinkActivated;
+    if (frame && !clicked) return decide(WKNavigationActionPolicyAllow);
+    // A design's own link must not carry the whole canvas away.
+    if (is_local(to)) return decide(frame || [to.path isEqualToString:self.url.path] ? WKNavigationActionPolicyAllow : WKNavigationActionPolicyCancel);
+    if (is_web(to)) [NSWorkspace.sharedWorkspace openURL:to];
+    decide(WKNavigationActionPolicyCancel);
+}
+
+- (WKWebView *)webView:(WKWebView *)view createWebViewWithConfiguration:(WKWebViewConfiguration *)conf
+    forNavigationAction:(WKNavigationAction *)action windowFeatures:(WKWindowFeatures *)features {
+    if (is_web(action.request.URL)) [NSWorkspace.sharedWorkspace openURL:action.request.URL];
+    return nil;
+}
+
+- (void)userContentController:(WKUserContentController *)c didReceiveScriptMessage:(WKScriptMessage *)message {
+    NSDictionary *m = message.body;
+    if (![m isKindOfClass:NSDictionary.class]) return;
+    if ([m[@"type"] isEqual:@"snap"]) {
+        snap(self.view, m);
+        if (self.hidden) [self freshenLater];
+    }
+    if ([m[@"type"] isEqual:@"size"] && self.hidden) {
+        [self.hidden setContentSize:NSMakeSize(MAX(1, [m[@"width"] doubleValue]), MAX(1, [m[@"height"] doubleValue]))];
+        [self.view evaluateJavaScript:@"window.easelSized()" completionHandler:nil];
+    }
+}
+@end
+
+// ---- the canvas
+
+@interface EaselCanvas ()
+@property (nonatomic, copy) NSString *ident;
+@property (nonatomic) EaselPage *web;
+@property (nonatomic) NSView *message;
+@property (nonatomic) NSUInteger visits;
+@end
+
+static __weak EaselCanvas *g_canvas;
+
+void go_to_section(NSString *title) { [g_canvas.web goToSection:title]; }
+
+@implementation EaselCanvas
+
+- (NSView *)page { return self.web.view; }
+
+- (void)loadView {
+    g_canvas = self;
+    self.view = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 900, 700)];
+    self.view.wantsLayer = YES;
+    self.view.layer.backgroundColor = ground().CGColor;
+    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(serverChanged) name:kServerChanged object:nil];
+}
+
+- (void)showProject:(NSString *)ident {
+    NSString *path = [@"/canvas/" stringByAppendingString:ident];
+    if (self.web && [ident isEqualToString:self.ident]) return;
+    self.ident = ident;
+    if (self.web) return [self.web show:ident path:path];
+    self.web = [[EaselPage alloc] initWithPath:path];
+    NSView *page = self.web.view;
+    page.translatesAutoresizingMaskIntoConstraints = NO;
+    [self.view addSubview:page];
+    [NSLayoutConstraint activateConstraints:@[
+        [page.topAnchor constraintEqualToAnchor:self.view.topAnchor], [page.bottomAnchor constraintEqualToAnchor:self.view.bottomAnchor],
+        [page.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor], [page.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor],
+    ]];
+    [self viewDidLayout];
+    [self.web load];
+    [self serverChanged];
+}
+
+- (void)viewDidLayout {
+    [super viewDidLayout];
+    NSEdgeInsets safe = self.view.safeAreaInsets;
+    [self.web coverLeft:safe.left top:safe.top];
+}
+
+- (void)viewWillAppear {
+    [super viewWillAppear];
+    self.visits++;
+}
+
+- (void)viewDidDisappear {
+    [super viewDidDisappear];
+    NSUInteger now = ++self.visits;
+    later(kDropAfter, ^{
+        if (now != self.visits) return;
+        [self.web drop];
+        self.web = nil;
+    });
+}
+
+- (void)serverChanged {
+    [self.message removeFromSuperview];
+    self.message = nil;
+    self.web.view.hidden = g_server_problem.length > 0;
+    if (!g_server_problem.length || !self.viewLoaded) return;
+    self.message = message_view(@"exclamationmark.triangle", @"Easel’s server did not start", g_server_problem, nil);
+    [self.view addSubview:self.message];
+    [NSLayoutConstraint activateConstraints:@[
+        [self.message.centerXAnchor constraintEqualToAnchor:self.view.safeAreaLayoutGuide.centerXAnchor],
+        [self.message.centerYAnchor constraintEqualToAnchor:self.view.safeAreaLayoutGuide.centerYAnchor],
+    ]];
+}
+@end
+
+// ---- the picture page
+
+static EaselPage *g_render;
+
+// Opens the hidden page. Its window is ordered in, because WebKit stops painting a page whose
+// window is not, but it is fully clear, far off every screen, and takes neither clicks nor focus.
+void easel_render(void) {
+    g_render = [[EaselPage alloc] initWithPath:@"/render"];
+    NSPanel *w = [[NSPanel alloc] initWithContentRect:(NSRect){{-30000, -30000}, kRenderSize}
+        styleMask:NSWindowStyleMaskBorderless | NSWindowStyleMaskNonactivatingPanel backing:NSBackingStoreBuffered defer:NO];
+    w.releasedWhenClosed = NO;
+    w.hidesOnDeactivate = NO;
+    w.alphaValue = 0;
+    w.ignoresMouseEvents = YES;
+    w.excludedFromWindowsMenu = YES;
+    w.tabbingMode = NSWindowTabbingModeDisallowed;
+    w.animationBehavior = NSWindowAnimationBehaviorNone;
+    w.collectionBehavior = NSWindowCollectionBehaviorStationary | NSWindowCollectionBehaviorIgnoresCycle | NSWindowCollectionBehaviorCanJoinAllSpaces;
+    w.contentView = g_render.view;
+    g_render.hidden = w;
+    if ([g_render.view respondsToSelector:@selector(_setOverrideDeviceScaleFactor:)]) [g_render.view _setOverrideDeviceScaleFactor:kShotScale];
+    if ([g_render.view respondsToSelector:@selector(_setWindowOcclusionDetectionEnabled:)]) [g_render.view _setWindowOcclusionDetectionEnabled:NO];
+    [w orderBack:nil];
+    [g_render load];
+}

@@ -4,7 +4,6 @@
 // Events are posted to NSApp's own queue, so they take the same way through Blood's event pump as
 // real ones. Each line written to $EASEL_DRIVE is a command; answers go to stderr.
 #import <AppKit/AppKit.h>
-#import <QuartzCore/QuartzCore.h>
 #import <WebKit/WebKit.h>
 #import <objc/runtime.h>
 #include <dlfcn.h>
@@ -19,8 +18,9 @@
 @property (nonatomic, readonly) pid_t _networkProcessIdentifier;
 @end
 
+// The tab on screen.
 static NSWindow *window(void) {
-    for (NSWindow *w in NSApp.windows) if (w.styleMask & NSWindowStyleMaskTitled) return w;
+    for (NSWindow *w in NSApp.windows) if ((w.styleMask & NSWindowStyleMaskTitled) && w.visible && (!w.tabGroup || w.tabGroup.selectedWindow == w)) return w;
     return nil;
 }
 
@@ -32,7 +32,7 @@ static void find_web(NSView *v, NSMutableArray *out) {
 static WKWebView *web(int which) {
     NSMutableArray *all = [NSMutableArray new];
     for (NSWindow *w in NSApp.windows) {
-        if (((w.styleMask & NSWindowStyleMaskTitled) != 0) == (which == 0)) find_web(w.contentView.superview ?: w.contentView, all);
+        if (which == 0 ? w == window() : (w.styleMask & NSWindowStyleMaskTitled) == 0) find_web(w.contentView.superview ?: w.contentView, all);
     }
     return all.firstObject;
 }
@@ -61,6 +61,7 @@ static void key(NSString *chars, int code, NSEventModifierFlags mods) {
 @end
 @implementation NSWindow (Driver)
 - (BOOL)driver_isKeyWindow { return self == window(); }
+- (BOOL)driver_looksActive { return YES; }
 @end
 @interface NSApplication (Driver)
 @end
@@ -133,6 +134,13 @@ static void run(NSString *line) {
     if ([what isEqual:@"shot"]) shot(arg(1));
     else if ([what isEqual:@"key-window"]) {
         swap(NSWindow.class, @selector(isKeyWindow), @selector(driver_isKeyWindow));
+        swap(NSWindow.class, @selector(isMainWindow), @selector(driver_isKeyWindow));
+        // How AppKit asks whether to draw a window as the active one.
+        for (NSString *name in @[ @"_hasActiveAppearance", @"_hasKeyAppearance", @"_hasMainAppearance" ]) {
+            Method real = class_getInstanceMethod(NSWindow.class, NSSelectorFromString(name));
+            if (real) method_setImplementation(real, class_getMethodImplementation(NSWindow.class, @selector(driver_looksActive)));
+        }
+        swap(NSApplication.class, @selector(mainWindow), @selector(driver_keyWindow));
         swap(NSApplication.class, @selector(isActive), @selector(driver_isActive));
         swap(NSApplication.class, @selector(keyWindow), @selector(driver_keyWindow));
         trace(@selector(mouseDown:));
@@ -144,6 +152,9 @@ static void run(NSString *line) {
         // Behind other windows the page counts as hidden and takes no mouse.
         [web(0) _setWindowOcclusionDetectionEnabled:NO];
         [NSNotificationCenter.defaultCenter postNotificationName:NSWindowDidBecomeKeyNotification object:window()];
+        [NSNotificationCenter.defaultCenter postNotificationName:NSWindowDidBecomeMainNotification object:window()];
+        [NSNotificationCenter.defaultCenter postNotificationName:NSApplicationDidBecomeActiveNotification object:NSApp];
+        for (NSWindow *w in NSApp.windows) [w.contentView.superview setNeedsDisplay:YES];
     } else if ([what isEqual:@"move"]) mouse(NSEventTypeMouseMoved, x, y, 0);
     else if ([what isEqual:@"click"]) {
         mouse(NSEventTypeMouseMoved, x, y, 0);
@@ -169,13 +180,6 @@ static void run(NSString *line) {
         [window() setFrame:NSMakeRect(f.origin.x, NSMaxY(f) - y, x, y) display:YES];
     } else if ([what isEqual:@"pos"]) {
         [window() setFrameOrigin:NSMakePoint(x, y)];
-    } else if ([what isEqual:@"drawables"]) {
-        for (NSView *v in window().contentView.subviews) {
-            if ([v.layer isKindOfClass:CAMetalLayer.class]) ((CAMetalLayer *)v.layer).maximumDrawableCount = arg(1).intValue;
-        }
-    } else if ([what isEqual:@"look"]) {
-        NSApp.appearance = [arg(1) isEqual:@"system"] ? nil
-            : [NSAppearance appearanceNamed:[arg(1) isEqual:@"dark"] ? NSAppearanceNameDarkAqua : NSAppearanceNameAqua];
     } else if ([what isEqual:@"js"] || [what isEqual:@"js2"]) {
         NSString *js = [line substringFromIndex:what.length + 1];
         [web([what isEqual:@"js2"]) evaluateJavaScript:js completionHandler:^(id r, NSError *e) {
@@ -187,7 +191,16 @@ static void run(NSString *line) {
         fprintf(stderr, "info hit %s visible %d occluded %d\n", NSStringFromClass([cv.superview hitTest:mid].class).UTF8String, window().visible,
                 (window().occlusionState & NSWindowOcclusionStateVisible) == 0);
         fprintf(stderr, "info window %s active %d first %s page %s\n", NSStringFromRect(window().frame).UTF8String, NSApp.active,
-                NSStringFromClass(window().firstResponder.class).UTF8String, NSStringFromRect(web(0).superview.frame).UTF8String);
+                NSStringFromClass(window().firstResponder.class).UTF8String, NSStringFromRect([web(0) convertRect:web(0).bounds toView:nil]).UTF8String);
+        fprintf(stderr, "info title %s | %s\n", window().title.UTF8String, window().subtitle.UTF8String);
+        for (NSToolbarItem *item in window().toolbar.items) {
+            if ([item.view isKindOfClass:NSSegmentedControl.class]) {
+                NSSegmentedControl *c = (NSSegmentedControl *)item.view;
+                NSMutableString *tabs = [NSMutableString new];
+                for (NSInteger i = 0; i < c.segmentCount; i++) [tabs appendFormat:@" [%@ %.0f]%s", [c labelForSegment:i], [c widthForSegment:i], [c isSelectedForSegment:i] ? "*" : ""];
+                fprintf(stderr, "info tabs%s shown %d at %s\n", tabs.UTF8String, item.visible, NSStringFromRect([c convertRect:c.bounds toView:nil]).UTF8String);
+            }
+        }
     } else if ([what isEqual:@"pids"]) {
         WKWebView *any = web(0) ?: web(1);
         fprintf(stderr, "pids app %d canvas %d render %d gpu %d network %d\n", getpid(), web(0)._webProcessIdentifier, web(1)._webProcessIdentifier,

@@ -8,6 +8,14 @@ pub struct Args {
     command: Command
 }
 
+/// A frame drawn from a real component, and what the person reads above it.
+@derive(cli.Command)
+pub struct Look {
+    @cli.Command(value_name: "JSON", help: "props to set instead of the made-up ones, such as '{\"title\": \"Hi\"}'") props: Option<str>
+    @cli.Command(value_name: "N", help: "another number makes up other props") seed: Option<u64>
+    @cli.Command(value_name: "TEXT", help: "shown in place of the frame's name") label: Option<str>
+}
+
 /// Where a frame goes.
 @derive(cli.Command)
 pub struct Placement {
@@ -36,31 +44,48 @@ pub enum Command {
         place: Placement
         @cli.Command(value_name: "SIZE", help: "phone, tablet, desktop, a width, or WxH (default: 480, as high as the content)") size: Option<str>
         @cli.Command(help: "dark (default) or light") theme: Option<easel.core.Theme>
-        @cli.Command(value_name: "FRAME", help: "start from this frame's file, size and theme") copy: Option<str>
+        @cli.Command(value_name: "FRAME", conflicts: "component", help: "start from this frame's file or component, size and theme") copy: Option<str>
+        @cli.Command(value_name: "FILE[#EXPORT]", help: "draw this component with made-up props, with no file to write") component: Option<str>
+        look: Look
+        @cli.Command(value_name: "TITLE", help: "put the section in this group, such as a feature") group: Option<str>
+        @cli.Command(value_name: "TEXT", help: "a line beside the section's title") note: Option<str>
     }
     @cli.Command(help: "Move a frame")
     Move {
         @cli.Command(positional: true) frame: str
         place: Placement
     }
-    @cli.Command(help: "Change a frame's size or theme")
+    @cli.Command(help: "Change a frame's size, theme, label or props")
     Set {
         @cli.Command(positional: true) frame: str
         @cli.Command(value_name: "SIZE", help: "phone, tablet, desktop, a width, or WxH") size: Option<str>
         @cli.Command(help: "dark or light") theme: Option<easel.core.Theme>
+        look: Look
     }
-    @cli.Command(help: "Rename a section")
-    RenameSection {
-        @cli.Command(positional: true) from: str
-        @cli.Command(positional: true) to: str
+    @cli.Command(help: "Rename, describe, group or move a section")
+    Section {
+        @cli.Command(positional: true) title: str
+        @cli.Command(value_name: "TITLE", help: "its new title") rename: Option<str>
+        @cli.Command(value_name: "TEXT", help: "a line beside its title; \"\" removes it") note: Option<str>
+        @cli.Command(value_name: "TITLE", help: "the group it belongs to; \"\" takes it out") group: Option<str>
+        @cli.Command(conflicts: "after", help: "put it first") first: bool
+        @cli.Command(value_name: "TITLE", help: "put it after this section") after: Option<str>
+    }
+    @cli.Command(help: "Put every component of a folder on one canvas, or bring that canvas up to date")
+    Catalog {
+        @cli.Command(positional: true, help: "such as src/features/todo (default: everything)") folder: Option<str>
+        @cli.Command(value_name: "N", default: "4", help: "made-up looks for each component") variations: u64
+        @cli.Command(value_name: "TITLE", help: "the project's title (default: from the folder)") title: Option<str>
+        @cli.Command(help: "print every change and skipped file as JSON") json: bool
     }
     @cli.Command(help: "Remove a frame and delete its file")
     Rm { @cli.Command(positional: true) frame: str }
     @cli.Command(help: "Print what is where on the canvas")
-    Layout
+    Layout { @cli.Command(value_name: "TITLE", help: "every frame of this section") section: Option<str> }
     @cli.Command(help: "Take pictures and print their paths, of every frame unless named")
     Shot {
         @cli.Command(positional: true) frame: Vec<str>
+        @cli.Command(value_name: "TITLE", help: "every frame of this section") section: Option<str>
         @cli.Command(help: "print JSON") json: bool
     }
     @cli.Command(help: "Wait, as long as it takes, for the next comments and print them")

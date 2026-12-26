@@ -22,6 +22,8 @@ export type Adapter = {
   providers: string;
   /** Replaces `process.env.X`, so the code reads values that make sense here. */
   env: Record<string, string>;
+  /** The API's OpenAPI file, for made-up answers. null when there is none. */
+  openapi(root: string): string | null;
   /** The path the API lives under, so sample data can leave it out. */
   apiPrefix: string;
 };

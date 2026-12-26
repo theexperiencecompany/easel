@@ -4,10 +4,10 @@ import type { Comment } from "./layout.ts";
 const SHOWN = 3;
 const STATE = { draft: "Not sent yet", sent: "Waiting for an agent", taken: "The agent has it", done: "Done" } as const;
 
-type Props = { project: string; frame: string; comments: Comment[]; box: RefObject<HTMLFormElement | null>; onClose(): void };
+type Props = { project: string; frame: string; label: string; comments: Comment[]; box: RefObject<HTMLFormElement | null>; onClose(): void };
 
 /** Under the design that was clicked: what was said about it, and a field that sends straight to the agent. */
-export function CommentBox({ project, frame, comments, box, onClose }: Props) {
+export function CommentBox({ project, frame, label, comments, box, onClose }: Props) {
   const field = useRef<HTMLTextAreaElement>(null);
   const [text, setText] = useState("");
   const [failed, setFailed] = useState(false);
@@ -47,7 +47,7 @@ export function CommentBox({ project, frame, comments, box, onClose }: Props) {
         </ul>
       )}
       <div>
-        <textarea ref={field} rows={1} value={text} placeholder={`Comment on ${frame}`} aria-label={`Comment on ${frame}`} onChange={(event) => setText(event.target.value)} onKeyDown={press} />
+        <textarea ref={field} rows={1} value={text} placeholder={`Comment on ${label}`} aria-label={`Comment on ${label}`} onChange={(event) => setText(event.target.value)} onKeyDown={press} />
         <button type="submit" disabled={!text.trim()} aria-label="Send to the agent" title="Send to the agent (Return)">
           <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="M8 13V3.5M3.8 7.4 8 3.2l4.2 4.2" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" /></svg>
         </button>

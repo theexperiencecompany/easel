@@ -1,0 +1,184 @@
+/// Putting every component of a codebase on one canvas, and keeping it up to date without
+/// undoing what agents did to it.
+namespace easel.core
+
+/// What a catalog run did to the canvas, by frame name.
+@derive(std.Json)
+pub struct Merged {
+    pub added: Vec<str> = []
+    pub removed: Vec<str> = []
+    /// Frames left as an agent changed them.
+    pub kept: Vec<str> = []
+}
+
+/// The title of a catalog of `folder`, such as `Todo` or `Todo components`.
+pub fn catalog_title(folder: str) -> str {
+    if folder.is_empty() { return "All components" }
+    let parts = folder.split("/")
+    let last = parts[parts.len() - 1].replace("-", " ").replace("_", " ")
+    let name = if last == "components" && parts.len() > 1 { "${parts[parts.len() - 2].replace("-", " ")} components" } else { last }
+    let first = std.text.ascii_upper_str(name[..name.floor_char_boundary(1)].clone()).clone()
+    "$first${name[name.floor_char_boundary(1)..]}"
+}
+
+/// The project with this title in the worktree, made if it is not there.
+pub fn open_or_create(state: str, w: Worktree, title: str) -> Project needs { std.sys.Fs, std.sys.Clock } fails { Problem, std.sys.IoError, std.Malformed } {
+    let p = Project.at(w.root, slug_of(title))
+    if !slug_of(title).is_empty() && std.sys.Fs.exists(p.canvas())? {
+        p.register(state)?
+        return p
+    }
+    create(state, w, title)?
+}
+
+/// `<seed>-<hash>`: the variation this frame was made for, and how it looked then.
+priv fn mark(f: Frame, seed: u64) -> str {
+    let c = f.component.clone() ?? Component { file: "", name: "" }
+    let height = f.height ?? 0
+    let look = "${f.width} $height ${theme_name(f.theme)} ${c.seed} ${c.props} ${f.label}"
+    let out = "$seed-"
+    std.text.push_hex_u64(mut out, std.hash.xxh64(look, 0), 16)
+    out
+}
+
+priv fn is_under(file: str, folder: str) -> bool { folder.is_empty() || file == folder || file.starts_with("$folder/") }
+
+struct Made {
+    key: str
+    component: str
+    seed: u64
+    file: str
+    changed: bool
+}
+
+/// What the frame was made for, when a catalog run made it.
+priv fn made_for(f: Frame) -> Option<Made> {
+    let c = f.component?
+    let dash = f.made.find("-") ?? return .None
+    let seed = std.num.parse_u64(f.made[..dash].clone()) ?? return .None
+    let component = "${c.file}#${c.name}"
+    .Some(Made { key: "$component#$seed", component, seed, file: c.file.clone(), changed: mark(f, seed) != f.made })
+}
+
+/// Brings the canvas in line with `catalog`, the components under `folder`. Frames nobody
+/// touched are renewed, changed ones stay as they are, and frames of components that are gone go.
+pub fn Layout.merge(mut l: Layout, catalog: Catalog, folder: str) -> Merged {
+    let out = Merged {}
+    let looks: Map<str, Frame> = Map.new()
+    let components: Set<str> = Set.new()
+    for f in catalog.components {
+        let component = "${f.file}#${f.symbol}"
+        for v in f.variations { looks.insert("$component#${v.seed}", frame_for(f, v)) }
+        let _ = components.insert(component)
+    }
+
+    let there: Set<str> = Set.new()
+    let frames: Map<str, Frame> = Map.new()
+    let before = std.mem.replace(mut l.frames, Map.new())
+    for (name, f) in move before.into_entries() {
+        let .Some(made) = made_for(f) else {
+            frames.insert(name, f)
+            continue
+        }
+        let look = looks.lookup(made.key)
+        let gone = !components.contains(made.component) || look.is_none() && !made.changed
+        if gone && is_under(made.file, folder) {
+            out.removed.push(name)
+            continue
+        }
+        let _ = there.insert(made.key)
+        if made.changed {
+            out.kept.push(name.clone())
+            frames.insert(name, f)
+        } else {
+            let renewed = look ?? f.clone()
+            renewed.rest = f.rest.clone()
+            frames.insert(name, renewed)
+        }
+    }
+    l.frames = move frames
+    if !out.removed.is_empty() { l.drop_missing() }
+
+    let home: Map<str, u64> = Map.new()
+    let titles: Set<str> = Set.new()
+    for i in 0..l.sections.len() {
+        let _ = titles.insert(l.sections[i].title.clone())
+        for c in l.sections[i].columns {
+            for name in c {
+                if l.frames.get_view(name) is .Some(f) && made_for(f) is .Some(made) && !home.contains(made.component) { home.insert(made.component, i) }
+            }
+        }
+    }
+    for f in catalog.components {
+        let component = "${f.file}#${f.symbol}"
+        for i in 0..f.variations.len() {
+            let v = f.variations[i]
+            if !there.insert("$component#${v.seed}") { continue }
+            let name = l.free_name(f, i + 1)
+            l.frames.insert(name.clone(), frame_for(f, v))
+            let at = home.lookup(component) ?? {
+                let title = free_title(titles, f)
+                let _ = titles.insert(title.clone())
+                l.sections.push(Section { title, group: f.group.clone(), columns: [] })
+                home.insert(component.clone(), l.sections.len() - 1)
+                l.sections.len() - 1
+            }
+            l.sections[at].columns.push([name.clone()])
+            out.added.push(name)
+        }
+    }
+    l.gather_groups()
+    out
+}
+
+priv fn frame_for(f: Found, v: Variation) -> Frame {
+    let frame = Frame {
+        width: f.width,
+        height: f.height,
+        theme: .Dark,
+        label: v.label.clone(),
+        component: .Some(Component { file: f.file.clone(), name: f.symbol.clone(), seed: v.seed }),
+    }
+    frame.made = mark(frame, v.seed)
+    frame
+}
+
+/// Takes frames that are not in `frames` any more out of their columns.
+priv fn Layout.drop_missing(mut l: Layout) {
+    let sections: Vec<Section> = []
+    for s in std.mem.take(mut l.sections) {
+        let columns: Vec<Vec<str>> = []
+        for c in s.columns {
+            let left: Vec<str> = [name.clone() for name in c if l.frames.contains(name)]
+            if !left.is_empty() { columns.push(left) }
+        }
+        if !columns.is_empty() { sections.push(Section { title: s.title.clone(), group: s.group.clone(), note: s.note.clone(), columns, rest: s.rest.clone() }) }
+    }
+    l.sections = move sections
+}
+
+priv fn Layout.free_name(l: Layout, f: Found, number: u64) -> str {
+    let base = kebab(f.name)
+    if base.is_empty() { base = "component" }
+    let group = kebab(f.group)
+    let name = "$base-$number"
+    if l.frames.contains(name) && !group.is_empty() { name = "$group-$base-$number" }
+    let again: u64 = 2
+    while l.frames.contains(name) {
+        name = "$base-$number-$again"
+        again += 1
+    }
+    name
+}
+
+/// Section titles are how agents name sections, so each is used once.
+priv fn free_title(titles: Set<str>, f: Found) -> str {
+    let title = f.name.clone()
+    if titles.contains(title) && !f.group.is_empty() { title = "${f.name} (${f.group})" }
+    let again: u64 = 2
+    while titles.contains(title) {
+        title = "${f.name} $again"
+        again += 1
+    }
+    title
+}

@@ -33,6 +33,7 @@ const PICTURE = `data:image/svg+xml,${encodeURIComponent('<svg xmlns="http://www
 const NOW = Date.UTC(2026, 11, 27, 9, 30);
 const HOUR = 3_600_000;
 const DEEPEST = 7;
+const MOST_VARIATIONS = 8;
 
 /** The same seed always gives the same numbers. */
 export function randomFrom(text: string): () => number {
@@ -54,6 +55,12 @@ function choices(fields: Fields): [string, (string | number | boolean | null)[]]
     if (schema.kind === "boolean" && /^(is|has|show|can|should)|ed$|ing$|^(open|active|selected|loading|compact)$/.test(name)) return [[name, [false, true]]];
     return schema.kind === "literal" && schema.values.length > 1 ? [[name, schema.values]] : [];
   });
+}
+
+/** How many variations show something new: enough for every value of the longest choice, and one for a component without props. */
+export function countVariations(fields: Fields, wanted: number): number {
+  if (Object.values(fields).every(({ schema }) => schema.kind === "function" || schema.kind === "nothing")) return 1;
+  return Math.max(wanted, Math.min(MOST_VARIATIONS, ...[Math.max(0, ...choices(fields).map(([, values]) => values.length))]));
 }
 
 /** What one variation shows, in a few words: `long text, status: done`. */

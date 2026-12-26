@@ -8,14 +8,16 @@ import { setFlagsFromString } from "node:v8";
 import { runInNewContext } from "node:vm";
 import type { Annotation } from "agentation";
 import { Comments } from "./comments.ts";
+import { makeCatalog } from "./catalog.ts";
 import { Hub, isOwnPage } from "./events.ts";
+import { Freshness } from "./freshness.ts";
 import { HOME, ORIGIN, PORT } from "./paths.ts";
 import { COVER, Pictures, RENDERER } from "./pictures.ts";
-import { changedAt, designFile, getProject, type Project, pictureFile, readCanvas, readPicture, UserError, watchProject } from "./projects.ts";
+import { changedAt, getProject, type Project, pictureFile, readCanvas, readPicture, sourceFile, UserError, watchProject } from "./projects.ts";
 import { sampleAnswer } from "./sample.ts";
 import { type Compiled, originalSource } from "./source.ts";
 import { Libraries } from "./libraries.ts";
-import { frameEntry, framePage, type Workspace, Workspaces } from "./workspace.ts";
+import { frameEntry, framePage, GALLERY, type Workspace, Workspaces } from "./workspace.ts";
 
 // Compiling makes a lot of short-lived text. A small young heap returns it sooner, at no measured cost in speed.
 setFlagsFromString("--max-semi-space-size=4");
@@ -24,18 +26,20 @@ const collectGarbage = runInNewContext("gc") as () => void;
 
 const WAIT_MS = 50_000;
 const QUIET_MS = 3000;
-const PICTURE_DELAY_MS = 1200;
+const COVER_DELAY_MS = 1500;
 const EXIT_AFTER_IDLE_MS = 10 * 60_000;
 const PAGES = path.join(HOME, "canvas/dist");
 const TYPES: Record<string, string> = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".png": "image/png", ".jpg": "image/jpeg", ".woff2": "font/woff2", ".svg": "image/svg+xml", ".webp": "image/webp", ".avif": "image/avif", ".gif": "image/gif", ".jpeg": "image/jpeg", ".mp3": "audio/mpeg", ".mp4": "video/mp4" };
 
 const hub = new Hub();
-const pictures = new Pictures(hub);
-const workspaces = new Workspaces(hub, designsChanged);
+const workspaces = new Workspaces(hub, filesReached);
+const pictures = new Pictures(hub, workspaces, pictureTaken);
 const comments = new Map<string, Comments>();
 /** Calls a design made that its sample data does not answer, by project then frame. */
 const missing = new Map<string, Map<string, Set<string>>>();
-const pictureTimers = new Map<string, NodeJS.Timeout>();
+const coverTimers = new Map<string, NodeJS.Timeout>();
+const freshness = new Map<string, Freshness>();
+const openCanvases = new Set<string>();
 let lastRequest = Date.now();
 let quiet: NodeJS.Timeout | undefined;
 
@@ -80,7 +84,7 @@ async function api(req: IncomingMessage, res: ServerResponse, method: string, ar
   const project = getProject(id);
   switch (`${method} ${action}`) {
     case "GET canvas": return json(res, 200, canvasState(project));
-    case "GET why": return json(res, 200, { error: await open(project).compiler.problem(designFile(project, rest[0] ?? "")) });
+    case "GET why": return json(res, 200, { error: await open(project).compiler.problem(sourceFile(project, rest[0] ?? "", readCanvas(project).frames[rest[0] ?? ""])) });
     case "GET comments": return json(res, 200, commentsOf(project).list());
     case "GET wait": return wait(res, project);
     case "POST say": {
@@ -88,6 +92,13 @@ async function api(req: IncomingMessage, res: ServerResponse, method: string, ar
       if (!readCanvas(project).frames[name] || !text?.trim()) throw new UserError(400, "A comment needs a design and some text");
       commentsOf(project).say(name, text.trim());
       return json(res, 200, { ok: true });
+    }
+    case "POST view":
+      pictures.want(project, ((await body(req)) as { frames: string[] }).frames);
+      return json(res, 200, { ok: true });
+    case "POST catalog": {
+      const { folder = ".", variations = 4 } = (await body(req)) as { folder?: string; variations?: number };
+      return json(res, 200, await makeCatalog(open(project), folder, variations));
     }
     case "POST send":
       commentsOf(project).send();
@@ -132,16 +143,22 @@ function canvasState(project: Project) {
     const picture = readPicture(project, name);
     return picture ? [[name, picture] as const] : [];
   });
-  return { id: project.id, ...canvas, pictures: Object.fromEntries(pictures), waiting: commentsOf(project).waiting, comments: commentsOf(project).list(), missing: missingOf(project) };
+  return { id: project.id, ...canvas, pictures: Object.fromEntries(pictures), stale: freshnessOf(project).stale(canvas), waiting: commentsOf(project).waiting, comments: commentsOf(project).list(), missing: missingOf(project) };
+}
+
+function freshnessOf(project: Project): Freshness {
+  let known = freshness.get(project.id);
+  if (!known) freshness.set(project.id, (known = new Freshness(project)));
+  return known;
 }
 
 const missingOf = (project: Project) => Object.fromEntries([...(missing.get(project.id) ?? [])].map(([name, calls]) => [name, [...calls]]));
 
 async function frame(res: ServerResponse, project: Project, name: string, theme: string) {
-  if (!existsSync(designFile(project, name))) throw new UserError(404, `No design ${name}.tsx in ${project.dir}`);
+  if (name !== GALLERY && !existsSync(sourceFile(project, name, readCanvas(project).frames[name]))) throw new UserError(404, `No design ${name}.tsx in ${project.dir}`);
   missing.get(project.id)?.delete(name);
   res.writeHead(200, { "content-type": "text/html", "cache-control": "no-store" });
-  res.end(await framePage(open(project), project, name, theme, readCanvas(project).frames[name]?.height === null));
+  res.end(await framePage(open(project), project, name, theme));
 }
 
 /** Everything a design's page loads: `f` is a file as code, `a` a file as it is, `lib` a package, `public` the app's public folder. */
@@ -196,8 +213,12 @@ async function data(req: IncomingMessage, res: ServerResponse, project: Project,
   const answer = await sampleAnswer(project.dir, method, inner, method === "GET" ? null : await body(req));
   if (answer !== undefined) return json(res, 200, answer);
 
-  const call = `${method} ${inner.pathname}`;
   const name = new URL(req.headers.referer ?? ORIGIN).pathname.split("/")[3];
+  const seed = readCanvas(project).frames[name ?? ""]?.component?.seed ?? 0;
+  const made = open(project).answers?.make(method, inner.pathname, seed);
+  if (made !== undefined) return json(res, 200, made);
+
+  const call = `${method} ${inner.pathname}`;
   if (name) {
     const frames = missing.get(project.id) ?? new Map<string, Set<string>>();
     missing.set(project.id, frames.set(name, (frames.get(name) ?? new Set()).add(call)));
@@ -239,69 +260,56 @@ async function shot(req: IncomingMessage, res: ServerResponse, project: Project)
   if (unknown) throw new UserError(404, `No frame ${unknown}. Run: easel layout`);
   const taken = [];
   for (const name of asked.length > 0 ? asked : Object.keys(frames)) {
-    const error = await takePicture(project, name);
+    const error = await pictures.take(project, name);
     taken.push({ frame: name, path: pictureFile(project, name), error, notes: [...(missing.get(project.id)?.get(name) ?? [])].map((call) => `No sample data for ${call}`) });
   }
-  coverSoon(project);
   json(res, 200, taken);
 }
 
-async function takePicture(project: Project, name: string): Promise<string | null> {
-  const error = await pictures.take(project, name);
+function pictureTaken(project: Project, name: string, error: string | null) {
+  if (error || name === COVER) return;
+  const canvas = readCanvas(project);
+  const frame = canvas.frames[name];
   const picture = readPicture(project, name);
-  if (picture) hub.send(project.id, { type: "picture", frame: name, picture });
-  return error;
+  if (!frame || !picture) return;
+  freshnessOf(project).took(name, frame, open(project).compiler.parts(sourceFile(project, name, frame)));
+  hub.send(project.id, { type: "picture", frame: name, picture });
+  coverSoon(project);
 }
 
+/** The home page's picture of a project, once its canvas has stopped changing. */
 function coverSoon(project: Project) {
-  later(`${project.id}/${COVER}`, () => pictures.take(project, COVER));
+  clearTimeout(coverTimers.get(project.id));
+  coverTimers.set(project.id, setTimeout(() => {
+    coverTimers.delete(project.id);
+    if (hub.has(RENDERER)) pictures.take(project, COVER).catch((error: unknown) => console.error(project.id, error));
+  }, COVER_DELAY_MS));
 }
 
-function later(key: string, work: () => Promise<unknown>) {
-  clearTimeout(pictureTimers.get(key));
-  pictureTimers.set(key, setTimeout(() => {
-    pictureTimers.delete(key);
-    if (hub.has(RENDERER)) work().catch((error: unknown) => console.error(key, error));
-  }, PICTURE_DELAY_MS));
-}
-
-/** Someone saved a file: retake the pictures of the designs that use it, for projects open in the app. */
-function designsChanged(root: string, files: string[]) {
+/** Files were saved: tell the open canvases which of their pictures are old now. They ask for the ones in view. */
+function filesReached(root: string, files: string[]) {
+  const reached = new Set(files);
   for (const id of openCanvases) {
     const project = getProject(id);
     if (project.root !== root) continue;
-    for (const design of files) {
-      if (path.dirname(design) !== project.dir) continue;
-      const name = path.basename(design, ".tsx");
-      if (readCanvas(project).frames[name]) later(`${id}/${name}`, () => takePicture(project, name));
-    }
-    coverSoon(project);
+    const stale = Object.entries(readCanvas(project).frames).filter(([name, frame]) => reached.has(sourceFile(project, name, frame))).map(([name]) => name);
+    if (stale.length > 0) hub.send(id, { type: "stale", frames: stale });
   }
 }
-
-const openCanvases = new Set<string>();
 
 function watchCanvas(project: Project): () => void {
   openCanvases.add(project.id);
   const stop = watchProject(project, (name) => {
-    if (name === "canvas.json") {
-      if (!existsSync(path.join(project.dir, name))) return;
-      hub.send(project.id, { type: "canvas", canvas: canvasState(project) });
-      refreshPictures(project);
-    } else if (name === "data.ts") hub.send(project.id, { type: "data" });
+    if (name === "canvas.json" && existsSync(path.join(project.dir, name))) hub.send(project.id, { type: "canvas", canvas: canvasState(project) });
+    else if (name === "data.ts") hub.send(project.id, { type: "data" });
   });
-  refreshPictures(project);
+  if (changedAt(pictureFile(project, COVER)) < changedAt(path.join(project.dir, "canvas.json"))) coverSoon(project);
   return () => {
     stop();
-    if (!hub.has(project.id)) openCanvases.delete(project.id);
+    if (hub.has(project.id)) return;
+    openCanvases.delete(project.id);
+    pictures.want(project, []);
   };
-}
-
-/** Pictures are missing or older than their design. */
-function refreshPictures(project: Project) {
-  const old = Object.keys(readCanvas(project).frames).filter((name) => changedAt(pictureFile(project, name)) < changedAt(designFile(project, name)));
-  for (const name of old) later(`${project.id}/${name}`, () => takePicture(project, name));
-  if (old.length > 0 || changedAt(pictureFile(project, COVER)) < changedAt(path.join(project.dir, "canvas.json"))) coverSoon(project);
 }
 
 /** The part of Agentation's sync protocol its toolbar uses. Every project is one session. */

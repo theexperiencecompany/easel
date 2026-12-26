@@ -12,6 +12,13 @@ A person looks, tries them and comments. You write the files and fix what they s
      easel add v2 --after v1 --copy v1     a variation, starting from v1's file
      easel add v2-phone --under v2 --size phone
      easel add empty error --section "States"
+   One section for each thing you compare, its variations inside, and --group for
+   the feature it belongs to. easel section renames, describes and moves them.
+   When only props change, use --component instead of writing a file:
+     easel add done --component src/TodoItem.tsx --props '{"completed": true}'
+     easel add a b c --component src/TodoItem.tsx     three made-up looks
+   Every component of a folder, or of the whole codebase, in one go:
+     easel catalog src/features/todo --variations 4
 3. Edit .easel/<project>/<frame>.tsx. Its default export is a component with no
    props. Import components exactly as the app does, and never redraw one that
    exists. Saving updates the canvas at once.
@@ -36,7 +43,7 @@ Lost your place? This prints every comment still open: easel comments
 Real data: frames get sample data. Describe it in .easel/<project>/data.ts, or
 use a running API with: easel api http://localhost:8000
 
-See where everything is: easel layout
+See where everything is: easel layout, or easel layout --section "States"
 Several projects in one worktree: add -p <project>, or set EASEL_PROJECT.
 Nothing in .easel/ is committed. Move a design you keep into the app yourself.
 

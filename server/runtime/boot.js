@@ -21,6 +21,24 @@
   };
   for (const name of ["localStorage", "sessionStorage"]) Object.defineProperty(window, name, { value: storage(), configurable: true });
 
+  // Calls still on their way, so a picture is not taken of a loading state.
+  let calls = 0;
+  const { send } = XMLHttpRequest.prototype;
+  XMLHttpRequest.prototype.send = function (...body) {
+    calls++;
+    this.addEventListener("loadend", () => calls--, { once: true });
+    return send.apply(this, body);
+  };
+  const { fetch } = window;
+  window.fetch = async (...request) => {
+    calls++;
+    try {
+      return await fetch(...request);
+    } finally {
+      calls--;
+    }
+  };
+
   let failed = false;
   const show = (text) => {
     failed = true;
@@ -63,7 +81,7 @@
   listen();
 
   // "Settled" means it is safe to take a picture: fonts and images are in, and nothing has changed for a moment.
-  __EASEL__.settle = async () => {
+  __EASEL__.settle = async (quiet, more = () => ({})) => {
     let changedAt = performance.now();
     const changed = () => { changedAt = performance.now(); };
     const page = new MutationObserver(changed);
@@ -71,11 +89,13 @@
     const loads = new PerformanceObserver(changed);
     loads.observe({ type: "resource" });
     const deadline = performance.now() + 5000;
-    while (performance.now() < deadline && (performance.now() - changedAt < 300 || document.fonts.status !== "loaded" || [...document.images].some((image) => !image.complete && image.loading !== "lazy"))) {
-      await new Promise((resolve) => setTimeout(resolve, 50));
+    while (performance.now() < deadline && (performance.now() - changedAt < quiet || calls > 0 || document.fonts.status !== "loaded" || [...document.images].some((image) => !image.complete && image.loading !== "lazy"))) {
+      await new Promise((resolve) => setTimeout(resolve, 16));
+      // A picture shows where an entrance animation ends, not where it was.
+      if (performance.now() - changedAt > quiet / 2) for (const animation of document.getAnimations()) if (Number.isFinite(animation.effect?.getComputedTiming().endTime)) animation.finish();
     }
     page.disconnect();
     loads.disconnect();
-    if (!failed) tell({ type: "ready" });
+    if (!failed) tell({ type: "ready", ...more() });
   };
 })();

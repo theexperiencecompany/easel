@@ -1,34 +1,17 @@
-/// The Easel window: runs the event loop and does what the state asks for.
+/// The Mac app: hears what happened, decides, and tells the native side what to show.
 namespace easel.app
 
-const TITLE: str = "Easel"
-const NEWS_LINE: u64 = 512
-const CLOCK_SECONDS: i64 = 60
-/// A cover in pixels: a card on a 2x screen.
-const COVER_W: u32 = 560
-const COVER_H: u32 = 350
-/// Covers decoded between two frames, so a long Home page never stutters.
-const COVERS_AT_ONCE: u64 = 3
+const NEWS_LINE: u64 = 4096
 
-/// What was last passed on, so each change is passed on once.
-struct Told {
-    shown: str = ""
-    session: str = ""
-    dark: bool = false
-    covers: Vec<Cover> = []
-}
-
-struct Cover { id: str, at: i64, image: ui.ImageId }
-
-/// `Easel serve` starts the server and leaves. The window runs it as a child, so that waiting for
-/// the server never holds up a frame.
+/// `Easel serve` starts the server and leaves. The app runs it as a child, so that waiting for the
+/// server never holds up the window.
 pub fn main() -> u8 {
     provide { std.sys.Host } {
         let args = std.os.args()
         if args.len() > 0 && args[0] == "serve" {
             return provide { http.DnsLookup, http.ClientFetch(easel.core.LOCAL_HTTP) } { serve() }
         }
-        provide { ui.WindowHost, Native } { window() }
+        provide { Native } { app() }
     }
 }
 
@@ -40,128 +23,104 @@ priv fn serve() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.
     0
 }
 
-priv fn window() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Clock, ui.WindowHost, Native } {
+/// Runs until AppKit ends the process.
+priv fn app() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Clock, Native } {
     let dir = easel.core.state_dir()
-    let base = easel.core.base_url()
     let _ = try std.sys.Fs.make_dir_all("$dir/shots")
-    let s = State { news_fd: Native.news_fd(), dark: Native.dark() == 1 }
-    let told = Told {}
-    restore(mut s, dir)
-    told.session = std.json.encode(s.session())
+    Native.start(dir, easel.core.base_url())
+
+    let s = State {}
     refresh(mut s, dir)
+    s.restore(last_session(dir))
+    let _ = s.show(asked_for(dir))
+    show_tabs(s)
+    Native.window(if s.sidebar { 1 } else { 0 })
+    Native.render()
 
-    let r = ui.app.Runner.open<ui.app.Main, Msg>()
-    defer r.close()
-    let attached = false
-    while r.next(mut s,
-        { s, mut sh => shell(s, mut sh) },
-        { _, s, mut v =>
-            let left = draw(s, mut v)
-            Native.place(left, rest_left(s), TOP, GAP, if s.shows_canvas() { 1 } else { 0 })
-        },
-        { mut s, move m, mut cmds => update(mut s, move m, mut cmds) },
-    ) {
-        if !attached {
-            if Native.attach("$dir/shots") == 0 { continue }
-            attached = true
-            let _ = r.with_window(ui.app.MAIN) { mut w => let _ = w.set_glass(glass(s.dark)) }
-            told.dark = s.dark
-            Native.render("$base/render")
-        }
-        if s.news {
-            s.news = false
-            let line = Vec.filled<u8>(NEWS_LINE, 0)
-            loop {
-                let n = Native.next_news(mut line)
-                if n == 0 { break }
-                let text = std.text.from_utf8_lossy(line.view_of()[0..n])
-                if key_msg(text) is .Some(m) {
-                    let _ = r.send(mut s, ui.app.MAIN, m, { mut s, move m, mut cmds => update(mut s, move m, mut cmds) })
-                } else if text == "files" { refresh(mut s, dir) } else if text == "theme" { s.dark = Native.dark() == 1 } else { s.server_news(text) }
+    let saved = ""
+    let line = Vec.filled<u8>(NEWS_LINE, 0)
+    loop {
+        let n = Native.run(mut line)
+        if n == 0 { return 0 }
+        match s.hear(std.text.from_utf8_lossy(line.view_of()[0..n])) {
+            .Nothing => {}
+            .Refresh => {
+                refresh(mut s, dir)
+                let _ = s.show(asked_for(dir))
+                show_tabs(s)
             }
-            r.invalidate(ui.app.MAIN)
+            .Tabs => show_tabs(s)
+            .Reveal { dir } => Native.reveal(dir)
+            .ServerUp => Native.server_problem("")
+            .ServerFailed { why } => Native.server_problem(why)
+            .Quit => Native.quit()
         }
-        if s.drag {
-            s.drag = false
-            Native.drag_window()
-        }
-        if s.dark != told.dark {
-            told.dark = s.dark
-            let _ = r.with_window(ui.app.MAIN) { mut w => let _ = w.set_glass(glass(s.dark)) }
-        }
-        if !s.active.is_empty() && s.active != told.shown {
-            Native.show(base, s.active)
-        }
-        told.shown = s.active.clone()
         let session = std.json.encode(s.session())
-        if session != told.session {
+        if session != saved {
             let _ = try std.sys.Fs.write_atomic("$dir/app.json", session)
-            told.session = session
-        }
-        if covers(mut r, mut s, mut told, dir) {
-            r.invalidate(ui.app.MAIN)
-            r.wake_now()
+            saved = session
         }
     }
-    0
 }
 
-pub fn glass(dark: bool) -> ui.GlassKnobs {
-    ui.GlassKnobs { appearance: if dark { .Dark } else { .Light }, ..ui.GlassKnobs.glass(.Regular, 0.0) }
+priv fn show_tabs(s: State) needs { std.sys.Fs, Native } {
+    show_sections(s)
+    Native.tabs(std.text.join(s.tabs, "\n"), s.active)
 }
 
-pub fn shell(s: State, mut sh: ui.app.Shell<ui.app.Main, Msg>) {
-    sh.window_with(ui.app.MAIN, TITLE, ui.app.WindowSpec {
-        kind: .Standard {
-            initial_size: ui.app.Size.new(1280.0, 820.0)
-            min: .Some(ui.app.Size.new(720.0, 460.0))
-            toolbar: .Unified {}
-        }
-        theme: if s.dark { .Dark } else { .Light }
-    })
-    sh.fd(s.news_fd, .News)
-    if s.active.is_empty() { sh.every("clock", std.time.seconds(CLOCK_SECONDS), .Clock) }
+/// Lists what is on the canvas on screen under its project in the sidebar. An unreadable canvas
+/// lists nothing: its page says what is wrong.
+priv fn show_sections(s: State) needs { std.sys.Fs, Native } {
+    let .Some(i) = s.project(s.active) else { return }
+    Native.sections(s.active, section_lines(std.sys.Fs.read_text("${s.projects[i].dir}/canvas.json") ?? "{}") ?? "")
 }
 
-/// The tabs that were open last time.
-priv fn restore(mut s: State, dir: str) needs { std.sys.Fs } {
-    let text = std.sys.Fs.read_text("$dir/app.json") catch { _ => return }
-    let old = std.json.decode<Session>(text) catch { _ => return }
-    s.tabs = old.tabs
-    s.active = old.active
-    s.sidebar = old.sidebar
+priv fn last_session(dir: str) -> Session needs { std.sys.Fs } {
+    let text = std.sys.Fs.read_text("$dir/app.json") catch { _ => return Session {} }
+    std.json.decode<Session>(text) catch { _ => Session {} }
 }
 
-/// Reads the projects again, and the one `easel open` asked for.
-priv fn refresh(mut s: State, dir: str) needs { std.sys.Fs, std.sys.Clock, Native } {
-    s.now = std.sys.Clock.wall().ns / 1_000_000_000
-    s.problem = ""
-    let listed = easel.core.list(dir) catch {
-        easel.core.Problem { message, .. } => { s.problem = message; return },
-        std.sys.IoError { path, .. } => { s.problem = "$path cannot be read."; return },
-        std.Malformed { .. } => { s.problem = "A file in $dir is not text."; return },
-    }
-    let folders = dir.clone()
-    let rows: Vec<Row> = []
-    for p in listed {
-        let at = "${p.root}/.easel/${p.slug}"
-        folders.push("\n$at")
-        rows.push(Row { id: p.id.clone(), title: p.title.clone(), branch: p.branch.clone(), changed: p.changed, open: open_comments("$at/comments.json") })
-    }
-    Native.watch(folders)
-    s.take_projects(move rows)
-    let wanted = (std.sys.Fs.read_text("$dir/open") ?? "").trim()
-    if wanted.is_empty() { return }
+/// The project `easel open` asked for since the last look, or nothing.
+priv fn asked_for(dir: str) -> str needs { std.sys.Fs } {
+    let id = (std.sys.Fs.read_text("$dir/open") ?? "").trim()
     // Taken, so that asking for the same project again is news again.
-    let _ = try std.sys.Fs.remove("$dir/open")
-    if s.project(wanted).is_some() { s.show(wanted) }
+    if !id.is_empty() { let _ = try std.sys.Fs.remove("$dir/open") }
+    id
+}
+
+/// Reads the projects again and shows them.
+priv fn refresh(mut s: State, dir: str) needs { std.sys.Fs, std.sys.Clock, Native } {
+    s.problem = ""
+    try {
+        let rows: Vec<Row> = []
+        let folders = dir.clone()
+        for p in easel.core.list(dir)? {
+            let at = "${p.root}/.easel/${p.slug}"
+            folders.push("\n$at")
+            rows.push(Row {
+                id: p.id.clone(), title: p.title.clone(), branch: p.branch.clone(), dir: at, changed: p.changed
+                open: open_comments("$at/comments.json"), cover: written("$dir/shots/${p.id}/cover.m.jpg")
+            })
+        }
+        s.take_projects(move rows)
+        Native.watch(folders)
+    } catch {
+        easel.core.Problem { message, .. } => { s.problem = message },
+        std.sys.IoError { path, .. } => { s.problem = "$path cannot be read." },
+        std.Malformed { .. } => { s.problem = "A file in $dir is not text." },
+    }
+    Native.projects(s.lines(std.sys.Clock.wall().ns / 1_000_000_000), s.problem)
+}
+
+/// When the file was written, in nanoseconds, or 0 when it is not there.
+priv fn written(path: str) -> i64 needs { std.sys.Fs } {
+    let st = std.sys.Fs.stat(path) catch { _ => return 0 }
+    st.modified.ns
 }
 
 /// Comments nobody has dealt with. A file being replaced right now counts none until it is there.
 priv fn open_comments(path: str) -> u64 needs { std.sys.Fs } {
-    let text = std.sys.Fs.read_text(path) ?? ""
-    if text.is_empty() { return 0 }
-    count_open(text) ?? 0
+    count_open(std.sys.Fs.read_text(path) ?? "[]") ?? 0
 }
 
 pub fn count_open(text: str) -> u64 fails { std.json.Bad } {
@@ -173,51 +132,12 @@ pub fn count_open(text: str) -> u64 fails { std.json.Bad } {
     n
 }
 
-/// Keeps the pictures on Home the ones on disk, and none in memory while Home is not on screen.
-/// Answers whether to come back: it loads a few at a time.
-priv fn covers(mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: State, mut told: Told, dir: str) -> bool needs { std.sys.Fs, ui.WindowHost, Native } {
-    let home = s.active.is_empty()
-    let kept: Vec<Cover> = []
-    let stale: Vec<ui.ImageId> = []
-    for c in told.covers {
-        if home && s.project(c.id).is_some() { kept.push(Cover { id: c.id.clone(), at: c.at, image: c.image }) } else { stale.push(c.image) }
+/// A line for each section of a `canvas.json`: its group, or nothing, and its title.
+pub fn section_lines(text: str) -> str fails { std.json.Bad } {
+    let out = ""
+    let .Some(list) = std.json.Cursor.new(text).opt_field("sections")? else { return out }
+    while list.next_elem()? is .Some(one) {
+        out.push("${plain(one.opt_str("group")? ?? "")}\t${plain(one.str_or("title", "")?)}\n")
     }
-    let loaded: u64 = 0
-    if home {
-        for i in 0..s.projects.len() {
-            let id = s.projects[i].id.clone()
-            let path = "$dir/shots/$id/cover.m.jpg"
-            let at: i64 = if (try std.sys.Fs.stat(path)).ok() is .Some(st) { st.modified.ns } else { 0 }
-            let slot: Option<u64> = .None
-            for k in 0..kept.len() { if kept[k].id == id { slot = .Some(k) } }
-            if slot is .Some(k) {
-                s.projects[i].cover = kept[k].image
-                if kept[k].at == at { continue }
-            } else if at == 0 { continue }
-            if loaded == COVERS_AT_ONCE { continue }
-            loaded += 1
-            let image = upload(mut r, path)
-            s.projects[i].cover = image
-            if slot is .Some(k) {
-                stale.push(kept[k].image)
-                kept[k].image = image
-                kept[k].at = at
-            } else { kept.push(Cover { id, at, image }) }
-        }
-    }
-    if !stale.is_empty() {
-        let _ = r.with_window(ui.app.MAIN) { mut w =>
-            for image in stale { if !image.is_none() { w.release_image(image) } }
-        }
-    }
-    told.covers = move kept
-    loaded > 0
-}
-
-priv fn upload(mut r: ui.app.Runner<ui.app.Main, Msg>, path: str) -> ui.ImageId needs { ui.WindowHost, Native } {
-    let px = Vec.filled<u8>(COVER_W.to_u64() * COVER_H.to_u64() * 4, 0)
-    if Native.picture(path, COVER_W, COVER_H, mut px) == 0 { return ui.ImageId.none() }
-    let image = ui.ImageId.none()
-    let _ = r.with_window(ui.app.MAIN) { mut w => image = w.upload_image(px, COVER_W.to_u64(), COVER_H.to_u64()) }
-    image
+    out
 }

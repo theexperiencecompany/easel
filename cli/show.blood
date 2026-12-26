@@ -1,13 +1,20 @@
 /// How comments and pictures read as text.
 namespace easel.cli
 
+/// Where to fix a frame: its own file, or the component it draws.
+priv fn source_of(p: easel.core.Project, l: easel.core.Layout, frame: str) -> str {
+    let f = l.frames.lookup(frame) ?? return "(no longer on the canvas)"
+    if f.component is .Some(c) { return "${c.file}#${c.name}" }
+    ".easel/${p.slug}/$frame.tsx"
+}
+
 /// Comments under the frame they are about, those on the whole canvas last.
-pub fn comments_text(p: easel.core.Project, all: Vec<easel.core.Comment>) -> str {
+pub fn comments_text(p: easel.core.Project, l: easel.core.Layout, all: Vec<easel.core.Comment>) -> str {
     let out = ""
     let frames: Vec<str> = []
     for c in all { if c.frame is .Some(f) && !frames.contains(f) { frames.push(f.clone()) } }
     for f in frames {
-        out.push("$f  .easel/${p.slug}/$f.tsx\n")
+        out.push("$f  ${source_of(p, l, f)}\n")
         for c in all { if c.frame == .Some(f.clone()) { push_comment(mut out, c) } }
     }
     if all.any({ c => c.frame.is_none() }) {
@@ -32,12 +39,57 @@ priv fn push_comment(mut out: str, c: easel.core.Comment) {
     for r in c.replies { out.push("     ${if r.from == "you" { "person" } else { "agent" }}: ${r.text.trim().replace("\n", "\n     ")}\n") }
 }
 
+/// The most pictures to list one by one.
+const LISTED_SHOTS: u64 = 10
+
+/// Each picture's path. Of many, only what went wrong and how many did not.
 pub fn shots_text(shots: Vec<easel.core.Shot>) -> str {
     let out = ""
+    if shots.len() > LISTED_SHOTS {
+        let good: u64 = 0
+        let notes: u64 = 0
+        let folder = ""
+        for s in shots {
+            notes += s.notes.len()
+            if s.error is .Some(why) { out.push("${s.frame}  FAILED: ${first_line(why)}\n") } else {
+                good += 1
+                if s.path is .Some(path) { folder = std.path.parent(path) ?? "" }
+            }
+        }
+        if good > 0 { out.push("$good pictures are in $folder/<frame>.png\n") }
+        if notes > 0 { out.push("$notes notes, such as missing sample data. Name a frame to read its notes.\n") }
+        return out
+    }
     for s in shots {
         if s.error is .Some(why) { out.push("${s.frame}  FAILED: ${why.trim().replace("\n", "\n  ")}\n") } else { out.push("${s.frame}  ${s.path ?? ""}\n") }
         for n in s.notes { out.push("  $n\n") }
     }
+    out
+}
+
+priv fn first_line(text: str) -> str {
+    let lines = text.trim().lines()
+    lines.get_cloned(0) ?? ""
+}
+
+/// The most reasons to give for skipped files.
+const REASONS: u64 = 8
+
+priv fn plural(n: u64, one: str) -> str { if n == 1 { "$n $one" } else { "$n ${one}s" } }
+
+pub fn catalog_text(p: easel.core.Project, l: easel.core.Layout, c: easel.core.Catalog, m: easel.core.Merged) -> str {
+    let out = "${l.title} (${p.slug}): ${plural(l.frames.len(), "frame")} in ${plural(l.sections.len(), "section")}. Found ${plural(c.components.len(), "component")}.\n"
+    out.push("${m.added.len()} added, ${m.removed.len()} removed, ${m.kept.len()} kept as you changed them.\n")
+    let counts: Map<str, u64> = Map.new()
+    for s in c.skipped { counts.insert(s.reason.clone(), (counts.lookup(s.reason) ?? 0) + 1) }
+    let reasons = counts.entries()
+    reasons.sort_by { a, b => b.1.cmp(a.1) }
+    if !c.skipped.is_empty() { out.push("Skipped ${plural(c.skipped.len(), "file")}:\n") }
+    for i in 0..std.num.min(reasons.len(), REASONS) { out.push("  ${reasons[i].1}  ${first_line(reasons[i].0)}\n") }
+    if reasons.len() > REASONS { out.push("  and ${reasons.len() - REASONS} other reasons, all in: easel catalog --json\n") }
+    if l.sections.is_empty() { return out }
+    let title = l.sections[0].title.clone()
+    out.push("See one:\n  easel layout -p ${p.slug} --section \"$title\"\n  easel shot -p ${p.slug} --section \"$title\"\n")
     out
 }
 

@@ -34,6 +34,42 @@ pub struct Shot {
     pub notes: Vec<str> = []
 }
 
+@derive(Eq, std.Json)
+pub struct Variation {
+    pub seed: u64
+    pub label: str = ""
+}
+
+/// A component the server can draw, with some made-up looks of it.
+@derive(Eq, std.Json)
+pub struct Found {
+    pub group: str = ""
+    pub name: str
+    pub file: str
+    @std.Json(rename: "export") pub symbol: str
+    pub width: u64
+    pub height: Option<u64>
+    pub variations: Vec<Variation>
+}
+
+@derive(Eq, std.Json)
+pub struct Skipped {
+    pub file: str
+    pub reason: str
+}
+
+@derive(std.Json)
+pub struct Catalog {
+    pub components: Vec<Found>
+    pub skipped: Vec<Skipped> = []
+}
+
+@derive(std.Json)
+struct CatalogAsk {
+    folder: str
+    variations: u64
+}
+
 @derive(Copy, std.Json)
 struct Health { ok: bool }
 @derive(std.Json)
@@ -49,6 +85,11 @@ const DEFAULT_PORT: str = "4777"
 const START_SECONDS: u64 = 20
 const STOP_BLOCK_MS: u64 = 60_000
 const SHOT_MS: u64 = 180_000
+/// For each frame on top, since a picture waits for the frame to settle.
+const FRAME_SHOT_MS: u64 = 5_000
+/// Reading the types of a whole codebase.
+const CATALOG_BYTES: u64 = 64 * 1024 * 1024
+const CATALOG_MS: u64 = 900_000
 const SECOND: u64 = 1_000_000_000
 
 /// Plain HTTP to this machine, which is all the server speaks.
@@ -165,9 +206,15 @@ pub fn reply(id: str, n: u64, text: str) needs { std.sys.Env, http.Client } fail
     let _ = call(http.ClientRequest.post("${project_url(id)}/comments/$n/reply").with_json(ReplyAsk { text: text.clone() }), 10_000)?
 }
 
-/// Pictures of `frames`, or of all when empty. `.None` when no app is there to take them.
+/// Every component under `folder`, a path from the worktree's root, or everywhere when it is empty.
+pub fn find_components(id: str, folder: str, variations: u64) -> Catalog needs { std.sys.Env, http.Client } fails { Problem, http.ClientError } {
+    let req = http.ClientRequest.post("${project_url(id)}/catalog").with_json(CatalogAsk { folder: folder.clone(), variations }).with_max_response_bytes(CATALOG_BYTES)
+    call(req, CATALOG_MS)?.json<Catalog>()?
+}
+
+/// Pictures of `frames`. `.None` when no app is there to take them.
 pub fn shoot(id: str, frames: Vec<str>) -> Option<Vec<Shot>> needs { std.sys.Env, http.Client } fails { Problem, http.ClientError } {
-    let answer = call(http.ClientRequest.post("${project_url(id)}/shot").with_json(ShotAsk { frames: frames.clone() }), SHOT_MS)?
+    let answer = call(http.ClientRequest.post("${project_url(id)}/shot").with_json(ShotAsk { frames: frames.clone() }), SHOT_MS + frames.len() * FRAME_SHOT_MS)?
     if answer.status == 503 { return .None }
     .Some(answer.json<Vec<Shot>>()?)
 }

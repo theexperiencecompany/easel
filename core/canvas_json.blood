@@ -1,0 +1,169 @@
+/// `canvas.json` as text. Reads the fields this version knows and carries the others along, so
+/// an older `easel` never drops what a newer one wrote.
+namespace easel.core
+
+/// Fields this version does not know, as `,"name":value` text.
+priv fn carry(mut rest: str, key: str, value: [u8]) {
+    rest.push(",${std.json.encode(key)}:${std.text.from_utf8_lossy(value)}")
+}
+
+pub fn Layout.decode(text: str) -> Layout fails { std.json.Bad } {
+    let p = std.json.Pull.new(text)
+    let l = Layout.new("")
+    let has_title = false
+    p.enter_object()?
+    while p.next_field_key()? is .Some(raw) {
+        let key = std.json.key_str(raw)?
+        match key {
+            "title" => {
+                l.title = p.read_str()?
+                has_title = true
+            }
+            "api" => { l.api = p.read_str()? }
+            "sections" => {
+                p.enter_array()?
+                while p.next_elem_kind()?.is_some() { l.sections.push(read_section(mut p)?) }
+            }
+            "frames" => {
+                p.enter_object()?
+                while p.next_field_key()? is .Some(name) {
+                    let owned = std.json.key_str(name)?
+                    l.frames.insert(move owned, read_frame(mut p)?)
+                }
+            }
+            _ => carry(mut l.rest, key, p.read_raw()?)
+        }
+    }
+    if p.next_doc()?.is_some() { fail missing("the end of the file") }
+    if !has_title { fail missing("a \"title\"") }
+    l
+}
+
+priv fn missing(what: str) -> std.json.Bad { std.json.Bad { at: 0, field: .None, expected: what.clone(), found: .Missing } }
+
+priv fn read_section(mut p: std.json.Pull) -> Section fails { std.json.Bad } {
+    let s = Section { title: "", columns: [] }
+    p.enter_object()?
+    while p.next_field_key()? is .Some(raw) {
+        let key = std.json.key_str(raw)?
+        match key {
+            "title" => { s.title = p.read_str()? }
+            "group" => { s.group = p.decode<Option<str>>()? ?? "" }
+            "note" => { s.note = p.decode<Option<str>>()? ?? "" }
+            "columns" => { s.columns = p.decode<Vec<Vec<str>>>()? }
+            _ => carry(mut s.rest, key, p.read_raw()?)
+        }
+    }
+    s
+}
+
+priv fn read_frame(mut p: std.json.Pull) -> Frame fails { std.json.Bad } {
+    let f = Frame { width: 0, height: .None, theme: .Dark }
+    p.enter_object()?
+    while p.next_field_key()? is .Some(raw) {
+        let key = std.json.key_str(raw)?
+        match key {
+            "width" => { f.width = p.read_u64()? }
+            "height" => { f.height = p.decode<Option<u64>>()? }
+            "theme" => { f.theme = p.decode<Theme>()? }
+            "label" => { f.label = p.decode<Option<str>>()? ?? "" }
+            "component" => { f.component = .Some(read_component(mut p)?) }
+            "made" => { f.made = p.read_str()? }
+            _ => carry(mut f.rest, key, p.read_raw()?)
+        }
+    }
+    if f.width == 0 { fail missing("a \"width\"") }
+    f
+}
+
+priv fn read_component(mut p: std.json.Pull) -> Component fails { std.json.Bad } {
+    let c = Component { file: "", name: "" }
+    p.enter_object()?
+    while p.next_field_key()? is .Some(raw) {
+        let key = std.json.key_str(raw)?
+        match key {
+            "file" => { c.file = p.read_str()? }
+            "export" => { c.name = p.read_str()? }
+            "seed" => { c.seed = p.read_u64()? }
+            "props" => { c.props = std.text.from_utf8_lossy(p.read_raw()?) }
+            _ => carry(mut c.rest, key, p.read_raw()?)
+        }
+    }
+    if c.file.is_empty() || c.name.is_empty() { fail missing("a component's \"file\" and \"export\"") }
+    c
+}
+
+/// The file's text, with a line for each section and each frame.
+pub fn Layout.encode(l: Layout) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.with_capacity(256 + l.frames.len() * 240)
+    out.push_str("{\n  \"title\": ")
+    std.json.push_str(mut out, l.title)
+    out.push_str(",\n  \"api\": ")
+    std.json.push_str(mut out, l.api)
+    out.push_str(",\n  \"sections\": [")
+    for i in 0..l.sections.len() {
+        out.push_str(if i == 0 { "\n    " } else { ",\n    " })
+        push_section(mut out, l.sections[i])
+    }
+    out.push_str(if l.sections.is_empty() { "],\n  \"frames\": {" } else { "\n  ],\n  \"frames\": {" })
+    let first = true
+    l.frames.for_each { name, f =>
+        out.push_str(if first { "\n    " } else { ",\n    " })
+        first = false
+        std.json.push_str(mut out, name)
+        out.push_str(": ")
+        push_frame(mut out, f)
+    }
+    out.push_str(if l.frames.is_empty() { "}" } else { "\n  }" })
+    out.push_str(l.rest)
+    out.push_str("\n}\n")
+    out
+}
+
+priv fn push_text(mut out: std.bytes.Bytes, key: str, value: str) {
+    if value.is_empty() { return }
+    out.push_str(", \"$key\": ")
+    std.json.push_str(mut out, value)
+}
+
+priv fn push_section(mut out: std.bytes.Bytes, s: Section) {
+    out.push_str("{ \"title\": ")
+    std.json.push_str(mut out, s.title)
+    push_text(mut out, "group", s.group)
+    push_text(mut out, "note", s.note)
+    out.push_str(", \"columns\": [")
+    for c in 0..s.columns.len() {
+        out.push_str(if c == 0 { "[" } else { ", [" })
+        for r in 0..s.columns[c].len() {
+            if r > 0 { out.push_str(", ") }
+            std.json.push_str(mut out, s.columns[c][r])
+        }
+        out.push_str("]")
+    }
+    out.push_str("]")
+    out.push_str(s.rest)
+    out.push_str(" }")
+}
+
+priv fn push_frame(mut out: std.bytes.Bytes, f: Frame) {
+    out.push_str("{ \"width\": ")
+    out.push_u64(f.width)
+    out.push_str(", \"height\": ")
+    if f.height is .Some(h) { out.push_u64(h) } else { out.push_str("null") }
+    push_text(mut out, "theme", theme_name(f.theme))
+    push_text(mut out, "label", f.label)
+    if f.component is .Some(c) {
+        out.push_str(", \"component\": { \"file\": ")
+        std.json.push_str(mut out, c.file)
+        push_text(mut out, "export", c.name)
+        out.push_str(", \"seed\": ")
+        out.push_u64(c.seed)
+        out.push_str(", \"props\": ")
+        out.push_str(c.props)
+        out.push_str(c.rest)
+        out.push_str(" }")
+    }
+    push_text(mut out, "made", f.made)
+    out.push_str(f.rest)
+    out.push_str(" }")
+}

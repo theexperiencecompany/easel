@@ -1,0 +1,90 @@
+/// Finding the component an agent names by its file.
+namespace easel.core
+
+/// `path`, given from `cwd` or from `root`, as a path from `root`. Empty for `root` itself.
+pub fn from_root(root: str, cwd: str, path: str) -> str needs { std.sys.Fs } fails { Problem, std.sys.IoError } {
+    for base in [cwd.clone(), root.clone()] {
+        let full = std.path.normalize(std.path.join(base, path))
+        if full == root { return "" }
+        if full.starts_with("$root/") && std.sys.Fs.exists(full)? { return full[root.len() + 1..].clone() }
+    }
+    fail misuse("There is no $path in $root. Give a path from there, such as apps/web/src/components/Button.tsx.")
+}
+
+/// The component in `spec`, which is `path/File.tsx` or `path/File.tsx#Export`.
+pub fn find_component(root: str, cwd: str, spec: str) -> Component needs { std.sys.Fs } fails { Problem, std.sys.IoError, std.Malformed } {
+    let hash = spec.find("#") ?? spec.len()
+    let wanted = if hash < spec.len() { spec[hash + 1..].clone() } else { "" }
+    let file = from_root(root, cwd, spec[..hash].clone())?
+    let text = if std.sys.Fs.stat("$root/$file")?.kind is .File { std.sys.Fs.read_text("$root/$file")? } else { fail misuse("$file is a folder. Name a file, or draw all of it with: easel catalog $file") }
+    Component { name: choose_export(text, file, wanted)?, file }
+}
+
+priv fn choose_export(text: str, file: str, wanted: str) -> str fails { Problem } {
+    let names = exported(text)
+    let has_default = text.contains("export default") || text.contains("as default")
+    if !wanted.is_empty() {
+        if wanted == "default" || names.contains(wanted) || text.contains("export *") { return wanted.clone() }
+        fail misuse("$file does not export $wanted.${did_you_mean(wanted, names)}${choices(file, names)}")
+    }
+    let base = std.path.file_name(file) ?? file
+    let stem = base[..base.find(".") ?? base.len()].clone()
+    if names.contains(stem) { return stem }
+    if names.len() == 1 { return names[0].clone() }
+    if has_default { return "default" }
+    if names.is_empty() { fail misuse("$file exports no component.") }
+    fail misuse("$file exports several components, so name one.${choices(file, names)}")
+}
+
+priv fn choices(file: str, names: Vec<str>) -> str {
+    if names.is_empty() { "" } else { " For example: --component $file#${names[0]}\nIt exports: ${std.text.join(names, ", ")}" }
+}
+
+/// The names a module exports that could be components: those with a capital first letter.
+priv fn exported(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for line in text.lines() {
+        for lead in ["export const ", "export function ", "export async function ", "export class ", "export let "] {
+            if line.starts_with(lead) { keep_component(mut out, word(line[lead.len()..].clone())) }
+        }
+    }
+    let at: u64 = 0
+    while (try text.find_from("export {", at)).ok() is .Some(open) {
+        let close = text.find_from("}", open) ?? text.len()
+        for part in text[open + 8..close].clone().split(",") {
+            let item = part.trim()
+            let name = item.find(" as ") ?? item.len()
+            keep_component(mut out, word(if name < item.len() { item[name + 4..].trim() } else { item }))
+        }
+        at = close
+    }
+    out
+}
+
+priv fn keep_component(mut out: Vec<str>, name: str) {
+    if !name.is_empty() && std.text.is_ascii_upper(name.byte(0)) && !out.contains(name) { out.push(name.clone()) }
+}
+
+/// The identifier `text` starts with.
+priv fn word(text: str) -> str {
+    for i in 0..text.len() {
+        let c = text.byte(i)
+        if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '_' || c == 36) { return text[..i].clone() }
+    }
+    text.clone()
+}
+
+/// `TodoItem` as `todo-item`.
+pub fn kebab(name: str) -> str {
+    let out = ""
+    for i in 0..name.len() {
+        let c = name.byte(i)
+        let upper = std.text.is_ascii_upper(c)
+        let plain = c >= 'a' && c <= 'z' || c >= '0' && c <= '9'
+        let after_small = i > 0 && !std.text.is_ascii_upper(name.byte(i - 1))
+        let before_small = i + 1 < name.len() && std.text.is_ascii_lower(name.byte(i + 1))
+        if (!upper && !plain || upper && (after_small || before_small)) && !out.is_empty() && !out.ends_with("-") { out.push("-") }
+        if upper || plain { out.push(std.text.ascii_lower_str(name[i..i + 1].clone()).clone()) }
+    }
+    if out.ends_with("-") { out[..out.len() - 1].clone() } else { out }
+}

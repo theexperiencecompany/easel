@@ -47,11 +47,12 @@ export class Compiler {
   readonly #modules = new Map<string, Module>();
   readonly #watchers: { close(): void }[];
   readonly #onUpdate: (update: Update) => void;
-  readonly #onDesigns: (files: string[]) => void;
+  readonly #onReached: (files: string[]) => void;
   /** Tells pages apart from an earlier run of the server, whose versions started over. */
   readonly #run = Date.now().toString(36);
 
-  constructor(options: { root: string; app: string; designs: string; base: string; cache: string; adapter: Adapter; onUpdate(update: Update): void; onDesigns(files: string[]): void }) {
+  constructor(options: { root: string; app: string; designs: string; base: string; cache: string; adapter: Adapter; onUpdate(update: Update): void; /** A save reached these files: they were saved, or use one that was. */
+    onReached(files: string[]): void }) {
     const { root, app, designs, base, cache, adapter } = options;
     this.base = base;
     this.#root = root;
@@ -59,7 +60,7 @@ export class Compiler {
     this.#designs = designs;
     this.#adapter = adapter;
     this.#onUpdate = options.onUpdate;
-    this.#onDesigns = options.onDesigns;
+    this.#onReached = options.onReached;
     this.#barrels = new Barrels(adapter.barrels(app));
     this.standIns = Object.fromEntries(NEXT.map((name) => [`next/${name}`, path.join(RUNTIME, "next", `${name.replace("/", "-")}.tsx`)]));
     const { sources, sheets } = adapter.styles(app);
@@ -138,6 +139,13 @@ export class Compiler {
     const { SourceMap } = await import("node:module");
     const entry = new SourceMap(map as unknown as ConstructorParameters<typeof SourceMap>[0]).findEntry(line - 1 - PREFIX_LINES, column - 1);
     return "originalLine" in entry ? entry.originalLine + 1 : null;
+  }
+
+  /** Every file of the worktree a file is made of, itself included. */
+  parts(file: string): string[] {
+    const seen = new Set([file]);
+    for (const next of seen) for (const imported of this.#modules.get(next)?.imports ?? []) if (imported.startsWith(this.#root) && !imported.includes("/node_modules/")) seen.add(imported);
+    return [...seen];
   }
 
   /** The first reason a design would not load, among every file it imports. */
@@ -252,23 +260,23 @@ export class Compiler {
   async #saved(files: string[]) {
     const now = Date.now();
     const urls = new Set<string>();
-    const designs = new Set<string>();
+    const reached = new Set<string>();
     let reload = false;
     for (const file of files) {
       if (!existsSync(file)) continue;
       const sheets = file.endsWith(".css") ? await this.styles.edited(file) : await this.styles.read(file);
-      if (!file.endsWith(".css") && this.#modules.has(file)) reload = this.#spread(file, now, urls, designs) || reload;
+      if (!file.endsWith(".css") && this.#modules.has(file)) reload = this.#spread(file, now, urls, reached) || reload;
       for (const sheet of sheets) urls.add(`${this.base}f${sheet}?t=${now}`);
-      if (file.startsWith(this.#designs) && file.endsWith(".tsx")) designs.add(file);
+      reached.add(file);
     }
     if (reload || urls.size > 0) this.changedAt = now;
     if (reload) this.#onUpdate({ type: "reload" });
     else if (urls.size > 0) this.#onUpdate({ type: "update", urls: [...urls] });
-    if (designs.size > 0) this.#onDesigns([...designs]);
+    if (reached.size > 0) this.#onReached([...reached]);
   }
 
   /** Gives a saved file, and everything between it and the nearest components, a new address. True when no component can take the change. */
-  #spread(file: string, now: number, urls: Set<string>, designs: Set<string>): boolean {
+  #spread(file: string, now: number, urls: Set<string>, reached: Set<string>): boolean {
     let reload = false;
     const seen = new Set<string>();
     const queue: { file: string; changing: boolean }[] = [{ file, changing: true }];
@@ -276,7 +284,7 @@ export class Compiler {
       const module = this.#modules.get(next.file);
       if (!module || seen.has(next.file)) continue;
       seen.add(next.file);
-      if (next.file.startsWith(this.#designs)) designs.add(next.file);
+      reached.add(next.file);
       let changing = next.changing;
       if (changing) {
         module.version = now;

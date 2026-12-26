@@ -1,25 +1,27 @@
-/// What `native/webview.m` does for the window. Every call is for the main thread.
+/// The native side: AppKit's views and run loop, in `native/`. It shows what it is told and says
+/// what the person did. Every call is for the main thread.
 namespace easel.app
 
 pub extern service Native {
-    /// The end of the pipe that becomes readable when there is news.
-    fn news_fd() -> i32 = "easel_news_fd"
-    /// Puts the next line of news in `out` and answers its length, 0 for none.
-    fn next_news(mut out: [u8]) -> u64 = "easel_next_news"
-    /// Takes over the open window. `shots` is the only folder pictures may be written in.
-    fn attach(shots: [u8]) -> u64 = "easel_attach"
-    /// Whether macOS is in dark mode, 0 or 1.
-    fn dark() -> u32 = "easel_dark"
-    /// Shows a project's canvas in the one web view for them all.
-    fn show(base: [u8], project: [u8]) = "easel_show"
-    /// Puts the canvas panel at `left`, on its way to `rest`.
-    fn place(left: f32, rest: f32, top: f32, gap: f32, visible: u32) = "easel_place"
-    /// Opens the hidden page that draws frames for pictures.
-    fn render(url: [u8]) = "easel_render"
+    /// Gets the app ready. `state` is Easel's folder and `base` the server's address.
+    fn start(state: [u8], base: [u8]) = "easel_start"
+    /// Runs the app until there is news, puts one line of it in `out` and answers its length.
+    fn run(mut out: [u8]) -> u64 = "easel_run"
+    /// What to list, a line for each project, or why nothing can be.
+    fn projects(rows: [u8], problem: [u8]) = "easel_projects"
+    /// The sections of a project, a line for each.
+    fn sections(project: [u8], rows: [u8]) = "easel_sections"
+    /// The open projects, one id per line, and which is on screen: an id, or `home`.
+    fn tabs(ids: [u8], active: [u8]) = "easel_tabs"
+    /// Opens the window.
+    fn window(sidebar: u32) = "easel_window"
+    fn quit() = "easel_quit"
+    /// Why the server did not start, or nothing once it runs.
+    fn server_problem(text: [u8]) = "easel_server_problem"
+    /// Opens the hidden page that draws designs for pictures.
+    fn render() = "easel_render"
     /// Watches these folders, one per line, the state folder first.
     fn watch(folders: [u8]) = "easel_watch"
-    /// Fills `rgba` with a picture scaled to cover `w` by `h` pixels; 0 when it cannot be read.
-    fn picture(path: [u8], w: u32, h: u32, mut rgba: [u8]) -> u64 = "easel_picture"
-    /// Moves the window with the mouse button that is down.
-    fn drag_window() = "easel_drag_window"
+    /// Opens a folder in Finder.
+    fn reveal(folder: [u8]) = "easel_reveal"
 }

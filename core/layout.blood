@@ -1,5 +1,6 @@
 /// The layout of one canvas, as `canvas.json` keeps it, and the edits agents make to it.
-/// Every edit keeps each frame in exactly one column, with no empty column or section.
+/// Every edit keeps each frame in exactly one column, with no empty column or section, and the
+/// sections of a group next to each other.
 namespace easel.core
 
 @derive(Copy, Eq, Show, std.Json, cli.Value)
@@ -8,28 +9,52 @@ pub enum Theme {
     Light
 }
 
-@derive(Copy, Eq, Show, std.Json)
+pub fn theme_name(t: Theme) -> str { if t is .Dark { "dark" } else { "light" } }
+
+/// A real component the server draws with made-up props, in place of a file.
+@derive(Eq, Show)
+pub struct Component {
+    /// From the worktree's root.
+    pub file: str
+    pub name: str
+    pub seed: u64 = 0
+    /// A JSON object that overrides the made-up props.
+    pub props: str = "{}"
+    priv rest: str = ""
+}
+
+@derive(Eq, Show)
 pub struct Frame {
     pub width: u64
     /// `.None` fits the content.
     pub height: Option<u64>
     pub theme: Theme
+    /// Shown in place of the name, unless empty.
+    pub label: str = ""
+    pub component: Option<Component> = .None
+    /// What `easel catalog` left here, so a later run can tell whether anyone changed it since.
+    pub made: str = ""
+    priv rest: str = ""
 }
 
-@derive(Eq, std.Json)
+@derive(Eq)
 pub struct Section {
     pub title: str
+    /// A heading over all sections with the same one, unless empty.
+    pub group: str = ""
+    pub note: str = ""
     /// Columns run left to right, the frames in one top to bottom.
     pub columns: Vec<Vec<str>>
+    priv rest: str = ""
 }
 
-@derive(std.Json)
 pub struct Layout {
     pub title: str
     /// `sample`, or the base URL of a running API.
     pub api: str
     pub sections: Vec<Section>
     pub frames: Map<str, Frame>
+    priv rest: str = ""
 }
 
 /// Where a frame goes, always relative to what is there.
@@ -118,13 +143,14 @@ pub fn Layout.check(l: Layout) fails { Problem } {
 }
 
 @derive(Copy)
-struct Spot {
-    section: u64
-    column: u64
-    row: u64
+pub struct Spot {
+    pub section: u64
+    pub column: u64
+    pub row: u64
 }
 
-priv fn Layout.find(l: Layout, frame: str) -> Spot fails { Problem } {
+/// Where a frame is.
+pub fn Layout.find(l: Layout, frame: str) -> Spot fails { Problem } {
     for s in 0..l.sections.len() {
         for c in 0..l.sections[s].columns.len() {
             for r in 0..l.sections[s].columns[c].len() {
@@ -208,7 +234,7 @@ pub fn Layout.add(mut l: Layout, names: Vec<str>, place: Place, frame: Frame) fa
     let next = place.clone()
     for name in names {
         l.put(name, next)?
-        l.frames.insert(name.clone(), frame)
+        l.frames.insert(name.clone(), frame.clone())
         next = match place {
             .End | .In { .. } | .Before { .. } => next.clone(),
             .After { .. } => .After(name.clone()),
@@ -232,28 +258,123 @@ pub fn Layout.move_to(mut l: Layout, name: str, place: Place) fails { Problem } 
     l.take("")?
 }
 
-pub fn Layout.resize(mut l: Layout, name: str, size: Option<Size>, theme: Option<Theme>) fails { Problem } {
-    let f = l.frame(name)?
-    if size is .Some(s) {
+/// What to change about a frame. An empty label removes it.
+pub struct FrameEdit {
+    pub size: Option<Size> = .None
+    pub theme: Option<Theme> = .None
+    pub label: Option<str> = .None
+    pub props: Option<str> = .None
+    pub seed: Option<u64> = .None
+}
+
+pub fn Frame.change(mut f: Frame, name: str, edit: FrameEdit) fails { Problem } {
+    if edit.size is .Some(s) {
         f.width = s.width
         f.height = s.height
     }
-    if theme is .Some(t) { f.theme = t }
+    if edit.theme is .Some(t) { f.theme = t }
+    if edit.label is .Some(text) { f.label = text.clone() }
+    if edit.props.is_none() && edit.seed.is_none() { return }
+    let .Some(c) = f.component.clone() else {
+        fail misuse("\"$name\" has its own file, so --props and --seed do not apply. Edit the file, or add a frame with --component.")
+    }
+    if edit.props is .Some(text) { c.props = parse_props(text)? }
+    if edit.seed is .Some(n) { c.seed = n }
+    f.component = .Some(move c)
+}
+
+/// The text of a JSON object, written compactly.
+pub fn parse_props(text: str) -> str fails { Problem } {
+    let v = std.json.Value.parse(text) catch {
+        std.json.Bad { at, expected, .. } => fail misuse("--props is not valid JSON: expected $expected at byte $at. For example: --props '{\"title\": \"Hi\"}'"),
+    }
+    if !v.is_object() { fail misuse("--props must be a JSON object, for example: --props '{\"title\": \"Hi\"}'") }
+    v.encode()
+}
+
+pub fn Layout.change(mut l: Layout, name: str, edit: FrameEdit) fails { Problem } {
+    let f = l.frame(name)?
+    f.change(name, edit)?
     l.frames.insert(name.clone(), f)
 }
 
-pub fn Layout.rename_section(mut l: Layout, from: str, to: str) fails { Problem } {
-    if to.trim().is_empty() { fail misuse("A section needs a title.") }
+pub fn Layout.section(l: Layout, title: str) -> u64 fails { Problem } {
+    for i in 0..l.sections.len() { if l.sections[i].title == title { return i } }
     let titles: Vec<str> = [s.title.clone() for s in l.sections]
-    if from != to && titles.contains(to) { fail misuse("There is already a section \"$to\". Move frames into it with: easel move <frame> --section \"$to\"") }
-    for i in 0..l.sections.len() {
-        if l.sections[i].title == from {
-            l.sections[i].title = to.clone()
-            return
+    let hint = did_you_mean(title, titles)
+    let known = if titles.len() <= 12 { " Sections: ${std.text.join(titles, ", ")}" } else { " See them with: easel layout" }
+    fail misuse("There is no section \"$title\".$hint$known")
+}
+
+/// Where a section goes among the others.
+pub enum SectionPlace { Stay, First, After { title: str } }
+
+/// What to change about a section. An empty note or group removes it.
+pub struct SectionEdit {
+    pub rename: Option<str> = .None
+    pub note: Option<str> = .None
+    pub group: Option<str> = .None
+    pub place: SectionPlace = .Stay
+}
+
+pub fn Layout.edit_section(mut l: Layout, title: str, edit: SectionEdit) fails { Problem } {
+    let at = l.section(title)?
+    if edit.group is .Some(g) { l.sections[at].group = g.clone() }
+    if edit.note is .Some(n) { l.sections[at].note = n.clone() }
+    match edit.place {
+        .Stay => {}
+        .First => l.move_section(title, .None)?
+        .After { title: other } => l.move_section(title, .Some(other.clone()))?
+    }
+    if edit.rename is .Some(new) {
+        if new.trim().is_empty() { fail misuse("A section needs a title.") }
+        if new != title {
+            for s in l.sections {
+                if s.title == new { fail misuse("There is already a section \"$new\". Move frames into it with: easel move <frame> --section \"$new\"") }
+            }
+        }
+        l.sections[l.section(title)?].title = new.clone()
+    }
+    l.gather_groups()
+}
+
+/// Puts the section first, or after another. It takes its group along, unless it moves within it.
+priv fn Layout.move_section(mut l: Layout, title: str, after: Option<str>) fails { Problem } {
+    let group = l.sections[l.section(title)?].group.clone()
+    let within = group.is_empty()
+    if after is .Some(other) {
+        if other == title { fail misuse("\"$title\" cannot be placed after itself. Name another section.") }
+        if l.sections[l.section(other)?].group == group { within = true }
+    }
+    let lead: Vec<Section> = []
+    let mates: Vec<Section> = []
+    let rest: Vec<Section> = []
+    let all = std.mem.take(mut l.sections)
+    for s in move all {
+        if s.title == title { lead.push(move s) } else if !within && s.group == group { mates.push(move s) } else { rest.push(move s) }
+    }
+    lead.append_move(move mates)
+    if after is .None { l.sections.append_move(std.mem.take(mut lead)) }
+    for s in move rest {
+        let here = after == .Some(s.title.clone())
+        l.sections.push(move s)
+        if here { l.sections.append_move(std.mem.take(mut lead)) }
+    }
+}
+
+/// Brings the sections of each group together, where the group's first one is.
+pub fn Layout.gather_groups(mut l: Layout) {
+    let spot: Map<str, u64> = Map.new()
+    let parts: Vec<Vec<Section>> = []
+    let all = std.mem.take(mut l.sections)
+    for s in move all {
+        let known: Option<u64> = if s.group.is_empty() { .None } else { spot.lookup(s.group) }
+        if known is .Some(k) { parts[k].push(move s) } else {
+            if !s.group.is_empty() { spot.insert(s.group.clone(), parts.len()) }
+            parts.push([move s])
         }
     }
-    let hint = did_you_mean(from, titles)
-    fail misuse("There is no section \"$from\".$hint Sections: ${std.text.join(titles, ", ")}")
+    for part in move parts { l.sections.append_move(move part) }
 }
 
 pub fn Layout.remove(mut l: Layout, name: str) fails { Problem } {
@@ -265,19 +386,53 @@ pub fn size_text(f: Frame) -> str {
     if f.height is .Some(h) { "${f.width}x$h" } else { "${f.width} wide" }
 }
 
-/// The canvas as indented text, for a reader who cannot see it.
-pub fn Layout.text(l: Layout, slug: str) -> str {
+/// The most frames a canvas may have for `Layout.text` to describe each one.
+const DETAILED_FRAMES: u64 = 39
+
+/// The canvas as indented text, for a reader who cannot see it: every frame when they are few
+/// or `only` names their section, else a line for each section.
+pub fn Layout.text(l: Layout, slug: str, only: Option<str>) -> str fails { Problem } {
     let out = "${l.title} ($slug), API: ${l.api}\n"
+    if only is .Some(title) {
+        push_outline(mut out, l, l.sections[l.section(title)?], true)
+        return out
+    }
     if l.sections.is_empty() { out.push("  empty\n") }
+    let detailed = l.frames.len() <= DETAILED_FRAMES
+    if !detailed { out.push("${l.frames.len()} frames in ${l.sections.len()} sections. See one with: easel layout --section \"<title>\"\n") }
+    let group = ""
     for s in l.sections {
-        out.push("\n${s.title}\n")
-        for i in 0..s.columns.len() {
-            out.push("  column ${i + 1}\n")
-            for name in s.columns[i] {
-                let shown = if l.frames.lookup(name) is .Some(f) { "${size_text(f)}, ${std.json.encode(f.theme).replace("\"", "")}" } else { "" }
-                out.push("    $name  $shown\n")
-            }
+        if s.group != group {
+            group = s.group.clone()
+            out.push(if group.is_empty() { "\n(no group)\n" } else { "\n[$group]\n" })
         }
+        push_outline(mut out, l, s, detailed)
     }
     out
+}
+
+priv fn push_outline(mut out: str, l: Layout, s: Section, detailed: bool) {
+    let note = if s.note.is_empty() { "" } else { " (${s.note})" }
+    if !detailed {
+        let count: u64 = 0
+        for c in s.columns { count += c.len() }
+        out.push("  ${s.title}$note  $count\n")
+        return
+    }
+    out.push("\n${s.title}$note\n")
+    for i in 0..s.columns.len() {
+        out.push("  column ${i + 1}\n")
+        for name in s.columns[i] {
+            out.push("    $name")
+            if l.frames.get_view(name) is .Some(f) {
+                out.push("  ${size_text(f)}, ${theme_name(f.theme)}")
+                if !f.label.is_empty() { out.push(", \"${f.label}\"") }
+                if f.component is .Some(c) {
+                    out.push(", ${c.file}#${c.name} seed ${c.seed}")
+                    if c.props != "{}" { out.push(" props ${c.props}") }
+                }
+            }
+            out.push("\n")
+        }
+    }
 }

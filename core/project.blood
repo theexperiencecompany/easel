@@ -136,7 +136,9 @@ pub fn list(state: str) -> Vec<Listed> needs { std.sys.Fs } fails { Problem, std
 
 priv fn Project.listed(p: Project) -> Listed needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
     let l = Listed { id: p.id.clone(), root: p.root.clone(), slug: p.slug.clone(), title: p.slug.clone(), branch: "", changed: 0 }
-    try { l.title = p.read()?.title.clone() } catch { Problem { message, .. } => { l.problem = message }, e => fail e }
+    // Only the title, since a canvas may hold thousands of frames.
+    let text = std.sys.Fs.read_text(p.canvas())?
+    try { l.title = std.json.Cursor.new(text).field("title")?.as_str()? } catch { std.json.Bad { .. } => { l.problem = "${p.canvas()} is not valid. Run easel layout -p ${p.id} to see why." } }
     if std.sys.Fs.exists("${p.root}/.git")? { l.branch = open_worktree(p.root)?.branch()? }
     for e in std.sys.Fs.list(p.dir())? {
         if e.name.starts_with(".") { continue }
@@ -152,7 +154,7 @@ priv fn Project.listed(p: Project) -> Listed needs { std.sys.Fs } fails { std.sy
 
 pub fn Project.read(p: Project) -> Layout needs { std.sys.Fs } fails { Problem, std.sys.IoError, std.Malformed } {
     let text = std.sys.Fs.read_text(p.canvas())?
-    let l = std.json.decode<Layout>(text) catch {
+    let l = Layout.decode(text) catch {
         std.json.Bad { at, expected, .. } => fail problem("${p.canvas()} is not valid: expected $expected at byte $at. Only the easel command should write it."),
     }
     l.check() catch { Problem { message, .. } => fail problem("${p.canvas()} is not valid: $message. Only the easel command should write it.") }
@@ -160,7 +162,7 @@ pub fn Project.read(p: Project) -> Layout needs { std.sys.Fs } fails { Problem, 
 }
 
 priv fn Project.write(p: Project, l: Layout) needs { std.sys.Fs } fails { std.sys.IoError } {
-    std.sys.Fs.write_atomic(p.canvas(), "${std.json.encode_pretty_with(l, std.json.PrettyOptions {})}\n")?
+    std.sys.Fs.write_atomic(p.canvas(), l.encode())?
 }
 
 /// The system drops the lock when its holder ends, however it ends, so a crash leaves nothing to clean up.
@@ -173,34 +175,49 @@ priv fn Project.lock(p: Project) -> std.sys.Fs.Lock needs { std.sys.Fs, std.sys.
     }
 }
 
-/// Adds frames to the canvas and makes the files that are missing. `copy` is the frame whose
-/// file, and unless given its size and theme, the new ones start from.
-pub fn Project.add(p: Project, names: Vec<str>, place: Place, size: Option<Size>, theme: Option<Theme>, copy: Option<str>) -> Layout needs { std.sys.Fs, std.sys.Clock } fails { Problem, std.sys.IoError, std.Malformed } {
+/// Frames to add, and how they start.
+pub struct NewFrames {
+    pub names: Vec<str>
+    pub place: Place = .End
+    pub edit: FrameEdit = FrameEdit {}
+    /// The frame whose file or component, size and theme the new ones start from.
+    pub copy: Option<str> = .None
+    /// Draw this component instead of a file. Several frames get one seed after the other.
+    pub component: Option<Component> = .None
+    /// For the section they land in.
+    pub section: SectionEdit = SectionEdit {}
+}
+
+/// Adds frames to the canvas and makes the files that are missing.
+pub fn Project.add(p: Project, new: NewFrames) -> Layout needs { std.sys.Fs, std.sys.Clock } fails { Problem, std.sys.IoError, std.Malformed } {
     let lock = p.lock()?
     defer std.sys.Fs.Lock.release(move lock)
     let l = p.read()?
-    let frame = Frame { width: DEFAULT_SIZE.width, height: DEFAULT_SIZE.height, theme: .Dark }
-    let source: Option<str> = .None
-    if copy is .Some(from) {
+    let frame = Frame { width: DEFAULT_SIZE.width, height: DEFAULT_SIZE.height, theme: .Dark, component: new.component.clone() }
+    if new.copy is .Some(from) {
         frame = l.frame(from)?
-        source = .Some(std.sys.Fs.read_text(p.file(from))?)
+        frame.label = ""
+        frame.made = ""
     }
-    if size is .Some(s) {
-        frame.width = s.width
-        frame.height = s.height
-    }
-    if theme is .Some(t) { frame.theme = t }
-    l.add(names, place, frame)?
-    if source.is_some() {
-        for n in names {
-            if std.sys.Fs.exists(p.file(n))? { fail misuse("${p.file(n)} already exists, so nothing was copied. Drop --copy to use that file, or choose another name.") }
+    frame.change(new.names[0], new.edit)?
+    l.add(new.names, new.place, frame)?
+    for n in new.names {
+        if std.sys.Fs.exists(p.file(n))? && (new.copy.is_some() || frame.component.is_some()) {
+            fail misuse("${p.file(n)} already exists, so nothing was added. Choose another name, or leave out --copy and --component to use that file.")
         }
     }
-    for n in names {
-        if std.sys.Fs.exists(p.file(n))? { continue }
-        let text = source.clone() ?? STARTER.replace("NAME", component_name(n)).replace("FRAME", n)
-        std.sys.write_text(p.file(n), text)?
+    if frame.component is .Some(c) {
+        for i in 0..new.names.len() { l.change(new.names[i], FrameEdit { seed: .Some(c.seed + i) })? }
+    } else {
+        let source: Option<str> = if new.copy is .Some(from) { .Some(std.sys.Fs.read_text(p.file(from))?) } else { .None }
+        for n in new.names {
+            if std.sys.Fs.exists(p.file(n))? { continue }
+            let text = if source is .Some(theirs) { theirs.clone() } else { STARTER.replace("NAME", component_name(n)).replace("FRAME", n) }
+            std.sys.write_text(p.file(n), text)?
+        }
     }
+    let title = l.sections[l.find(new.names[0])?.section].title.clone()
+    l.edit_section(title, new.section)?
     p.write(l)?
     l
 }
@@ -226,15 +243,31 @@ pub fn Project.edit(p: Project, change: (mut Layout) -> () fails E) -> Layout ne
     l
 }
 
-/// Takes the frame off the canvas and deletes its file.
-pub fn Project.remove_frame(p: Project, name: str) needs { std.sys.Fs, std.sys.Clock } fails { Problem, std.sys.IoError, std.Malformed } {
+/// Takes the frame off the canvas and deletes its file and pictures.
+pub fn Project.remove_frame(p: Project, state: str, name: str) needs { std.sys.Fs, std.sys.Clock } fails { Problem, std.sys.IoError, std.Malformed } {
     let _ = p.edit { l => l.remove(name)? }?
     if std.sys.Fs.exists(p.file(name))? { std.sys.Fs.remove(p.file(name))? }
+    p.forget_pictures(state, [name.clone()])?
 }
 
-/// Deletes the project's folder, and nothing else in the worktree.
+/// Deletes every picture of `frames`: `<frame>.png` and its smaller versions.
+pub fn Project.forget_pictures(p: Project, state: str, frames: Vec<str>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let dir = p.pictures(state)
+    if frames.is_empty() || !std.sys.Fs.exists(dir)? { return }
+    let gone: Set<str> = Set.new()
+    for f in frames { let _ = gone.insert(f.clone()) }
+    for e in std.sys.Fs.list(dir)? {
+        let dot = e.name.find(".") ?? continue
+        if gone.contains(e.name[..dot].clone()) { std.sys.Fs.remove("$dir/${e.name}")? }
+    }
+}
+
+priv fn Project.pictures(p: Project, state: str) -> str { "$state/shots/${p.id}" }
+
+/// Deletes the project's folder and pictures, and nothing else in the worktree.
 pub fn Project.delete(p: Project, state: str) needs { std.sys.Fs } fails { std.sys.IoError } {
     std.sys.Fs.remove_tree(p.dir())?
+    if std.sys.Fs.exists(p.pictures(state))? { std.sys.Fs.remove_tree(p.pictures(state))? }
     if std.sys.Fs.exists(entry_path(state, p.id))? { std.sys.Fs.remove(entry_path(state, p.id))? }
 }
 

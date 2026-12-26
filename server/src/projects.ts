@@ -3,8 +3,10 @@ import path from "node:path";
 import { STATE } from "./paths.ts";
 
 export type Theme = "dark" | "light";
-export type Frame = { width: number; height: number | null; theme: Theme };
-export type Section = { title: string; columns: string[][] };
+/** A real component drawn with made-up props, with no design file. */
+export type ComponentSource = { file: string; export: string; seed: number; props?: Record<string, unknown> };
+export type Frame = { width: number; height: number | null; theme: Theme; label?: string; component?: ComponentSource };
+export type Section = { title: string; group?: string; note?: string; columns: string[][] };
 export type Canvas = { title: string; api: string; sections: Section[]; frames: Record<string, Frame> };
 export type Project = { id: string; slug: string; root: string; dir: string };
 
@@ -32,6 +34,11 @@ export function readCanvas(project: Project): Canvas {
 
 export function designFile(project: Project, frame: string): string {
   return path.join(project.dir, `${frame}.tsx`);
+}
+
+/** The file a frame's look comes from: its design, or the component it draws. */
+export function sourceFile(project: Project, name: string, frame: Frame | undefined): string {
+  return frame?.component ? path.join(project.root, frame.component.file) : designFile(project, name);
 }
 
 export function pictureFile(project: Project, frame: string): string {

@@ -6,6 +6,7 @@ declare global {
   interface Window {
     webkit?: { messageHandlers: { easel?: { postMessage(message: Message): void } } };
     easelShow?: (id: string) => void;
+    easelGo?: (section: string) => void;
     easelSnapped?: (job: string, error: string | null) => void;
     easelSized?: () => void;
   }
