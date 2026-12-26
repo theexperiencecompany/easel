@@ -40,6 +40,9 @@
     }
   };
 
+  /** Addresses of files that can be replaced while the page runs. */
+  __EASEL__.accepted = new Set();
+
   let failed = false;
   const show = (text) => {
     failed = true;

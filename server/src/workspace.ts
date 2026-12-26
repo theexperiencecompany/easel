@@ -12,11 +12,14 @@ import { type ComponentSource, designFile, type Project, readCanvas, UserError }
 
 const ADAPTERS: Adapter[] = [gaia];
 const RUNTIME = path.join(HOME, "server/runtime");
+const GROUND = `<style>${readFileSync(path.join(RUNTIME, "ground.css"), "utf8")}html.dark,html.dark body{background:var(--ground)!important}</style>`;
 const BOOT = readFileSync(path.join(RUNTIME, "boot.js"), "utf8");
 const IDLE_MS = 5 * 60_000;
+/** Marks addresses of the compiler for pictures. */
+const STILL_KEY = "-still";
 
 /** One worktree, open while something looks at its designs. */
-export type Workspace = { key: string; root: string; app: string; adapter: Adapter; compiler: Compiler; answers: Answers | null; sheets: string[]; usedAt: number };
+export type Workspace = { key: string; root: string; app: string; adapter: Adapter; compiler: Compiler; still: Compiler; answers: Answers | null; sheets: string[]; usedAt: number };
 
 export class Workspaces {
   readonly #open = new Map<string, Workspace>();
@@ -45,27 +48,34 @@ export class Workspaces {
       onUpdate: (update) => this.#hub.send(`code-${key}`, update),
       onReached: (files) => this.#onReached(root, files),
     });
+    // For components' pictures. Its pages start over on a save, so it has no use for updates in place.
+    const still = new Compiler({
+      still: { styles: compiler.styles }, root, app, adapter, designs: path.join(root, ".easel"), base: `/w/${key}${STILL_KEY}/`, cache: path.join(STATE, "cache", key),
+      onUpdate: () => this.#hub.send(`code-${key}${STILL_KEY}`, { type: "reload" }), onReached: () => {},
+    });
     const openapi = adapter.openapi(root);
     const answers = openapi && existsSync(openapi) ? new Answers(openapi, adapter.apiPrefix) : null;
-    const workspace: Workspace = { key, root, app, adapter, compiler, answers, sheets: adapter.styles(app).sheets, usedAt: Date.now() };
+    const workspace: Workspace = { key, root, app, adapter, compiler, still, answers, sheets: adapter.styles(app).sheets, usedAt: Date.now() };
     this.#open.set(root, workspace);
     return workspace;
   }
 
-  /** The open worktree an address like `/w/<key>/...` belongs to. */
-  byKey(key: string): Workspace | null {
+  /** The open worktree an address like `/w/<key>/...` belongs to, and which of its compilers. */
+  byKey(key: string): { workspace: Workspace; compiler: Compiler } | null {
     for (const workspace of this.#open.values()) {
-      if (workspace.key !== key) continue;
+      const isStill = key === workspace.key + STILL_KEY;
+      if (workspace.key !== key && !isStill) continue;
       workspace.usedAt = Date.now();
-      return workspace;
+      return { workspace, compiler: isStill ? workspace.still : workspace.compiler };
     }
     return null;
   }
 
   #closeIdle() {
     for (const [root, workspace] of this.#open) {
-      if (this.#hub.has(`code-${workspace.key}`) || Date.now() - workspace.usedAt < IDLE_MS) continue;
+      if (this.#hub.has(`code-${workspace.key}`) || this.#hub.has(`code-${workspace.key}${STILL_KEY}`) || Date.now() - workspace.usedAt < IDLE_MS) continue;
       workspace.compiler.close();
+      workspace.still.close();
       this.#open.delete(root);
     }
   }
@@ -74,13 +84,17 @@ export class Workspaces {
 /** The gallery's name in addresses. No frame can have it: frame names are lower case. */
 export const GALLERY = "GALLERY";
 
+const compilerFor = (workspace: Workspace, frame: string) => (frame === GALLERY ? workspace.still : workspace.compiler);
+
 /** For pictures: everything is where its animation ends. */
 const STILL = "<style>*,*::before,*::after{animation-duration:0s!important;animation-delay:0s!important;transition:none!important;caret-color:transparent!important}</style>";
 
 /** The page a design runs in. A frame as tall as its content must not show a scroll bar while it grows. */
 export async function framePage(workspace: Workspace, project: Project, frame: string, theme: string, still: boolean): Promise<string> {
-  const { compiler, adapter } = workspace;
-  const settings = JSON.stringify({ project: project.id, frame, code: workspace.key, madeAt: Date.now(), still, publicFiles: `${compiler.base}public`, env: {}, api: `/data/${project.id}${adapter.apiPrefix}/` });
+  const { adapter } = workspace;
+  const compiler = compilerFor(workspace, frame);
+  const code = compiler === workspace.still ? workspace.key + STILL_KEY : workspace.key;
+  const settings = JSON.stringify({ project: project.id, frame, code, madeAt: Date.now(), still, publicFiles: `${compiler.base}public`, env: {}, api: `/data/${project.id}${adapter.apiPrefix}/` });
   const known = readCanvas(project).frames[frame];
   // The page asks for its styles once, so they must know a new design's classes before it loads.
   if (known && !known.component) await compiler.styles.read(designFile(project, frame));
@@ -89,17 +103,18 @@ export async function framePage(workspace: Workspace, project: Project, frame: s
 <html lang="en" class="${theme}"${fits ? ' style="overflow:hidden"' : ""}>
 <head><meta charset="utf-8"><title>${frame}</title>
 <script>window.__EASEL__ = ${settings}; __EASEL__.api = location.origin + __EASEL__.api</script>
-<script>${BOOT}</script>${still ? STILL : ""}</head>
+${GROUND}<script>${BOOT}</script>${still ? STILL : ""}</head>
 <body><script type="module" src="${compiler.base}entry/${project.id}/${frame}.js" onerror="__EASEL__.failed()"></script></body>
 </html>`;
 }
 
 /** The first script of a design's page. */
 export async function frameEntry(workspace: Workspace, project: Project, frame: string): Promise<string> {
-  const { compiler, adapter, sheets } = workspace;
+  const { adapter, sheets } = workspace;
+  const compiler = compilerFor(workspace, frame);
   const known = readCanvas(project).frames[frame];
   const lines = [
-    `import ${JSON.stringify(path.join(RUNTIME, "client.js"))};`,
+    ...(compiler === workspace.still ? [] : [`import ${JSON.stringify(path.join(RUNTIME, "client.js"))};`]),
     ...sheets.map((sheet) => `import ${JSON.stringify(sheet)};`),
     `import { mount, component, gallery } from ${JSON.stringify(path.join(RUNTIME, "mount.tsx"))};`,
     `import Providers from ${JSON.stringify(adapter.providers)};`,
@@ -120,6 +135,6 @@ export async function galleryItems(workspace: Workspace, wanted: { frame: string
   return wanted.map(({ frame, component }) => {
     const fields = props.get(`${component.file}#${component.export}`);
     if (!fields || fields instanceof Error) return { frame, error: fields?.message ?? "No props" };
-    return { frame, url: workspace.compiler.url(path.join(workspace.root, component.file)), name: component.export, fields, seed: component.seed, props: component.props ?? {} };
+    return { frame, url: workspace.still.url(path.join(workspace.root, component.file)), name: component.export, fields, seed: component.seed, props: component.props ?? {} };
   });
 }

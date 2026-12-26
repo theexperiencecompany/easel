@@ -1,6 +1,7 @@
+@import "../../server/runtime/ground.css";
+
 :root {
   color-scheme: dark;
-  --ground: #000000;
   --ink: #f4f4f6;
   --quiet: #a5a5b0;
   --chip: #2c2c30;
@@ -22,7 +23,7 @@ body, .view { overflow: hidden; overscroll-behavior: none; }
 .world { position: absolute; transform-origin: 0 0; }
 .world iframe { position: absolute; border: 0; border-radius: 12px; opacity: 0; }
 .world iframe.drawn { opacity: 1; }
-.world iframe.dark { background: #000000; }
+.world iframe.dark { background: var(--ground); }
 .world iframe.light { background: #ffffff; }
 
 .empty { display: grid; place-content: center; height: 100vh; margin: 0; padding: 32px; color: var(--quiet); text-align: center; white-space: pre-wrap; }

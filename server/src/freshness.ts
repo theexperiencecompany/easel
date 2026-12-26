@@ -4,7 +4,7 @@ import type { Result } from "./pictures.ts";
 import { type Canvas, changedAt, type Frame, type Project, pictureFile, sourceFile } from "./projects.ts";
 
 /** Pictures recorded in an older form are taken again. */
-const FORMAT = 2;
+const FORMAT = 3;
 type Taken = { format: number; looks: Record<string, string>; times: Record<string, number>; ratios: Record<string, number>; sharp: Record<string, true>; failed: Record<string, string>; files: string[]; uses: Record<string, number[]> };
 
 /** `sharp` when there is a PNG at twice the size too. */

@@ -1,5 +1,6 @@
 // The web views: the canvas in a tab, and the hidden page that draws designs for pictures.
 #import "easel.h"
+#include <malloc/malloc.h>
 
 static const NSTimeInterval kFirstRetry = 0.1, kLastRetry = 5;
 // While Home is on screen the canvas gives its page back after this. It comes back in a moment, where it was.
@@ -126,6 +127,8 @@ static bool is_web(NSURL *url) { return [@[ @"http", @"https", @"mailto" ] conta
         if (now != self.jobs || !self.awake) return;
         [NSProcessInfo.processInfo endActivity:self.awake];
         self.awake = nil;
+        // Hands back what `malloc` kept while the pictures were written.
+        malloc_zone_pressure_relief(NULL, 0);
     });
     later(kFreshAfter, ^{
         if (now != self.jobs || ![self.view respondsToSelector:@selector(_killWebContentProcessAndResetState)]) return;

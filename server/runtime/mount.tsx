@@ -14,6 +14,8 @@ declare global {
     rest(quiet: number, patience: number): Promise<void>;
     /** Rests, then says the design is ready. */
     settle(quiet: number): Promise<void>;
+    /** In a gallery: starts loading what is drawn next. */
+    preload?(urls: string[]): void;
     /** In a gallery: draws these components and resolves with the page's full height. */
     draw?(items: Item[]): Promise<number>;
     /** In a gallery: where each one is, once the page has that height. */
@@ -70,6 +72,9 @@ export function gallery(Providers: ComponentType<{ children: ReactNode }>) {
   let places: { frame: string; place: HTMLElement; root: Root; height: number }[] = [];
   let drawn: Drawn;
   const height = (place: HTMLElement) => Math.ceil(place.getBoundingClientRect().height);
+
+  // A file that fails to load says so again when it is drawn.
+  __EASEL__.preload = (urls: string[]) => { for (const url of urls) import(url).catch(() => {}); };
 
   __EASEL__.draw = async (items: Item[]) => {
     for (const { root, place } of places) { root.unmount(); place.remove(); }

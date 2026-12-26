@@ -5,6 +5,7 @@
 #import <ImageIO/ImageIO.h>
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 #include <stdatomic.h>
+#include <sys/mman.h>
 #include <sys/sysctl.h>
 
 // The copies of a 2x picture: the page's own size, half and an eighth of it, each made from the last.
@@ -108,11 +109,13 @@ static size_t fast_cores(void) {
 // Cuts `image` into the pieces and writes them all. Answers the first thing that went wrong.
 static NSString *write_pieces(CGImageRef image, CGFloat scale, NSArray<EaselPiece *> *pieces) {
     size_t w = CGImageGetWidth(image), h = CGImageGetHeight(image), row = w * 4;
-    uint8_t *px = malloc(row * h);
-    CGContextRef c = px ? CGBitmapContextCreate(px, w, h, 8, row, srgb(), kPixels) : NULL;
+    // Straight from the system and back to it: `malloc` keeps blocks this size for itself once freed.
+    uint8_t *px = mmap(NULL, row * h, PROT_READ | PROT_WRITE, MAP_ANON | MAP_PRIVATE, -1, 0);
+    if (px == MAP_FAILED) return @"there is no memory for the picture";
+    CGContextRef c = CGBitmapContextCreate(px, w, h, 8, row, srgb(), kPixels);
     if (!c) {
-        free(px);
-        return @"there is no memory for the picture";
+        munmap(px, row * h);
+        return @"the picture is too large";
     }
     // The page's own pixels live in the graphics memory; one copy brings them all here.
     CGContextSetBlendMode(c, kCGBlendModeCopy);
@@ -133,7 +136,7 @@ static NSString *write_pieces(CGImageRef image, CGFloat scale, NSArray<EaselPiec
             if (wrong) @synchronized(wrongs) { [wrongs addObject:wrong]; }
         }
     });
-    free(px);
+    munmap(px, row * h);
     return wrongs.firstObject;
 }
 

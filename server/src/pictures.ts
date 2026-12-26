@@ -11,9 +11,11 @@ const COVER_FRAME: Frame = { width: 1280, height: 800, theme: "dark" };
 const TIMEOUT_MS = 40_000;
 /** Components drawn at once. More gain little: by then most of the time is drawing them. */
 const TOGETHER = 16;
+/** One job is drawn while the next one loads. */
+const AT_ONCE = 2;
 
 type Wanted = { project: Project; frame: string; settings: Frame };
-type Job = { id: string; startedAt: number; wanted: Wanted[]; png: boolean };
+type Job = { id: string; startedAt: number; wanted: Wanted[]; png: boolean; broken: Results };
 export type Result = { height: number } | { error: string };
 type Results = Record<string, Result>;
 type Taken = (project: Project, frame: string, result: Result, png: boolean) => void;
@@ -30,7 +32,7 @@ export class Pictures {
   #asked: (Wanted & { finish: (error: string | null) => void })[] = [];
   /** Frames the person is looking at, nearest first, by project. Replaced whenever they move. */
   readonly #seen = new Map<string, { project: Project; frames: string[]; png: boolean }>();
-  #current: Job | null = null;
+  #running: Job[] = [];
 
   constructor(hub: Hub, workspaces: Workspaces, isOld: IsOld, onTaken: Taken) {
     this.#hub = hub;
@@ -59,9 +61,9 @@ export class Pictures {
   }
 
   finished(id: string, results: Results) {
-    const job = this.#current;
-    if (job?.id !== id) return;
-    this.#current = null;
+    const job = this.#running.find((candidate) => candidate.id === id);
+    if (!job) return;
+    this.#running = this.#running.filter((other) => other !== job);
     const failed = job.wanted.filter(({ frame }) => "error" in (results[frame] ?? { error: "" })).length;
     console.log(`${job.wanted[0]?.project.slug}/${job.wanted[0]?.frame}: ${job.wanted.length} in ${Date.now() - job.startedAt} ms${failed ? `, ${failed} failed` : ""}`);
     for (const { project, frame } of job.wanted) {
@@ -79,7 +81,7 @@ export class Pictures {
     if (this.#hub.has(RENDERER)) return;
     for (const { finish } of this.#asked.splice(0)) finish("The Easel app closed before it took this picture");
     // What the person is looking at stays, for when it is back.
-    this.#current = null;
+    this.#running = [];
   }
 
   started() {
@@ -87,16 +89,19 @@ export class Pictures {
   }
 
   #next() {
-    if (this.#current || !this.#hub.has(RENDERER)) return;
-    const asked = together(this.#asked);
+    if (this.#running.length >= AT_ONCE || !this.#hub.has(RENDERER)) return;
+    const asked = together(this.#asked.filter((each) => !this.#isRunning(each.project, each.frame)));
     const seen = asked ? null : this.#nextSeen();
     const wanted = asked ?? seen?.wanted;
     if (!wanted) return;
     // Agents look at the PNG. For the canvas the smaller ones do, and they are four times quicker to write.
-    const job: Job = { id: randomUUID(), startedAt: Date.now(), wanted, png: seen?.png ?? true };
-    this.#current = job;
+    const job: Job = { id: randomUUID(), startedAt: Date.now(), wanted, png: seen?.png ?? true, broken: {} };
+    this.#running.push(job);
     this.#start(job).catch((error: unknown) => this.#fail(job, error instanceof Error ? error.message : String(error)));
+    this.#next();
   }
+
+  #isRunning = (project: Project, frame: string) => this.#running.some(({ wanted }) => wanted.some((other) => other.project.id === project.id && other.frame === frame));
 
   #fail = (job: Job, text: string) => this.finished(job.id, Object.fromEntries(job.wanted.map(({ frame }) => [frame, { error: text }])));
 
@@ -109,7 +114,7 @@ export class Pictures {
         const settings = frames[frame];
         return settings ? [{ project: seen.project, frame, settings }] : [];
       });
-      for (const each of together(ahead, Number.POSITIVE_INFINITY) ?? []) if (wanted.length < TOGETHER && this.#isOld(seen.project, each.frame, seen.png)) wanted.push(each);
+      for (const each of together(ahead, Number.POSITIVE_INFINITY) ?? []) if (wanted.length < TOGETHER && !this.#isRunning(seen.project, each.frame) && this.#isOld(seen.project, each.frame, seen.png)) wanted.push(each);
       const considered = new Set(wanted.length > 0 ? wanted.map(({ frame }) => frame) : (together(ahead, Number.POSITIVE_INFINITY) ?? ahead).map(({ frame }) => frame));
       seen.frames = seen.frames.filter((frame) => !considered.has(frame) && frames[frame]);
       if (wanted.length > 0) return { wanted, png: seen.png };
@@ -131,18 +136,15 @@ export class Pictures {
     const broken: Results = Object.fromEntries(drawn.flatMap((item) => ("error" in item ? [[item.frame, { error: item.error ?? "" }]] : [])));
     const items = drawn.flatMap((item) => ("error" in item ? [] : [{ ...item, path: pictureFile(project, item.frame) }]));
     if (drawn.length > 0 && items.length === 0) return this.finished(job.id, broken);
-    this.#broken = broken;
+    job.broken = broken;
     const url = frame === COVER ? `/canvas/${project.id}?cover` : `/frame/${project.id}/${settings.component ? GALLERY : frame}?theme=${settings.theme}&still`;
     this.#hub.send(RENDERER, { job: job.id, url, frame, width: settings.width, height: settings.height, path: file, items: settings.component ? items : null, png: job.png });
     setTimeout(() => this.#fail(job, `No picture after ${TIMEOUT_MS / 1000} s`), TIMEOUT_MS).unref();
   }
 
-  /** Frames of the current job that could not even be sent. */
-  #broken: Results = {};
-
   /** The renderer's answer, with what was never sent added. */
   answered(id: string, results: Results) {
-    this.finished(id, { ...results, ...this.#broken });
+    this.finished(id, { ...results, ...this.#running.find((job) => job.id === id)?.broken });
   }
 }
 

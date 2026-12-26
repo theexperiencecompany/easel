@@ -19,7 +19,9 @@ add("react/jsx-dev-runtime", ["jsxDEV", "Fragment"]);
 add("react/jsx-runtime", ["jsx", "jsxs", "Fragment"]);
 for (const name of build.whole) if (wanted[name]) wanted[name].whole = true;
 
-const resolver = new ResolverFactory({ conditionNames: ["browser", "import", "module", "development", "default"], mainFields: ["browser", "module", "main"], extensions: [".mjs", ".js", ".cjs", ".json"] });
+const mode = build.production ? "production" : "development";
+const conditions = ["browser", "import", "module", mode, "default"];
+const resolver = new ResolverFactory({ conditionNames: conditions, mainFields: ["browser", "module", "main"], extensions: [".mjs", ".js", ".cjs", ".json"] });
 await init();
 const index: LibraryIndex = { libraries: {} };
 const input: Record<string, string> = {};
@@ -67,8 +69,8 @@ const plugin: Plugin = {
 const draft = `${build.folder}.${process.pid}`;
 const bundle = await rolldown({
   input, plugins: [plugin], platform: "browser", cwd: build.from[0], logLevel: "silent", shimMissingExports: true, preserveEntrySignatures: "allow-extension",
-  resolve: { conditionNames: ["browser", "import", "module", "development", "default"], mainFields: ["browser", "module", "main"] },
-  transform: { define: { "process.env.NODE_ENV": '"development"', "process.env": "{}", global: "globalThis" } },
+  resolve: { conditionNames: conditions, mainFields: ["browser", "module", "main"] },
+  transform: { define: { "process.env.NODE_ENV": JSON.stringify(mode), "process.env": "{}", global: "globalThis" } },
 });
 await bundle.write({ dir: draft, format: "esm", entryFileNames: "[name].js", chunkFileNames: "c-[hash].js", sourcemap: false, minify: { compress: true, mangle: false, codegen: { removeWhitespace: true } } });
 await bundle.close();

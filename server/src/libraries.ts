@@ -23,6 +23,8 @@ export type LibraryBuild = {
   ignore: string[];
   /** Files that replace a package, by its name. */
   standIns: Record<string, string>;
+  /** Production builds of React and the rest: several times faster, without what live editing needs. */
+  production: boolean;
 };
 
 /** Change this when build-libraries.ts builds differently, so nothing old is used. */
@@ -46,7 +48,7 @@ export class Libraries {
   constructor(settings: Omit<LibraryBuild, "folder" | "wanted">, lockfile: string, ownFiles: string[], onRebuilt: () => void) {
     this.#settings = settings;
     this.#onRebuilt = onRebuilt;
-    const key = createHash("sha256").update(readFileSync(lockfile)).update(JSON.stringify([FORMAT, settings.whole, Object.keys(settings.standIns)]));
+    const key = createHash("sha256").update(readFileSync(lockfile)).update(JSON.stringify([FORMAT, settings.production, settings.whole, Object.keys(settings.standIns)]));
     // Easel's own pages import packages too, and an update may bring new ones.
     for (const file of ownFiles) key.update(readFileSync(file));
     this.#lock = key.digest("hex").slice(0, 12);

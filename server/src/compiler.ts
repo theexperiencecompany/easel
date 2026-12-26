@@ -35,6 +35,7 @@ export class Compiler {
   readonly standIns: Record<string, string>;
   /** When pages were last told to load something again. */
   changedAt = 0;
+  readonly #still: boolean;
   readonly #root: string;
   readonly #app: string;
   readonly #designs: string;
@@ -51,7 +52,8 @@ export class Compiler {
   /** Tells pages apart from an earlier run of the server, whose versions started over. */
   readonly #run = Date.now().toString(36);
 
-  constructor(options: { root: string; app: string; designs: string; base: string; cache: string; adapter: Adapter; onUpdate(update: Update): void; /** A save reached these files: they were saved, or use one that was. */
+  /** `still` compiles for pictures: production code, nothing for live editing. It shares the styles of the live one. */
+  constructor(options: { still?: { styles: Styles }; root: string; app: string; designs: string; base: string; cache: string; adapter: Adapter; onUpdate(update: Update): void; /** A save reached these files: they were saved, or use one that was. */
     onReached(files: string[]): void }) {
     const { root, app, designs, base, cache, adapter } = options;
     this.base = base;
@@ -64,13 +66,15 @@ export class Compiler {
     this.#barrels = new Barrels(adapter.barrels(app));
     this.standIns = Object.fromEntries(NEXT.map((name) => [`next/${name}`, path.join(RUNTIME, "next", `${name.replace("/", "-")}.tsx`)]));
     const { sources, sheets } = adapter.styles(app);
-    this.styles = new Styles(path.join(cache, "css"), sheets.at(-1) ?? "", [...sources, designs]);
+    this.#still = options.still !== undefined;
+    this.styles = options.still?.styles ?? new Styles(path.join(cache, "css"), sheets.at(-1) ?? "", [...sources, designs]);
     this.#libraries = new Libraries({
       from: [...sources, path.join(HOME, "server")],
       scan: [...sources, RUNTIME, path.dirname(adapter.providers)],
       whole: adapter.wholePackages,
       ignore: [...adapter.barrels(app).map(({ name }) => name), ...adapter.ownPrefixes, "next/", "@fontsource"],
       standIns: this.standIns,
+      production: this.#still,
     }, path.join(root, "pnpm-lock.yaml"), [CLIENT, path.join(RUNTIME, "mount.tsx"), ...Object.values(this.standIns), adapter.providers], () => {
       // Two builds of React in one page break it, so every page starts again on the new one.
       this.#modules.clear();
@@ -81,7 +85,7 @@ export class Compiler {
 
   close() {
     for (const watcher of this.#watchers) watcher.close();
-    this.styles.close();
+    if (!this.#still) this.styles.close();
   }
 
   url(file: string): string {
@@ -180,9 +184,9 @@ export class Compiler {
     const prepared = inPackage ? source : this.#prepare(file, source);
     const result = await transform(file, prepared, {
       sourcemap,
-      jsx: { runtime: "automatic", development: true, refresh: !inPackage },
+      jsx: { runtime: "automatic", development: !this.#still, refresh: !this.#still && !inPackage },
       typescript: { onlyRemoveTypeImports: false },
-      define: { "process.env.NODE_ENV": '"development"', ...Object.fromEntries(Object.entries(this.#adapter.env).map(([name, value]) => [`process.env.${name}`, value])), "process.env": "globalThis.__EASEL__.env" },
+      define: { "process.env.NODE_ENV": this.#still ? '"production"' : '"development"', ...Object.fromEntries(Object.entries(this.#adapter.env).map(([name, value]) => [`process.env.${name}`, value])), "process.env": "globalThis.__EASEL__.env" },
     });
     const [error] = result.errors;
     if (error) throw new UserError(400, `${path.relative(this.#root, file)}\n${error.message}\n${error.codeframe ?? ""}`.replace(/\u001b\[[0-9;]*m/g, "").trim());
@@ -203,7 +207,7 @@ export class Compiler {
       const asset = path.isAbsolute(target) ? (existsSync(inPublic) ? inPublic : target) : path.resolve(path.dirname(file), target);
       return `url("${this.base}a${asset}")`;
     });
-    return `import { style } from ${JSON.stringify(`${this.base}f${CLIENT}`)};\nstyle(${JSON.stringify(file)}, ${JSON.stringify(css)});`;
+    return `import { style } from ${JSON.stringify(`${this.base}f${path.join(RUNTIME, "style.js")}`)};\nstyle(${JSON.stringify(file)}, ${JSON.stringify(css)});`;
   }
 
   async #locate(importer: string, from: string, clause: string, dynamic: boolean, code: string, at: number): Promise<{ url: string; file?: string; commonjs?: boolean }> {
@@ -264,7 +268,8 @@ export class Compiler {
     let reload = false;
     for (const file of files) {
       if (!existsSync(file)) continue;
-      const sheets = file.endsWith(".css") ? await this.styles.edited(file) : await this.styles.read(file);
+      // The live compiler looks after the styles both use.
+      const sheets = this.#still ? [] : file.endsWith(".css") ? await this.styles.edited(file) : await this.styles.read(file);
       if (!file.endsWith(".css") && this.#modules.has(file)) reload = this.#spread(file, now, urls, reached) || reload;
       for (const sheet of sheets) urls.add(`${this.base}f${sheet}?t=${now}`);
       reached.add(file);

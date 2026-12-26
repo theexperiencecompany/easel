@@ -2,10 +2,10 @@ import { listen } from "./listen.ts";
 import { onDesignMessage } from "./messages.ts";
 import { resizeView, snapPieces } from "./native.ts";
 
-type Item = { frame: string; path: string };
+type Item = { frame: string; path: string; url: string };
 /** `items` are components drawn together in a gallery page. Otherwise the job is one design with a page of its own. */
 type Job = { job: string; url: string; width: number; height: number | null; frame: string; path: string; items: Item[] | null; png: boolean };
-type Gallery = { draw(items: Item[]): Promise<number>; pieces(): { pieces: { frame: string; y: number; height: number }[]; redo: string[]; failed: Record<string, string> } };
+type Gallery = { preload(urls: string[]): void; draw(items: Item[]): Promise<number>; pieces(): { pieces: { frame: string; y: number; height: number }[]; redo: string[]; failed: Record<string, string> } };
 /** By frame: the height of what was drawn, or why it was not. */
 type Results = Record<string, { height: number } | { error: string }>;
 
@@ -19,8 +19,15 @@ const GALLERY_USES = 400;
 export function startRenderer(root: HTMLElement) {
   document.body.style.background = "transparent";
   const pages = new Pages(root);
-  listen("renderer", async (message) => {
+  let last: Promise<unknown> = Promise.resolve();
+  listen("renderer", (message) => {
     const job = message as Job;
+    // The next job arrives while one is being drawn. Loading its files meanwhile uses time that would go to waiting.
+    if (job.items) pages.preload(job.url, job.items);
+    last = last.then(() => run(job));
+  });
+
+  async function run(job: Job) {
     let results: Results;
     try {
       results = job.items ? await pages.whileOpen(() => drawTogether(pages, job, job.items ?? [])) : { [job.frame]: await drawAlone(pages, job) };
@@ -30,7 +37,7 @@ export function startRenderer(root: HTMLElement) {
       results = Object.fromEntries((job.items ?? [job]).map(({ frame }) => [frame, { error: text }]));
     }
     await fetch(`/api/jobs/${job.job}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ results }) });
-  });
+  }
 }
 
 async function drawTogether(pages: Pages, { job, url, width, height, png }: Job, items: Item[]): Promise<Results> {
@@ -149,6 +156,12 @@ class Pages {
     if (error) throw new Error(error);
     this.#gallery = { url, frame, uses };
     return frame;
+  }
+
+  preload(url: string, items: Item[]) {
+    if (this.#gallery?.url !== url) return;
+    const { __EASEL__: gallery } = this.#gallery.frame.contentWindow as unknown as { __EASEL__: Gallery };
+    gallery.preload(items.map((item) => item.url));
   }
 
   fresh(url: string): HTMLIFrameElement {

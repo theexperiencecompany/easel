@@ -166,9 +166,9 @@ async function frame(res: ServerResponse, project: Project, name: string, theme:
 
 /** Everything a design's page loads: `f` is a file as code, `a` a file as it is, `lib` a package, `public` the app's public folder. */
 async function code(req: IncomingMessage, res: ServerResponse, url: URL, key: string) {
-  const workspace = workspaces.byKey(key);
-  if (!workspace) throw new UserError(404, "This page is from before Easel restarted. Reload it");
-  const { compiler } = workspace;
+  const found = workspaces.byKey(key);
+  if (!found) throw new UserError(404, "This page is from before Easel restarted. Reload it");
+  const { workspace, compiler } = found;
   const [, kind = "", rest = ""] = url.pathname.slice(compiler.base.length - 1).match(/^\/(\w+)(\/.*)$/) ?? [];
   const name = decodeURIComponent(rest);
   switch (kind) {
@@ -280,7 +280,7 @@ function pictureTaken(project: Project, name: string, result: Result, png: boole
   if (name === COVER) return;
   const frame = readCanvas(project).frames[name];
   if (!frame) return;
-  freshnessOf(project).took(name, frame, open(project).compiler.parts(sourceFile(project, name, frame)), result, png);
+  freshnessOf(project).took(name, frame, (frame.component ? open(project).still : open(project).compiler).parts(sourceFile(project, name, frame)), result, png);
   const news = taken.get(project.id) ?? { type: "taken" as const, pictures: {}, failed: {} };
   if ("error" in result) news.failed[name] = result.error;
   else news.pictures[name] = freshnessOf(project).picture(name);

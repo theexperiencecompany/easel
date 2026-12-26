@@ -5,7 +5,7 @@ refresh.injectIntoGlobalHook(window);
 window.$RefreshReg$ = () => {};
 window.$RefreshSig$ = () => (type) => type;
 
-const accepted = new Set();
+const { accepted } = __EASEL__;
 const address = (url) => url.replace(/\?t=\d+$/, "");
 
 export const register = (file) => (type, id) => refresh.register(type, `${file} ${id}`);
@@ -18,16 +18,6 @@ export function accept(url, exports) {
   queueMicrotask(() => {
     if (Object.values(exports).some((value) => value !== null && value !== undefined && !refresh.isLikelyComponentType(value))) accepted.delete(address(url));
   });
-}
-
-/** Adds a stylesheet, or replaces it when it was saved. */
-export function style(file, css) {
-  const known = [...document.querySelectorAll("style[data-file]")].find((element) => element.dataset.file === file);
-  const element = known ?? Object.assign(document.createElement("style"));
-  element.dataset.file = file;
-  element.textContent = css;
-  if (!known) document.head.append(element);
-  accepted.add(new URL(import.meta.url).pathname.replace(/\/f\/.*$/, `/f${file}`));
 }
 
 __EASEL__.update = async ({ type, urls }) => {
