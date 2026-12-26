@@ -172,6 +172,11 @@ function makeObject(fields: Fields, maker: Maker, depth: number, chosen?: Map<st
     else if (optional && !known(schema)) continue;
     else if (!optional || maker.keepsOptional(depth)) made[name] = maker.make(schema, name, depth + 1);
   }
+  // Beside a day of its own, a start or an end is the time on that day: "14:30".
+  for (const name of "date" in fields ? ["start", "end"] : []) {
+    const value = made[name];
+    if (typeof value === "string" && !Number.isNaN(Date.parse(value))) made[name] = value.slice(11, 16);
+  }
   return made;
 }
 
@@ -196,7 +201,16 @@ class Maker {
       // Things are mostly there to be used. Saying they are not takes a reason that was not made up with it.
       case "boolean": return name === "available" || this.#random() < 0.5;
       case "literal": return this.#pick(schema.values);
-      case "array": return depth >= DEEPEST || !known(schema.of) ? [] : Array.from({ length: this.#count() }, () => this.make(schema.of, singular(name), depth + 1));
+      case "array": {
+        if (depth >= DEEPEST || !known(schema.of)) return [];
+        const made = Array.from({ length: this.#count() }, () => this.make(schema.of, singular(name), depth + 1));
+        // A list of a few named values names each once, and may well be used as keys.
+        if (schema.of.kind === "literal") return [...new Set(made)];
+        // Numbers too are often keys. Moving a repeat keeps the length, which a neighbouring list may match.
+        if (schema.of.kind === "number") return made.reduce<number[]>((all, each) => { let free = each as number; while (all.includes(free)) free++; return [...all, free]; }, []);
+        // Likewise things told apart by a named `key`.
+        return schema.of.kind === "object" && schema.of.fields.key?.schema.kind === "literal" ? [...new Map(made.map((item) => [(item as { key?: unknown }).key, item])).values()] : made;
+      }
       case "tuple": return schema.items.map((item) => this.make(item, name, depth + 1));
       case "object": return makeObject(schema.fields, this, depth);
       case "record": {
@@ -234,7 +248,7 @@ class Maker {
     if (/^(href|to|url|link|src)$/i.test(name)) return "/sample";
     if (/^(children|title|label|text|name|content|description)$/i.test(name)) return this.#text(name);
     // Plain data, which components turn into text. A function would become nothing.
-    if (/^(data|json|payload|metadata)$/i.test(name)) return {};
+    if (/(data|json|payload|metadata|schema)$/i.test(name)) return {};
     const say = (key?: unknown) => (typeof key === "string" ? words(key) : this.#title());
     return Object.assign(say, { rich: say, markup: say, has: () => true, raw: () => [], toJSON: () => ({}) });
   }
@@ -275,6 +289,8 @@ class Maker {
   }
 
   #text(name: string, format?: string): string {
+    // A time of day, as the API writes one.
+    if (format === "time") return new Date(this.#time()).toISOString().slice(11, 16);
     if (format === "date" || format === "date-time" || /(_at|At|date|Date|dateTime|DateTime|_time|timestamp|deadline)$|^(time|when|day|start|end|since|until|created|updated|published|modified|expires|due|joined)$|(last|next)_?(run|seen|used|active|sync)/i.test(name)) {
       const text = new Date(this.#time()).toISOString();
       return format === "date" ? text.slice(0, 10) : text;

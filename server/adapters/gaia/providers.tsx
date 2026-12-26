@@ -11,6 +11,8 @@ import { parents } from "./parents.tsx";
 import { recordKeys, values } from "./values.ts";
 
 Object.assign(__EASEL__, { parents, values, recordKeys });
+// Only the API's address is compiled in. Any other environment variable reads as unset rather than throwing.
+globalThis.process ??= { env: {} };
 
 // Pictures show where animations end, not a frame from their middle.
 MotionGlobalConfig.skipAnimations = __EASEL__.still;

@@ -37,3 +37,14 @@ test("a type nothing can make counts as one that could not be read", () => {
   const made = makeProps({ maybe: field(external, true), list: field({ kind: "array", of: external }), either: field({ kind: "union", options: [external, { kind: "string" }] }) }, 0);
   assert.deepEqual([Object.keys(made), made.list, typeof made.either], [["list", "either"], [], "string"]);
 });
+
+test("beside a day, a start is a time of that day", () => {
+  const made = makeProps({ date: field({ kind: "string" }), start: field({ kind: "string" }) }, 0);
+  assert.match(made.start as string, /^\d\d:\d\d$/);
+});
+
+test("a list of named values names each once, and a time is a time", () => {
+  const made = makeProps({ keys: field({ kind: "array", of: { kind: "literal", values: ["a", "b"] } }), lands: field({ kind: "string", format: "time" }) }, 0);
+  assert.equal((made.keys as string[]).length, new Set(made.keys as string[]).size);
+  assert.match(made.lands as string, /^\d\d:\d\d$/);
+});

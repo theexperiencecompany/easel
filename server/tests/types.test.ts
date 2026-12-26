@@ -76,11 +76,26 @@ test("of a package's props only the ones that change the look are taken", () => 
 });
 
 test("a default in the parameter is the usual value", () => {
-  const fields = read(component('{ variant?: "user" | "explore"; open?: boolean }', "", '{ variant = "explore", open = true }'));
-  assert.deepEqual([values(fields, "variant"), values(fields, "open")], [["explore", "user"], [true, false]]);
+  const fields = read(component('{ variant?: "user" | "explore" }', "", '{ variant = "explore" }'));
+  assert.deepEqual(values(fields, "variant"), ["explore", "user"]);
+  // Closed by default, but a picture of nothing shows nothing.
+  assert.equal(schema(read(component("{ isOpen: boolean }", "", "{ isOpen = false }")), "isOpen").kind, "boolean");
 });
 
 test("a type a package has to make is named for the adapter", () => {
   const fields = read(component("{ control: Control<{ title: string }> }", 'import type { Control } from "react-hook-form";'));
   assert.equal((schema(fields, "control") as { name: string }).name, "react-hook-form#Control");
+});
+
+test("zod literals named by a constant, spread fields and dates said in a comment are read", () => {
+  const fields = read(component("z.infer<typeof Item> & { at?: string; // ISO date\n }", `const KIND = { REPLY: "reply" } as const;
+    const place = { id: z.string() };
+    const Item = z.object({ kind: z.literal(KIND.REPLY), ...place });`));
+  assert.deepEqual([values(fields, "kind"), schema(fields, "id").kind, schema(fields, "at")], [["reply"], "string", { kind: "string", format: "date-time" }]);
+});
+
+test("a part of a package's component holds content, unless it draws a void element", () => {
+  const from = 'import * as Kit from "kit";';
+  assert.deepEqual(Object.keys(read(component("ComponentProps<typeof Kit.Item>", from))), ["children"]);
+  assert.deepEqual(Object.keys(read(component("ComponentProps<typeof Kit.Image>", from))), []);
 });

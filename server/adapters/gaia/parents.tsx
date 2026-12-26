@@ -41,8 +41,8 @@ const POINTS = Object.entries(SERIES).map(([key, { label, color }], index) => ({
 /** A legend and a tooltip say what the chart around them holds, so they are handed two series. */
 function ChartParent({ name, children }) {
   if (name === "ChartContainer") return children;
-  const part = /LegendContent$/.test(name) ? cloneElement(children, { payload: POINTS })
-    : /TooltipContent$/.test(name) ? cloneElement(children, { active: true, label: "March", payload: POINTS.map((point, index) => ({ ...point, value: 186 + index * 119 })) })
+  const part = /LegendContent$/.test(name) ? cloneElement(children, { payload: POINTS, nameKey: undefined })
+    : /TooltipContent$/.test(name) ? cloneElement(children, { active: true, label: "March", nameKey: undefined, labelKey: undefined, payload: POINTS.map((point, index) => ({ ...point, value: 186 + index * 119 })) })
     : children;
   return <ChartContainer config={SERIES}><div>{part}</div></ChartContainer>;
 }
@@ -117,6 +117,7 @@ const ReceiptParent = ({ children }) => <ReceiptPrinterRoot>{children}</ReceiptP
 const ListParent = ({ children }) => <ListBox aria-label="Choices">{children}</ListBox>;
 const SelectParent = ({ children }) => <Select aria-label="Choice" placeholder="Choose one"><Select.Trigger>{children}</Select.Trigger></Select>;
 const ShortcutsParent = ({ children }) => <KeyboardShortcutsProvider>{children}</KeyboardShortcutsProvider>;
+const AppSidebarParent = ({ name, children }) => <ShortcutsParent><SidebarParent name={name}>{children}</SidebarParent></ShortcutsParent>;
 function VoiceRoomParent({ children }) {
   const [room] = useState(() => new Room());
   return <RoomContext.Provider value={room}>{children}</RoomContext.Provider>;
@@ -128,7 +129,7 @@ export const parents = {
   "config/openui/components/MapBlockControls.tsx": MapParent,
   "config/openui/components/MapAutoFit.tsx": MapParent,
   "components/ui/sidebar.tsx": SidebarParent,
-  "layouts/SidebarLayout.tsx": SidebarParent,
+  "layouts/SidebarLayout.tsx": AppSidebarParent,
   "layouts/SidebarSkeleton.tsx": SidebarParent,
   "components/ui/chart.tsx": ChartParent,
   "components/ui/dropdown-menu.tsx": DropdownParent,

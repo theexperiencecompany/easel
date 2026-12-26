@@ -25,6 +25,8 @@ const LOOK = /(variant|size|color|status|tone|radius|shape|orientation|placement
 const LOOK_STATE = /^(is[A-Z]\w*|fullWidth|disabled|loading)$/;
 /** Elements that hold no content, so their components take no children. */
 const EMPTY_TAGS = new Set(["input", "img", "textarea", "svg", "hr", "br", "video", "audio", "canvas", "iframe", "path", "select"]);
+/** Parts of a package that draw an element which may hold nothing. */
+const CHILDLESS = /(Image|Input|Separator|Thumb|Arrow)$/;
 const CHILDREN: Fields = { children: { schema: { kind: "node" }, optional: false } };
 /** Values only a browser has, which cannot be written out from their fields. */
 const BROWSER = new Set(["ImageBitmap"]);
@@ -67,7 +69,8 @@ export class TypeReader {
         if (bound) scope.set(parameter.name.name ?? parameter.name, { file: found.props?.file ?? file, node: bound, scope: new Map() });
       }
       const fields = found.props ? this.#fields(this.#schema(found.props, scope, 0, [])) : {};
-      return [{ export: exported, name, props: mapFields(fields, (field, prop) => usually(field, found.defaults.get(prop))) }];
+      // Closed by default is right in an app, and leaves nothing to look at in a picture.
+      return [{ export: exported, name, props: mapFields(fields, (field, prop) => (/^(open|isOpen|visible|isVisible)$/.test(prop) ? field : usually(field, found.defaults.get(prop)))) }];
     });
   }
 
@@ -194,7 +197,9 @@ export class TypeReader {
       const name = member.key?.name ?? member.key?.value;
       if (member.type === "TSMethodSignature" && name) fields[name] = { optional: Boolean(member.optional), schema: { kind: "function", returns: this.#schema({ file, node: member.returnType?.typeAnnotation }, scope, depth + 1, above) } };
       if (member.type !== "TSPropertySignature" || !name) continue;
-      const schema = this.#schema({ file, node: member.typeAnnotation?.typeAnnotation }, scope, depth + 1, above);
+      let schema = this.#schema({ file, node: member.typeAnnotation?.typeAnnotation }, scope, depth + 1, above);
+      // `value?: string; // ISO date string`: the type cannot say it, and a made-up title is not a date.
+      if (schema.kind === "string" && /^[^\n]*\/\/[^\n]*\bISO\b/.test(file.source.slice(member.end))) schema = { kind: "string", format: "date-time" };
       if (schema.kind !== "nothing") fields[name] = { schema, optional: Boolean(member.optional) };
       else if (!member.optional) fields[name] = { schema: canBeUndefined(member.typeAnnotation?.typeAnnotation) ? NOTHING : { kind: "unknown" }, optional: false };
     }
@@ -281,10 +286,15 @@ export class TypeReader {
     return this.#shaped({ file, node }, node.body.body, inside, depth, next, Object.assign({}, ...inherited));
   }
 
+  #packageImport(file: File, name: string) {
+    const imported = file.imports.get(name);
+    return imported && !imported.from.startsWith(".") && this.#resolve(file.path, imported.from) === null ? imported : null;
+  }
+
   /** A declaration a file imports from a package, in the package's type declarations. */
   #packaged(file: File, name: string, space: "types" | "values"): Place | null {
-    const imported = file.imports.get(name);
-    if (!imported || imported.from.startsWith(".")) return null;
+    const imported = this.#packageImport(file, name);
+    if (!imported) return null;
     const target = DECLARATIONS.sync(path.dirname(file.path), imported.from).path;
     return target && /\.tsx?$/.test(target) ? this.#search(this.#open(target), imported.name, space, new Set()) : null;
   }
@@ -346,6 +356,9 @@ export class TypeReader {
   }
 
   #propsOf(file: File, target: Node | undefined): Schema {
+    // `typeof Primitive.Item`, a part of a package: what it shows is what it is given to hold.
+    const part = target?.type === "TSTypeQuery" && target.exprName.type === "TSQualifiedName" ? target.exprName : null;
+    if (part && this.#packageImport(file, part.left.name)) return { kind: "object", fields: CHILDLESS.test(part.right.name) ? {} : CHILDREN };
     const named = target?.type === "TSTypeQuery" ? target.exprName.name : undefined;
     // Next's link is a package, and a link without an address throws.
     if (named && file.imports.get(named)?.from === "next/link") return { kind: "object", fields: { href: { schema: { kind: "string" }, optional: false }, children: { schema: { kind: "node" }, optional: false } } };
@@ -434,7 +447,7 @@ export class TypeReader {
       case "number": case "int": return { kind: "number" };
       case "boolean": return { kind: "boolean" };
       case "date": return { kind: "date" };
-      case "literal": case "enum": return shapeOf(first);
+      case "literal": case "enum": return union((first?.type === "ArrayExpression" ? first.elements : [first]).map((value: Node) => this.#written(file, value)));
       case "array": return arrayOf(inner(first));
       case "union": return union((first?.elements ?? []).map(inner));
       case "discriminatedUnion": return union((second?.elements ?? []).map(inner));
@@ -442,13 +455,21 @@ export class TypeReader {
       case "tuple": return { kind: "tuple", items: (first?.elements ?? []).map(inner) };
       case "lazy": return inner(first?.body);
       case "object": case "strictObject": case "looseObject":
-        return { kind: "object", fields: Object.fromEntries((first?.properties ?? []).filter((each: Node) => each.type === "Property").flatMap((each: Node) => {
-          const schema = inner(each.value);
-          const optional = /\.(optional|nullish|default)\(/.test(file.source.slice(each.value.start, each.value.end).replace(/\{[\s\S]*\}/, ""));
-          return schema.kind === "nothing" ? [] : [[each.key.name ?? each.key.value, { schema, optional }]];
+        // Entries, so that fields shared through `...spread` are read too, each from the file that wrote it.
+        return { kind: "object", fields: Object.fromEntries([...this.#entries(file, first, 0)].flatMap(([key, { file: from, node: value }]) => {
+          const schema = this.#zod(from, value, depth + 1);
+          const optional = /\.(optional|nullish|default)\(/.test(from.source.slice(value.start, value.end).replace(/\{[\s\S]*\}/, ""));
+          return schema.kind === "nothing" ? [] : [[key, { schema, optional }]];
         })) };
       default: return NOTHING;
     }
+  }
+
+  /** A value written out, or named as a constant's entry: `"reply"` or `KIND.REPLY`. */
+  #written(file: File, node: Node): Schema {
+    if (node?.type !== "MemberExpression") return shapeOf(node);
+    const entry = this.#entries(file, node.object, 0).get(node.property.name);
+    return entry ? shapeOf(entry.node) : NOTHING;
   }
 
   /** The shape of a constant, for `typeof OPTIONS`. */
