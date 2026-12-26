@@ -304,7 +304,9 @@ test("compiled files: right code, 304 the second time, and nothing outside the w
   assert.match(code.body, /label\.ts/);
   assert.equal(Buffer.byteLength(code.body), Number(code.headers.get("content-length") ?? Buffer.byteLength(code.body)));
   // fetch would answer from what it keeps, so ask as a browser does the second time.
-  assert.equal(await raw(path, { "if-none-match": code.headers.get("etag") }), 304);
+  // The first request built the packages, and code from meanwhile has no tag.
+  const { headers } = await ask(url(path));
+  assert.equal(await raw(path, { "if-none-match": headers.get("etag") }), 304);
   // Browsers send these as they are.
   put(join(root, "apps/web/src/[locale]/(a)/B.ts"), "export const b = 1;\n");
   assert.equal(await raw(`/w/${key}/f${root}/apps/web/src/[locale]/(a)/B.ts`, {}), 200);
@@ -372,7 +374,10 @@ async function renderer({ hold = false, fails = {} } = {}) {
     if (!job.items && job.frame !== "cover") await ask(url(job.url));
     return post(url(`/api/jobs/${job.job}`), { results: Object.fromEntries(names.map((name) => [name, fails[name] ? { error: fails[name] } : { height }])) });
   };
-  heard.socket.on("message", (data) => { const job = JSON.parse(data); jobs.push(job); if (!hold || job.frame === "cover") void answer(job).catch(() => {}); });
+  const take = (job) => { jobs.push(job); if (!hold || job.frame === "cover") void answer(job).catch(() => {}); };
+  // Work that waited comes together with the connection, before this can listen.
+  for (const job of heard.heard) take(job);
+  heard.socket.on("message", (data) => take(JSON.parse(data)));
   return { jobs, answer, close: heard.close };
 }
 
@@ -673,11 +678,9 @@ test("a page that is leaving gets nothing new, and the next page goes on with th
   await sleep(200);
   assert.equal(old.jobs.length, 1);
   await old.close();
-  // With nobody there to draw, an agent is told so instead of being kept waiting.
-  const first = await two;
+  await sleep(200);
   const next = await renderer();
-  const again = first.body[0].error === null ? first : await post(api("/shot"), { frames: ["tall"] });
-  assert.equal(again.body[0].error, null);
+  assert.equal((await two).body[0].error, null);
   await next.close();
 });
 
@@ -721,7 +724,25 @@ test("when the app closes, a waiting shot is told so", async () => {
   const waiting = post(api("/shot"), { frames: ["card-3"] });
   for (let i = 0; i < 400 && app.jobs.length === 0; i++) await sleep(25);
   await app.close();
-  assert.match((await waiting).body[0].error, /app closed|never finished/);
+  assert.match((await waiting).body[0].error, /never finished/);
+  // The page also goes away for a moment when it starts anew, so the next one waits for it, but not forever.
+  const at = performance.now();
+  assert.equal((await post(api("/shot"), { frames: ["card-3"] })).status, 503);
+  assert.ok(performance.now() - at > 3000);
+  const known = performance.now();
+  assert.equal((await post(api("/shot"), { frames: ["card-3"] })).status, 503);
+  assert.ok(performance.now() - known < 1000, "and now it is known at once");
+});
+
+test("a shot asked for while the picture page starts anew waits for it", async () => {
+  await (await renderer()).close();
+  const waiting = post(api("/shot"), { frames: ["design", "card-1"] });
+  await sleep(1000);
+  const next = await renderer();
+  const { status, body } = await waiting;
+  assert.equal(status, 200, JSON.stringify(body));
+  assert.deepEqual(body.map(({ error }) => error), [null, null]);
+  await next.close();
 });
 
 const edit = (name, text) => put(join(root, "apps/web/src", name), text);

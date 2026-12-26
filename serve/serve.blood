@@ -239,6 +239,7 @@ priv fn Server.run_timers(mut s: Server) -> bool needs { std.sys.Fs, std.sys.Clo
                 // The compiler watches the files of the pages it made, and says itself what a save reaches.
                 if !s.compiler.watching.contains(root) { s.reached(root, files, false) }
             }
+            .PageBack => s.give_up_pictures()
             .Knock => s.knock()
             .Sleep => s.rest_compiler()
             .Ping => {

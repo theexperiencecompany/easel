@@ -574,7 +574,7 @@ priv fn Server.shoot(mut s: Server, i: u64, at: u64, asked: Vec<str>) needs { st
         s.reply(i, "[]")
         return
     }
-    if !s.net.has(RENDERER) { fail refused(503, "The Easel app is not running, and it takes the pictures") }
+    if !s.net.has(RENDERER) && !s.is_due(.PageBack) { fail refused(503, NO_APP) }
     let id = s.open[at].project.id.clone()
     for name in names { if s.frame(at, name)? is .Some(settings) { s.pictures.asked.push(Wanted { id: id.clone(), frame: name.clone(), settings }) } }
     s.pictures.calls.push(Call { client: s.net.token(i), id, frames: names })

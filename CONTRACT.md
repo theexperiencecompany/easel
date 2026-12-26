@@ -73,7 +73,7 @@ It has two halves. `serve/` is always on and does everything that is not compili
 | `POST /api/projects/:id/comments/:n/done` `{ "note" }` | `200` |
 | `POST /api/projects/:id/comments/:n/reply` `{ "text" }` | `200` |
 | `POST /api/projects/:id/catalog` `{ "folder": "apps/web/src/features/todo", "variations": 4 }` | `{ "components": [{ "group": "todo", "name": "TodoItem", "file", "export", "width": 480, "height": null, "variations": [{ "seed": 0, "label": "completed" }] }], "skipped": [{ "file", "reason" }] }`. Reads types, writes nothing. Can take a minute the first time |
-| `POST /api/projects/:id/shot` `{ "frames": ["v1"] }` | Empty list means every frame. `[{ "frame", "path", "error": null or text, "notes": ["No sample data for GET /user/me"] }]`. `503` when no app is there to take pictures |
+| `POST /api/projects/:id/shot` `{ "frames": ["v1"] }` | Empty list means every frame. `[{ "frame", "path", "error": null or text, "notes": ["No sample data for GET /user/me"] }]`. `503` when no app is there to take pictures. While the picture page starts anew it waits up to 8 s for that |
 
 `Comment`: `{ "n": 3, "status": "open"|"done", "state": "draft"|"sent"|"taken"|"done", "frame": "v1"|null, "text", "element": "button \"Add\""|null, "component": "TodoSidebar > Button", "source": "apps/web/src/.../TodoSidebar.tsx:41"|null, "replies": [{ "from": "you"|"agent", "text" }] }`. `element` is null when the comment is on the whole design. `n` counts up from 1 in each project. Errors are `{ "error": "text" }` with a 4xx or 5xx status.
 

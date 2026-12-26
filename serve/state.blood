@@ -47,6 +47,8 @@ enum Due {
     WaitOver { client: u64 }
     /// The renderer took too long.
     Late { job: str }
+    /// The picture page should be back by now.
+    PageBack
     KeepTaken { id: str }
     /// A file in the project's folder was saved.
     File { id: str, name: str }

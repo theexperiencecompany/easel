@@ -3,6 +3,9 @@
 namespace easel.serve
 
 const RENDERER: str = "renderer"
+/// How long the picture page may take to come back. The app starts it anew when it has grown large.
+const BACK_MS: u64 = 8_000
+const NO_APP: str = "The Easel app is not running, and it takes the pictures"
 const COVER: str = "cover"
 const TIMEOUT_MS: u64 = 15_000
 /// Components never need long. One that hangs stops all others until it is given up.
@@ -377,11 +380,26 @@ fn Server.tell_news(mut s: Server) needs { std.sys.Clock } {
 
 /// A picture page went away. It was restarted because it hung or grew large, or the app closed:
 /// either way what it was drawing did not finish. The next page is often there already, so what
-/// counts is whose work it was. What the person is looking at stays, for when a page is back.
-fn Server.renderer_gone(mut s: Server, page: u64) {
+/// counts is whose work it was. All that is wanted stays, for when a page is back.
+fn Server.renderer_gone(mut s: Server, page: u64) needs { std.sys.Clock } {
     for job in s.pictures.jobs { if !job.done && job.page == page { s.pictures.lost.push(job.name.clone()) } }
     s.pictures.look = true
+    if !s.net.has(RENDERER) { s.after(BACK_MS, .PageBack) }
+}
+
+/// The picture page had its time to come back. Without it the app is closed, and nobody waits any longer.
+fn Server.give_up_pictures(mut s: Server) {
     if s.net.has(RENDERER) { return }
-    for call in mut s.pictures.calls { for f in call.frames.clone() { if !call.answers.contains(f) { call.answers.insert(f.clone(), .Some("The Easel app closed before it took this picture")) } } }
     s.pictures.asked = []
+    s.pictures.look = true
+    let kept: Vec<Call> = []
+    for call in move std.mem.take(mut s.pictures.calls) {
+        if call.answers.is_empty() {
+            if s.net.find(call.client) is .Some(i) { s.refuse(i, refused(503, NO_APP)) }
+            continue
+        }
+        for f in call.frames { if !call.answers.contains(f) { call.answers.insert(f.clone(), .Some("The Easel app closed before it took this picture")) } }
+        kept.push(call.clone())
+    }
+    s.pictures.calls = kept
 }
