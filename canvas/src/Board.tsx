@@ -205,7 +205,7 @@ export function Board({ canvas, cover, dataVersion }: { canvas: Canvas; cover: b
           );
         })}
       </div>
-      {focused && !cover && <CommentBox key={focused} project={canvas.id} frame={focused} label={canvas.frames[focused]?.label ?? focused} comments={canvas.comments} box={box} onClose={() => setFocused(null)} />}
+      {focused && placed.frames.has(focused) && !cover && <CommentBox key={focused} project={canvas.id} frame={focused} label={canvas.frames[focused]?.label ?? focused} comments={canvas.comments} box={box} onClose={() => setFocused(null)} />}
     </div>
   );
 }
