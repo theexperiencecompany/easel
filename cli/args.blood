@@ -62,6 +62,25 @@ pub enum Command {
         @cli.Command(help: "dark or light") theme: Option<easel.core.Theme>
         look: Look
     }
+    @cli.Command(help: "Draw arrows from each frame to the next: what leads where")
+    Link {
+        @cli.Command(positional: true, help: "two frames, or more for a chain") frame: Vec<str>
+        @cli.Command(value_name: "TEXT", help: "what the person does to get there, for two frames") label: Option<str>
+    }
+    @cli.Command(help: "Remove the arrow between two frames, or all that start at one")
+    Unlink {
+        @cli.Command(positional: true) from: str
+        @cli.Command(positional: true) to: Option<str>
+    }
+    @cli.Command(help: "Make a section of new frames, linked in order")
+    Flow {
+        @cli.Command(positional: true, help: "the section, such as \"Sign in\"") title: str
+        @cli.Command(positional: true, help: "names of the new frames") frame: Vec<str>
+        @cli.Command(value_name: "SIZE", help: "phone, tablet, desktop, a width, or WxH") size: Option<str>
+        @cli.Command(help: "dark (default) or light") theme: Option<easel.core.Theme>
+        @cli.Command(value_name: "TITLE", help: "put the section in this group") group: Option<str>
+        @cli.Command(value_name: "TEXT", help: "a line beside the section's title") note: Option<str>
+    }
     @cli.Command(help: "Rename, describe, group or move a section")
     Section {
         @cli.Command(positional: true) title: str

@@ -10,8 +10,8 @@ declare global {
     show(text: string): void;
     crashed(error: Error): void;
     readable(error: Error): string;
-    /** Resolves once fonts, pictures and calls are in and nothing has changed for `quiet` ms. */
-    rest(quiet: number, patience: number): Promise<void>;
+    /** Resolves once nothing has changed for `quiet` ms, or after `patience`. While fonts, pictures or calls are on their way it waits up to `longest`. */
+    rest(quiet: number, patience: number, longest: number): Promise<void>;
     /** Rests, then says the design is ready. */
     settle(quiet: number): Promise<void>;
     /** In a gallery: starts loading what is drawn next. */
@@ -50,6 +50,7 @@ export function mount(Design: ComponentType, Providers: ComponentType<{ children
 const DESIGN_QUIET_MS = 300;
 const COMPONENT_QUIET_MS = 40;
 const COMPONENT_PATIENCE_MS = 500;
+const COMPONENT_LONGEST_MS = 1500;
 const COMPONENT_PADDING = 16;
 
 /** One real component with its made-up props. */
@@ -102,7 +103,7 @@ export function gallery(Providers: ComponentType<{ children: ReactNode }>) {
       if (!alone && document.body.childElementCount > outside + 1) drawn.redo.push(item.frame);
     }
     const expected = document.body.childElementCount;
-    await __EASEL__.rest(COMPONENT_QUIET_MS, COMPONENT_PATIENCE_MS);
+    await __EASEL__.rest(COMPONENT_QUIET_MS, COMPONENT_PATIENCE_MS, COMPONENT_LONGEST_MS);
     if (!alone && document.body.childElementCount > expected) drawn.redo = items.map(({ frame }) => frame);
     for (const place of places) place.height = height(place.place);
     return Math.ceil(document.documentElement.scrollHeight);

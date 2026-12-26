@@ -38,6 +38,7 @@ Blood is pinned to 0.0.24.
 
 Optional fields:
 
+- `links`: `[{ "from": "login", "to": "signup", "label": "No account" }]`, arrows between frames. A section whose frames are linked is laid out as a flow: left to right by who leads to whom, branches stacked, ways back routed underneath. Its columns are ignored.
 - `sections[].group`: a heading above several sections, such as a feature. Sections of one group are packed together. Keep a group's sections next to each other in the list.
 - `sections[].note`: one quiet line beside the title.
 - `frames[].label`: shown in place of the name, such as `completed, long title`.

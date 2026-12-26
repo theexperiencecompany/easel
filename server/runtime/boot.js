@@ -85,7 +85,7 @@
   };
   listen();
 
-  __EASEL__.rest = async (quiet, patience) => {
+  __EASEL__.rest = async (quiet, patience, longest) => {
     let changedAt = performance.now();
     const changed = () => { changedAt = performance.now(); };
     const page = new MutationObserver(changed);
@@ -95,7 +95,7 @@
     const start = performance.now();
     // Some designs never stop moving. They get `patience`, and only what is still loading gets longer.
     const loading = () => calls > 0 || document.fonts.status !== "loaded" || [...document.images].some((image) => !image.complete && image.loading !== "lazy");
-    while (performance.now() - start < (loading() ? LONGEST_MS : patience) && (performance.now() - changedAt < quiet || loading())) {
+    while (performance.now() - start < (loading() ? longest : patience) && (performance.now() - changedAt < quiet || loading())) {
       await new Promise((resolve) => setTimeout(resolve, 16));
       // A picture shows where an entrance animation ends, not where it was.
       if (performance.now() - changedAt > quiet / 2) for (const animation of document.getAnimations()) if (Number.isFinite(animation.effect?.getComputedTiming().endTime)) animation.finish();
@@ -104,7 +104,7 @@
     loads.disconnect();
   };
   __EASEL__.settle = async (quiet) => {
-    await __EASEL__.rest(quiet, LONGEST_MS);
+    await __EASEL__.rest(quiet, LONGEST_MS, LONGEST_MS);
     if (!failed) tell({ type: "ready" });
   };
 })();

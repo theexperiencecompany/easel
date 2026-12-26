@@ -7,7 +7,9 @@ export type Theme = "dark" | "light";
 export type ComponentSource = { file: string; export: string; seed: number; props?: Record<string, unknown> };
 export type Frame = { width: number; height: number | null; theme: Theme; label?: string; component?: ComponentSource };
 export type Section = { title: string; group?: string; note?: string; columns: string[][] };
-export type Canvas = { title: string; api: string; sections: Section[]; frames: Record<string, Frame> };
+/** An arrow from one frame to another. */
+export type Link = { from: string; to: string; label?: string };
+export type Canvas = { title: string; api: string; sections: Section[]; frames: Record<string, Frame>; links?: Link[] };
 export type Project = { id: string; slug: string; root: string; dir: string };
 
 /** An error whose text is safe and useful to show to an agent. */

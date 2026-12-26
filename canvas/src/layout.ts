@@ -1,3 +1,5 @@
+import { type Arrow, layoutFlow, type Link } from "./flow.ts";
+
 export type Theme = "dark" | "light";
 export type Frame = { width: number; height: number | null; theme: Theme; label?: string; /** Set by the catalogue on what it added itself. */ made?: string; component?: { file: string; export: string; seed: number } };
 /** `sharp` when it also exists at twice the size. */
@@ -8,6 +10,7 @@ export type Canvas = {
   id: string; title: string; api: string;
   sections: Section[];
   frames: Record<string, Frame>;
+  links?: Link[];
   pictures: Record<string, Picture>;
   /** Frames whose picture is missing or old. */
   stale: string[];
@@ -15,11 +18,13 @@ export type Canvas = {
   failed: Record<string, string>;
   missing: Record<string, string[]>;
   waiting: boolean;
+  /** Goes up each time the server has taken every picture that was asked for. */
+  round?: number;
   comments: Comment[];
 };
 export type Rect = { x: number; y: number; width: number; height: number };
 export type Box = Rect & { title: string; note?: string };
-export type Placed = { frames: Map<string, Rect>; boxes: Box[]; groups: (Rect & { title: string })[]; bounds: Rect };
+export type Placed = { frames: Map<string, Rect>; boxes: Box[]; groups: (Rect & { title: string })[]; arrows: Arrow[]; bounds: Rect };
 export type View = { width: number; height: number };
 
 const FRAME_GAP = 40;
@@ -39,10 +44,11 @@ type Block = { width: number; height: number };
  * Turns groups, sections, columns and frames into positions. Nothing can overlap, whatever the sizes:
  * a section is a box around its variations, and boxes, like the columns inside them, run across and wrap.
  */
-export function layout(canvas: Pick<Canvas, "sections" | "frames" | "pictures">, measured: Record<string, number>): Placed {
+export function layout(canvas: Pick<Canvas, "sections" | "frames" | "links" | "pictures">, measured: Record<string, number>): Placed {
   const frames = new Map<string, Rect>();
   const boxes: Box[] = [];
   const groups: Placed["groups"] = [];
+  const arrows: Arrow[] = [];
   const drawn = runs(canvas.sections).map((run) => {
     const inside = run.sections.map((section) => arrange(section, canvas, measured));
     const { places, width, height } = pack(inside, BOX_GAP);
@@ -53,16 +59,35 @@ export function layout(canvas: Pick<Canvas, "sections" | "frames" | "pictures">,
   for (const [position, { run, inside, places, title, height: groupHeight, width: groupWidth }] of drawn.entries()) {
     const corner = corners[position] as { x: number; y: number };
     if (run.group !== undefined) groups.push({ title: run.group, x: corner.x, y: corner.y, width: groupWidth, height: groupHeight });
-    for (const [index, { frames: own, width: boxWidth, height: boxHeight }] of inside.entries()) {
+    for (const [index, { frames: own, arrows: ownArrows, width: boxWidth, height: boxHeight }] of inside.entries()) {
       const at = places[index] as { x: number; y: number };
       const x = corner.x + at.x;
       const y = corner.y + title + at.y;
       const { title: name, note } = run.sections[index] as Section;
       boxes.push({ x, y, width: boxWidth, height: boxHeight, title: name, ...(note && { note }) });
+      const move = (point: { x: number; y: number }) => ({ x: x + point.x, y: y + point.y });
+      for (const { points, label } of ownArrows) arrows.push({ points: points.map(move), ...(label && { label: { ...label, at: move(label.at) } }) });
       for (const [frame, rect] of own) frames.set(frame, { ...rect, x: x + rect.x, y: y + rect.y });
     }
   }
-  return { frames, boxes, groups, bounds: { x: 0, y: 0, width: Math.max(width, 1), height: Math.max(height, 1) } };
+  for (const { from, to, label } of canvas.links ?? []) {
+    const start = frames.get(from);
+    const end = frames.get(to);
+    if (start && end && sectionOf(canvas.sections, from) !== sectionOf(canvas.sections, to)) arrows.push(between(start, end, label));
+  }
+  return { frames, boxes, groups, arrows, bounds: { x: 0, y: 0, width: Math.max(width, 1), height: Math.max(height, 1) } };
+}
+
+const sectionOf = (sections: Section[], name: string) => sections.findIndex(({ columns }) => columns.some((column) => column.includes(name)));
+
+/** An arrow between frames of different sections: straight across, or down and over. */
+function between(start: Rect, end: Rect, text: string | undefined): Arrow {
+  const right = end.x >= start.x + start.width;
+  const from = { x: right ? start.x + start.width : start.x + start.width / 2, y: right ? start.y + start.height / 2 : end.y > start.y ? start.y + start.height : start.y };
+  const to = { x: right ? end.x : end.x + end.width / 2, y: right ? end.y + end.height / 2 : end.y > start.y ? end.y : end.y + end.height };
+  const middle = right ? { x: (from.x + to.x) / 2, y: 0 } : { x: 0, y: (from.y + to.y) / 2 };
+  const corners = right ? [{ x: middle.x, y: from.y }, { x: middle.x, y: to.y }] : [{ x: from.x, y: middle.y }, { x: to.x, y: middle.y }];
+  return { points: [from, ...corners, to], ...(text && { label: { text, at: { x: (corners[0]!.x + corners[1]!.x) / 2, y: (corners[0]!.y + corners[1]!.y) / 2 }, room: 200 } }) };
 }
 
 /** Neighbouring sections of one group go together. A section without a group stands alone. */
@@ -76,7 +101,23 @@ function runs(sections: Section[]): { group?: string; sections: Section[] }[] {
   return found;
 }
 
-function arrange({ columns }: Section, canvas: Pick<Canvas, "frames" | "pictures">, measured: Record<string, number>): Block & { frames: [string, Rect][] } {
+function arrange({ columns }: Section, canvas: Pick<Canvas, "frames" | "links" | "pictures">, measured: Record<string, number>): Block & { frames: [string, Rect][]; arrows: Arrow[] } {
+  const heightOf = (name: string, { width, height }: Frame) => {
+    const picture = canvas.pictures[name];
+    return height ?? measured[name] ?? (picture ? Math.round(width * picture.ratio) : UNMEASURED_HEIGHT);
+  };
+  const names = columns.flat().filter((name) => canvas.frames[name]);
+  const links = (canvas.links ?? []).filter(({ from, to }) => from !== to && names.includes(from) && names.includes(to));
+  if (links.length > 0) {
+    const sizes = new Map(names.map((name) => { const frame = canvas.frames[name] as Frame; return [name, { width: frame.width, height: heightOf(name, frame) }]; }));
+    const flow = layoutFlow(names, sizes, links, LABEL);
+    const move = ({ x, y }: { x: number; y: number }) => ({ x: x + BOX_PADDING, y: y + BOX_TITLE });
+    return {
+      frames: [...flow.places].map(([name, at]) => [name, { ...move(at), ...(sizes.get(name) as Block) }]),
+      arrows: flow.arrows.map(({ points, label }) => ({ points: points.map(move), ...(label && { label: { ...label, at: move(label.at) } }) })),
+      width: flow.width + BOX_PADDING * 2, height: BOX_TITLE + flow.height + BOX_PADDING,
+    };
+  }
   const stacks = columns.map((column) => {
     const inside: [string, Rect][] = [];
     let y = 0;
@@ -84,8 +125,7 @@ function arrange({ columns }: Section, canvas: Pick<Canvas, "frames" | "pictures
     for (const name of column) {
       const frame = canvas.frames[name];
       if (!frame) continue;
-      const picture = canvas.pictures[name];
-      const height = frame.height ?? measured[name] ?? (picture ? Math.round(frame.width * picture.ratio) : UNMEASURED_HEIGHT);
+      const height = heightOf(name, frame);
       inside.push([name, { x: 0, y: y + LABEL, width: frame.width, height }]);
       y += LABEL + height + FRAME_GAP;
       width = Math.max(width, frame.width);
@@ -97,7 +137,7 @@ function arrange({ columns }: Section, canvas: Pick<Canvas, "frames" | "pictures
     const at = places[index] as { x: number; y: number };
     return [name, { ...rect, x: BOX_PADDING + at.x + rect.x, y: BOX_TITLE + at.y + rect.y }];
   }));
-  return { frames, width: Math.max(width, 320) + BOX_PADDING * 2, height: BOX_TITLE + height + BOX_PADDING };
+  return { frames, arrows: [], width: Math.max(width, 320) + BOX_PADDING * 2, height: BOX_TITLE + height + BOX_PADDING };
 }
 
 /** Places blocks in rows, in order. */

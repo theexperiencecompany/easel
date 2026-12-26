@@ -28,13 +28,15 @@ export class Pictures {
   readonly #workspaces: Workspaces;
   readonly #isOld: IsOld;
   readonly #onTaken: Taken;
+  readonly #onThrough: (project: Project) => void;
   /** Pictures an agent is waiting for. They go first. */
   #asked: (Wanted & { finish: (error: string | null) => void })[] = [];
   /** Frames the person is looking at, nearest first, by project. Replaced whenever they move. */
   readonly #seen = new Map<string, { project: Project; frames: string[]; png: boolean }>();
   #running: Job[] = [];
 
-  constructor(hub: Hub, workspaces: Workspaces, isOld: IsOld, onTaken: Taken) {
+  constructor(hub: Hub, workspaces: Workspaces, isOld: IsOld, onTaken: Taken, onThrough: (project: Project) => void) {
+    this.#onThrough = onThrough;
     this.#hub = hub;
     this.#workspaces = workspaces;
     this.#isOld = isOld;
@@ -69,9 +71,19 @@ export class Pictures {
     for (const { project, frame } of job.wanted) {
       const result = results[frame] ?? { error: "The renderer did not answer for this one" };
       const error = "error" in result ? result.error : null;
-      this.#onTaken(project, frame, result, job.png);
+      try {
+        this.#onTaken(project, frame, result, job.png);
+      } catch (error) {
+        // Such as a project whose folder is gone. The others still get their pictures.
+        console.error(frame, error);
+      }
       for (const { finish } of this.#asked.filter((asked) => asked.project.id === project.id && asked.frame === frame)) finish(error);
       this.#asked = this.#asked.filter((asked) => asked.project.id !== project.id || asked.frame !== frame);
+    }
+    const seen = job.wanted[0] && this.#seen.get(job.wanted[0].project.id);
+    if (seen?.frames.length === 0 && this.#running.length === 0) {
+      this.#seen.delete(seen.project.id);
+      this.#onThrough(seen.project);
     }
     this.#next();
   }
@@ -118,8 +130,12 @@ export class Pictures {
       const considered = new Set(wanted.length > 0 ? wanted.map(({ frame }) => frame) : (together(ahead, Number.POSITIVE_INFINITY) ?? ahead).map(({ frame }) => frame));
       seen.frames = seen.frames.filter((frame) => !considered.has(frame) && frames[frame]);
       if (wanted.length > 0) return { wanted, png: seen.png };
-      if (seen.frames.length === 0) this.#seen.delete(id);
-      else return this.#nextSeen();
+      if (seen.frames.length > 0) return this.#nextSeen();
+      // Still in the list until the last job is back, which is when the page hears about it.
+      if (this.#running.length === 0) {
+        this.#seen.delete(id);
+        this.#onThrough(seen.project);
+      }
     }
     return null;
   }

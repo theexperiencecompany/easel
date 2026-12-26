@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { CommentBox } from "./CommentBox.tsx";
+import { cameraMoved } from "./FrameMeter.tsx";
 import { FrameView } from "./FrameView.tsx";
 import { type Camera, type Canvas, type Section, fit, inView, layout } from "./layout.ts";
 import { onDesignMessage } from "./messages.ts";
@@ -33,7 +34,8 @@ function drawable(sections: Section[], frames: Canvas["frames"], failed: Canvas[
 /** One project's canvas: a painted surface with the few running designs laid over it. */
 export function Board({ canvas, cover, dataVersion }: { canvas: Canvas; cover: boolean; dataVersion: number }) {
   const view = useRef<HTMLDivElement>(null);
-  const surface = useRef<HTMLCanvasElement>(null);
+  const surfaces = [useRef<HTMLCanvasElement>(null), useRef<HTMLCanvasElement>(null)] as const;
+  const [first, second] = surfaces;
   const world = useRef<HTMLDivElement>(null);
   const painter = useRef<Painter | null>(null);
   const [measured, setMeasured] = useState<Record<string, number>>({});
@@ -42,14 +44,13 @@ export function Board({ canvas, cover, dataVersion }: { canvas: Canvas; cover: b
   // New pictures bring real heights. They move everything after them, so they count once what is in view is complete.
   // Parts that only work inside another component drop out at the same moment.
   const [known, setKnown] = useState({ pictures: canvas.pictures, failed: canvas.failed });
-  const { sections, frames } = canvas;
-  const placed = useMemo(() => layout({ sections: drawable(sections, frames, known.failed), frames, pictures: known.pictures }, measured), [sections, frames, known, measured]);
+  const { sections, frames, links } = canvas;
+  const placed = useMemo(() => layout({ sections: drawable(sections, frames, known.failed), frames, ...(links && { links }), pictures: known.pictures }, measured), [sections, frames, links, known, measured]);
   const scene = useRef<Scene>({ canvas, placed, focused, labels: !cover });
   scene.current = { canvas, placed, focused, labels: !cover };
 
   const viewSize = () => ({ width: view.current?.clientWidth ?? 0, height: view.current?.clientHeight ?? 0 });
-  /** What was asked for and has not come yet. */
-  const asked = useRef(new Set<string>());
+  const asked = useRef(false);
   const box = useRef<HTMLFormElement>(null);
   const resting = useRef<ReturnType<typeof setTimeout>>(undefined);
   const follow = useCallback((camera: Camera) => {
@@ -63,12 +64,13 @@ export function Board({ canvas, cover, dataVersion }: { canvas: Canvas; cover: b
     box.current.style.transform = `translate(${Math.round(x)}px, ${Math.round(y)}px)`;
   }, []);
   const paint = useCallback((camera: Camera) => {
-    painter.current?.paint(scene.current, camera, viewSize());
+    painter.current?.refresh();
     follow(camera);
   }, [follow]);
   const move = useCallback((camera: Camera) => {
     clearTimeout(resting.current);
-    painter.current?.move(scene.current, camera, viewSize());
+    cameraMoved();
+    painter.current?.move(camera);
     follow(camera);
   }, [follow]);
   const wake = useCallback((name: string) => setLive((before) => (before[0] === name ? before : [name, ...before.filter((other) => other !== name)].slice(0, KEEP_LIVE))), []);
@@ -86,8 +88,8 @@ export function Board({ canvas, cover, dataVersion }: { canvas: Canvas; cover: b
     const sharp = needsSharp(camera.zoom * devicePixelRatio);
     const wanted = visible.filter((name) => old.has(name) || (sharp && scene.current.canvas.pictures[name]?.sharp === false)).slice(0, MOST_WANTED);
     // Pictures are only taken of what someone is looking at, however many designs there are.
-    if (wanted.length > 0 || asked.current.size > 0) void fetch(`/api/projects/${scene.current.canvas.id}/view`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ frames: wanted, sharp }) });
-    asked.current = new Set(wanted);
+    if (wanted.length > 0 || asked.current) void fetch(`/api/projects/${scene.current.canvas.id}/view`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ frames: wanted, sharp }) });
+    asked.current = wanted.length > 0;
     const { pictures, failed } = scene.current.canvas;
     if (wanted.length === 0) setKnown((before) => (before.pictures === pictures && before.failed === failed ? before : { pictures, failed }));
   }, [cover, paint]);
@@ -106,13 +108,14 @@ export function Board({ canvas, cover, dataVersion }: { canvas: Canvas; cover: b
   });
 
   useLayoutEffect(() => {
-    if (!surface.current) return;
+    if (!first.current || !second.current) return;
     let queued = 0;
     const repaint = () => { queued ||= requestAnimationFrame(() => { queued = 0; paint(camera.current); announceCover(); }); };
     const announceCover = () => {
-      if (cover && !painter.current?.busy) parent.postMessage({ easel: true, frame: "cover", type: "ready" }, location.origin);
+      if (cover && painter.current?.busy) return void setTimeout(announceCover, 30);
+      if (cover) parent.postMessage({ easel: true, frame: "cover", type: "ready" }, location.origin);
     };
-    const made = new Painter(surface.current, repaint);
+    const made = new Painter([first.current, second.current], { scene: () => scene.current, camera: () => camera.current, view: viewSize }, repaint);
     painter.current = made;
     if (cover) camera.current = fit(scene.current.placed.bounds, viewSize(), COVER_PADDING);
     repaint();
@@ -121,7 +124,7 @@ export function Board({ canvas, cover, dataVersion }: { canvas: Canvas; cover: b
       made.close();
       painter.current = null;
     };
-  }, [cover, paint, camera]);
+  }, [cover, paint, camera, first, second]);
 
   // When the layout changes, what the person is looking at stays where it is.
   const before = useRef(placed);
@@ -146,14 +149,8 @@ export function Board({ canvas, cover, dataVersion }: { canvas: Canvas; cover: b
 
   // Frames move when one is added or grows, so what is near can change without the camera moving.
   useEffect(() => { if (!cover) settle(camera.current); }, [placed, settle, camera, cover]);
-  // Asks for the next ones once all of these are here.
-  useEffect(() => {
-    if (cover || asked.current.size === 0) return;
-    const { pictures, stale } = canvas;
-    const old = new Set(stale);
-    const sharp = needsSharp(camera.current.zoom * devicePixelRatio);
-    if ([...asked.current].every((name) => !old.has(name) && (!sharp || pictures[name]?.sharp !== false))) settle(camera.current);
-  }, [canvas, settle, camera, cover]);
+  // The server is through with what was asked for, so it is time for the next ones.
+  useEffect(() => { if (!cover) settle(camera.current); }, [canvas.round, settle, camera, cover]);
 
   useEffect(() => onDesignMessage((message) => {
     if (message.type === "size") setMeasured((before) => (before[message.frame] === message.height ? before : { ...before, [message.frame]: message.height }));
@@ -183,7 +180,8 @@ export function Board({ canvas, cover, dataVersion }: { canvas: Canvas; cover: b
   if (placed.frames.size === 0) return <p className="empty">Nothing here yet. Designs appear as the agent adds them.</p>;
   return (
     <div ref={view} className="view" onPointerMove={hover}>
-      <canvas ref={surface} />
+      <canvas ref={first} />
+      <canvas ref={second} />
       <div ref={world} className="world">
         {/* In name order, because moving an iframe in the page reloads it. */}
         {live.filter((name) => placed.frames.has(name)).toSorted().map((name) => {

@@ -48,12 +48,22 @@ pub struct Section {
     priv rest: str = ""
 }
 
+/// An arrow between two frames: what a person does on one leads to the other.
+@derive(Eq)
+pub struct Link {
+    pub from: str
+    pub to: str
+    pub label: str = ""
+    priv rest: str = ""
+}
+
 pub struct Layout {
     pub title: str
     /// `sample`, or the base URL of a running API.
     pub api: str
     pub sections: Vec<Section>
     pub frames: Map<str, Frame>
+    pub links: Vec<Link> = []
     priv rest: str = ""
 }
 
@@ -139,6 +149,9 @@ pub fn Layout.check(l: Layout) fails { Problem } {
     }
     for f in l.frames.keys_view() {
         if !seen.contains(f) { fail problem("frame \"$f\" is in no column") }
+    }
+    for k in l.links {
+        if !seen.contains(k.from) || !seen.contains(k.to) { fail problem("the link from \"${k.from}\" to \"${k.to}\" has a frame that is not there") }
     }
 }
 
@@ -380,7 +393,47 @@ pub fn Layout.gather_groups(mut l: Layout) {
 pub fn Layout.remove(mut l: Layout, name: str) fails { Problem } {
     l.take(name)?
     let _ = l.frames.shift_remove(name)
+    l.drop_dead_links()
 }
+
+/// Takes away links of frames that are gone.
+pub fn Layout.drop_dead_links(mut l: Layout) {
+    let links = std.mem.take(mut l.links)
+    for k in move links { if l.frames.contains(k.from) && l.frames.contains(k.to) { l.links.push(move k) } }
+}
+
+/// Links each frame to the next, all of them or none. A link that is there gets the new label, if one is given.
+pub fn Layout.link(mut l: Layout, names: Vec<str>, label: Option<str>) fails { Problem } {
+    if names.len() < 2 { fail misuse("Name at least two frames, such as: easel link login home") }
+    if label.is_some() && names.len() > 2 { fail misuse("A label is for one link, so name two frames with --label.") }
+    for i in 0..names.len() {
+        let _ = l.find(names[i])?
+        if i > 0 && names[i] == names[i - 1] { fail misuse("\"${names[i]}\" cannot link to itself.") }
+    }
+    for i in 1..names.len() {
+        let known: Option<u64> = .None
+        for k in 0..l.links.len() { if l.links[k].from == names[i - 1] && l.links[k].to == names[i] { known = .Some(k) } }
+        if known is .Some(k) { if label is .Some(text) { l.links[k].label = text.clone() } } else {
+            l.links.push(Link { from: names[i - 1].clone(), to: names[i].clone(), label: (label ?? "").clone() })
+        }
+    }
+}
+
+/// Takes away the link from one frame to another, or every link that starts at `from`. Returns how many.
+pub fn Layout.unlink(mut l: Layout, from: str, to: Option<str>) -> u64 fails { Problem } {
+    let _ = l.find(from)?
+    if to is .Some(name) { let _ = l.find(name)? }
+    let before = l.links.len()
+    l.links.retain { k => k.from != from || to.is_some() && to != .Some(k.to.clone()) }
+    if l.links.len() == before {
+        let named = if to is .Some(name) { " to \"$name\"" } else { "" }
+        fail misuse("There is no link from \"$from\"$named. See them with: easel layout")
+    }
+    before - l.links.len()
+}
+
+/// `login -> signup "No account"`
+pub fn Link.text(k: Link) -> str { if k.label.is_empty() { "${k.from} -> ${k.to}" } else { "${k.from} -> ${k.to} \"${k.label}\"" } }
 
 pub fn size_text(f: Frame) -> str {
     if f.height is .Some(h) { "${f.width}x$h" } else { "${f.width} wide" }
@@ -435,4 +488,7 @@ priv fn push_outline(mut out: str, l: Layout, s: Section, detailed: bool) {
             out.push("\n")
         }
     }
+    let inside: Set<str> = Set.new()
+    for c in s.columns { for name in c { let _ = inside.insert(name.clone()) } }
+    for k in l.links { if inside.contains(k.from) { out.push("  ${k.text()}\n") } }
 }

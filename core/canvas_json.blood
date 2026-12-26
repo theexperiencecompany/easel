@@ -31,6 +31,10 @@ pub fn Layout.decode(text: str) -> Layout fails { std.json.Bad } {
                     l.frames.insert(move owned, read_frame(mut p)?)
                 }
             }
+            "links" => {
+                p.enter_array()?
+                while p.next_elem_kind()?.is_some() { l.links.push(read_link(mut p)?) }
+            }
             _ => carry(mut l.rest, key, p.read_raw()?)
         }
     }
@@ -55,6 +59,21 @@ priv fn read_section(mut p: std.json.Pull) -> Section fails { std.json.Bad } {
         }
     }
     s
+}
+
+priv fn read_link(mut p: std.json.Pull) -> Link fails { std.json.Bad } {
+    let k = Link { from: "", to: "" }
+    p.enter_object()?
+    while p.next_field_key()? is .Some(raw) {
+        let key = std.json.key_str(raw)?
+        match key {
+            "from" => { k.from = p.read_str()? }
+            "to" => { k.to = p.read_str()? }
+            "label" => { k.label = p.decode<Option<str>>()? ?? "" }
+            _ => carry(mut k.rest, key, p.read_raw()?)
+        }
+    }
+    k
 }
 
 priv fn read_frame(mut p: std.json.Pull) -> Frame fails { std.json.Bad } {
@@ -115,6 +134,17 @@ pub fn Layout.encode(l: Layout) -> std.bytes.Bytes {
         push_frame(mut out, f)
     }
     out.push_str(if l.frames.is_empty() { "}" } else { "\n  }" })
+    if !l.links.is_empty() { out.push_str(",\n  \"links\": [") }
+    for i in 0..l.links.len() {
+        let k = l.links[i]
+        out.push_str(if i == 0 { "\n    { \"from\": " } else { ",\n    { \"from\": " })
+        std.json.push_str(mut out, k.from)
+        push_text(mut out, "to", k.to)
+        push_text(mut out, "label", k.label)
+        out.push_str(k.rest)
+        out.push_str(" }")
+    }
+    if !l.links.is_empty() { out.push_str("\n  ]") }
     out.push_str(l.rest)
     out.push_str("\n}\n")
     out

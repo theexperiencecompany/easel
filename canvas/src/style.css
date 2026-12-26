@@ -8,6 +8,7 @@
   --accent: #0a84ff;
   --warning: #f0a04b;
   --edge: rgb(255 255 255 / 0.14);
+  --link: #8e8e98;
   /* How much of the page the app's sidebar and toolbar cover. Set by the app. */
   --covered-left: 0px;
   --covered-top: 0px;
@@ -19,7 +20,7 @@
 body { margin: 0; }
 body, .view { overflow: hidden; overscroll-behavior: none; }
 .view { position: fixed; inset: 0; user-select: none; -webkit-user-select: none; cursor: default; }
-.view canvas { position: absolute; top: 0; left: 0; transform-origin: 0 0; will-change: transform; }
+.view > canvas { position: absolute; top: 0; left: 0; transform-origin: 0 0; will-change: transform; }
 .world { position: absolute; transform-origin: 0 0; }
 .world iframe { position: absolute; border: 0; border-radius: 12px; opacity: 0; }
 .world iframe.drawn { opacity: 1; }
@@ -55,3 +56,9 @@ body, .view { overflow: hidden; overscroll-behavior: none; }
 .comment button:active { transform: scale(0.94); }
 .comment button:disabled { opacity: 0.35; cursor: default; }
 .comment { cursor: default; }
+
+.meter {
+  position: fixed; bottom: 14px; left: calc(50% + var(--covered-left) / 2); display: flex; align-items: center; gap: 10px; padding: 6px 12px;
+  transform: translateX(-50%); border-radius: 16px; background: var(--chip); font-size: 12px; font-variant-numeric: tabular-nums; pointer-events: none;
+}
+.meter span { min-width: 150px; }

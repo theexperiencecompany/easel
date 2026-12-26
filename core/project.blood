@@ -186,6 +186,8 @@ pub struct NewFrames {
     pub component: Option<Component> = .None
     /// For the section they land in.
     pub section: SectionEdit = SectionEdit {}
+    /// Link them in the order given.
+    pub flow: bool = false
 }
 
 /// Adds frames to the canvas and makes the files that are missing.
@@ -218,6 +220,7 @@ pub fn Project.add(p: Project, new: NewFrames) -> Layout needs { std.sys.Fs, std
     }
     let title = l.sections[l.find(new.names[0])?.section].title.clone()
     l.edit_section(title, new.section)?
+    if new.flow && new.names.len() > 1 { l.link(new.names, .None)? }
     p.write(l)?
     l
 }

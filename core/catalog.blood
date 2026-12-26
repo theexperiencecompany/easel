@@ -97,7 +97,10 @@ pub fn Layout.merge(mut l: Layout, catalog: Catalog, folder: str) -> Merged {
         }
     }
     l.frames = move frames
-    if !out.removed.is_empty() { l.drop_missing() }
+    if !out.removed.is_empty() {
+        l.drop_missing()
+        l.drop_dead_links()
+    }
 
     let home: Map<str, u64> = Map.new()
     let titles: Set<str> = Set.new()

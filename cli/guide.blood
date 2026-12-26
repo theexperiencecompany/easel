@@ -14,6 +14,10 @@ A person looks, tries them and comments. You write the files and fix what they s
      easel add empty error --section "States"
    One section for each thing you compare, its variations inside, and --group for
    the feature it belongs to. easel section renames, describes and moves them.
+   Screens that lead to each other are a flow. It lays itself out, with arrows:
+     easel flow "Sign in" login home --size desktop
+     easel add signup --section "Sign in" --size desktop
+     easel link login signup --label "No account"     a branch
    When only props change, use --component instead of writing a file:
      easel add done --component src/TodoItem.tsx --props '{"completed": true}'
      easel add a b c --component src/TodoItem.tsx     three made-up looks

@@ -201,6 +201,22 @@ test("a frame can be a component with no file, and an agent can change its look"
   assert.deepEqual(placed(canvas(repo, "parts")), ["a", "c"]);
 });
 
+test("a flow is a section of linked frames, and links can cross sections", async () => {
+  await ok(["new", "Flows"]);
+  const at = { extra: { EASEL_PROJECT: "flows" } };
+  assert.match(await ok(["flow", "Sign in", "login", "home", "--size", "desktop", "--group", "auth"], at), /"Sign in": login -> home\n$/);
+  await ok(["add", "signup", "--section", "Other"], at);
+  assert.match(await ok(["link", "login", "signup", "--label", "No account"], at), /login -> signup "No account"\n  They are in different sections.*easel move signup --section "Sign in"/);
+  assert.deepEqual(canvas(repo, "flows").links, [{ from: "login", to: "home" }, { from: "login", to: "signup", label: "No account" }]);
+  assert.match(await ok(["layout"], at), /  login -> signup "No account"\n/);
+  assert.equal((await easel(["link", "login", "login"], at)).code, 2);
+  assert.equal((await easel(["flow", "X", "login"], at)).code, 2);
+  await ok(["unlink", "login", "home"], at);
+  await ok(["rm", "signup"], at);
+  assert.equal(canvas(repo, "flows").links, undefined);
+  await ok(["rm-project", "flows", "--yes"]);
+});
+
 test("never guesses between projects", async () => {
   await ok(["rm-project", "parts", "--yes"]);
   await ok(["new", "Second"]);

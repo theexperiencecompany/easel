@@ -5,6 +5,7 @@ import type { Canvas, Picture } from "./layout.ts";
 type Event =
   | { type: "canvas"; canvas: Canvas }
   | { type: "taken"; pictures: Record<string, Picture>; failed: Record<string, string> }
+  | { type: "through"; stale: string[] }
   | { type: "stale"; frames: string[] }
   | { type: "missing"; missing: Canvas["missing"] }
   | { type: "waiting"; waiting: boolean }
@@ -43,6 +44,7 @@ export function useProject(id: string, follow: boolean) {
           const others = Object.entries(canvas.failed).filter(([name]) => !(name in pictures));
           return { ...canvas, pictures: { ...canvas.pictures, ...pictures }, failed: { ...Object.fromEntries(others), ...failed }, stale: canvas.stale.filter((name) => !(name in pictures) && !(name in failed)) };
         });
+        case "through": return setCanvas((canvas) => canvas && { ...canvas, stale: event.stale, round: (canvas.round ?? 0) + 1 });
         case "stale": return setCanvas((canvas) => canvas && { ...canvas, stale: [...new Set([...canvas.stale, ...event.frames])] });
         case "missing": return change({ missing: event.missing });
         case "waiting": return change({ waiting: event.waiting });

@@ -33,7 +33,7 @@ const TYPES: Record<string, string> = { ".html": "text/html", ".js": "text/javas
 
 const hub = new Hub();
 const workspaces = new Workspaces(hub, filesReached);
-const pictures = new Pictures(hub, workspaces, isOld, pictureTaken);
+const pictures = new Pictures(hub, workspaces, isOld, pictureTaken, (project) => hub.send(project.id, { type: "through", stale: freshnessOf(project).stale(readCanvas(project)) }));
 const comments = new Map<string, Comments>();
 /** Calls a design made that its sample data does not answer, by project then frame. */
 const missing = new Map<string, Map<string, Set<string>>>();

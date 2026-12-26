@@ -30,6 +30,19 @@ static bool is_web(NSURL *url) { return [@[ @"http", @"https", @"mailto" ] conta
 - (void)_killWebContentProcessAndResetState;
 @end
 
+@interface WKPreferences (EaselPrivate)
++ (NSArray *)_features;
+- (void)_setEnabled:(BOOL)on forFeature:(id)feature;
+@end
+
+// WebKit draws pages at about 60 frames a second whatever the display can do, unless told not to.
+static void draw_at_full_speed(WKPreferences *preferences) {
+    if (![WKPreferences respondsToSelector:@selector(_features)] || ![preferences respondsToSelector:@selector(_setEnabled:forFeature:)]) return;
+    for (id feature in [WKPreferences _features]) {
+        if ([[feature valueForKey:@"key"] isEqual:@"PreferPageRenderingUpdatesNear60FPSEnabled"]) [preferences _setEnabled:NO forFeature:feature];
+    }
+}
+
 // A design must not swallow the app's own shortcuts, so the menu bar is asked first.
 @interface EaselWebView : WKWebView
 @end
@@ -57,6 +70,7 @@ static bool is_web(NSURL *url) { return [@[ @"http", @"https", @"mailto" ] conta
     WKWebViewConfiguration *conf = [WKWebViewConfiguration new];
     [conf.userContentController addScriptMessageHandler:self name:@"easel"];
     [conf.preferences setValue:@YES forKey:@"developerExtrasEnabled"];
+    draw_at_full_speed(conf.preferences);
     conf.preferences.inactiveSchedulingPolicy = sleeps ? WKInactiveSchedulingPolicySuspend : WKInactiveSchedulingPolicyNone;
     _view = [[EaselWebView alloc] initWithFrame:(NSRect){NSZeroPoint, kRenderSize} configuration:conf];
     _view.navigationDelegate = self;

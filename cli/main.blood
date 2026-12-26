@@ -160,6 +160,28 @@ priv fn run(a: Args) -> u8
             let f = l.frame(frame)?
             print("$frame is now ${easel.core.size_text(f)}, ${easel.core.theme_name(f.theme)}\n")?
         }
+        .Link { frame, label } => {
+            let l = c.choose()?.edit { l => l.link(frame, label)? }?
+            for i in 1..frame.len() {
+                for k in l.links { if k.from == frame[i - 1] && k.to == frame[i] { print("${k.text()}\n")? } }
+                let from = l.sections[l.find(frame[i - 1])?.section].title.clone()
+                let to = l.sections[l.find(frame[i])?.section].title.clone()
+                if from != to { print("  They are in different sections, \"$from\" and \"$to\". To show one flow: easel move ${frame[i]} --section \"$from\"\n")? }
+            }
+        }
+        .Unlink { from, to } => {
+            let gone: u64 = 0
+            let _ = c.choose()?.edit { l => gone = l.unlink(from, to)? }?
+            print("Removed ${if gone == 1 { "1 link" } else { "$gone links" }}\n")?
+        }
+        .Flow { title, frame, size, theme, group, note } => {
+            if frame.is_empty() { fail easel.core.misuse("Name the frames in order, such as: easel flow \"$title\" login home") }
+            let p = c.choose()?
+            let edit = easel.core.FrameEdit { size: size_of_flag(size)?, theme }
+            let l = p.add(easel.core.NewFrames { names: frame.clone(), place: .In(title.clone()), edit, flow: true, section: easel.core.SectionEdit { group: group.clone(), note: note.clone() } })?
+            for f in frame { print("${p.file(f)}  ${easel.core.size_text(l.frame(f)?)}\n")? }
+            print("\"$title\": ${std.text.join(frame, " -> ")}\n")?
+        }
         .Section { title, rename, note, group, first, after } => {
             if rename.is_none() && note.is_none() && group.is_none() && !first && after.is_none() {
                 fail easel.core.misuse("Say what to change with --rename, --note, --group, --first or --after. To see its frames: easel layout --section \"$title\"")

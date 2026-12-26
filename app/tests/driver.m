@@ -70,16 +70,6 @@ static void key(NSString *chars, int code, NSEventModifierFlags mods) {
 - (NSWindow *)driver_keyWindow { return window(); }
 @end
 
-// Says which events reach the web view.
-static void trace(SEL sel) {
-    Class c = NSClassFromString(@"EaselWebView");
-    IMP real = class_getMethodImplementation(c, sel);
-    class_replaceMethod(c, sel, imp_implementationWithBlock(^(id self, NSEvent *e) {
-        fprintf(stderr, "web view got %s\n", sel_getName(sel));
-        ((void (*)(id, SEL, NSEvent *))real)(self, sel, e);
-    }), "v@:@");
-}
-
 static void swap(Class c, SEL a, SEL b) { method_exchangeImplementations(class_getInstanceMethod(c, a), class_getInstanceMethod(c, b)); }
 
 static void post_cg(CGEventRef cg, double x, double y) {
@@ -111,6 +101,35 @@ static void pinch(double x, double y, double by, int phase) {
     CGEventSetIntegerValueField(cg, 132, phase);
     CGEventSetDoubleValueField(cg, 113, by);
     post_cg(cg, x, y);
+}
+
+// Moves the canvas for some seconds as a hand on the trackpad does, an event for each refresh of a 120 Hz display.
+static void moves(NSString *how, double x, double y, double seconds) {
+    __block int i = 0;
+    int most = (int)(seconds * 120);
+    bool flick = [how isEqual:@"flick"], zoom = [how isEqual:@"pinch"];
+    static dispatch_source_t timer;
+    timer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, DISPATCH_TIMER_STRICT, dispatch_get_main_queue());
+    dispatch_source_set_timer(timer, DISPATCH_TIME_NOW, NSEC_PER_SEC / 120, 0);
+    dispatch_source_set_event_handler(timer, ^{
+        if (i > most) return dispatch_source_cancel(timer);
+        if (zoom) {
+            pinch(x, y, i == 0 || i == most ? 0 : 0.012 * (i / 120 % 2 ? -1 : 1), i == 0 ? 1 : i == most ? 4 : 2);
+        } else {
+            // A flick: a tenth of a second of finger, then momentum that dies away over a second, back and forth.
+            int at = flick ? i % 132 : i;
+            int way = flick ? (i / 132 % 2 ? -1 : 1) : (i / 120 % 2 ? -1 : 1);
+            bool coasting = flick && at > 12;
+            double speed = flick ? (coasting ? 60 * exp(-(at - 12) / 30.0) : 60) : 4;
+            CGEventRef cg = CGEventCreateScrollWheelEvent(NULL, kCGScrollEventUnitPixel, 2, (int)lround(speed * way), (int)lround(speed * way * 0.4));
+            CGEventSetIntegerValueField(cg, kCGScrollWheelEventIsContinuous, 1);
+            if (coasting) CGEventSetIntegerValueField(cg, kCGScrollWheelEventMomentumPhase, at == 13 ? 1 : at == 131 ? 3 : 2);
+            else CGEventSetIntegerValueField(cg, kCGScrollWheelEventScrollPhase, at == 0 ? 1 : (flick && at == 12) || i == most ? 4 : 2);
+            post_cg(cg, x, y);
+        }
+        i++;
+    });
+    dispatch_resume(timer);
 }
 
 typedef CGImageRef (*CaptureFn)(CGRect, uint32_t, uint32_t, uint32_t);
@@ -159,11 +178,6 @@ static void run(NSString *line) {
         swap(NSApplication.class, @selector(mainWindow), @selector(driver_keyWindow));
         swap(NSApplication.class, @selector(isActive), @selector(driver_isActive));
         swap(NSApplication.class, @selector(keyWindow), @selector(driver_keyWindow));
-        trace(@selector(mouseDown:));
-        trace(@selector(mouseUp:));
-        trace(@selector(mouseMoved:));
-        trace(@selector(scrollWheel:));
-        trace(@selector(magnifyWithEvent:));
         class_replaceMethod(NSClassFromString(@"EaselWebView"), @selector(acceptsFirstMouse:), imp_implementationWithBlock(^BOOL(id self, NSEvent *e) { return YES; }), "B@:@");
         // Behind other windows the page counts as hidden and takes no mouse.
         [web(0) _setWindowOcclusionDetectionEnabled:NO];
@@ -184,6 +198,8 @@ static void run(NSString *line) {
         pinch(x, y, 0, 1);
         for (int i = 0; i < 5; i++) pinch(x, y, arg(3).doubleValue / 5, 2);
         pinch(x, y, 0, 4);
+    } else if ([what isEqual:@"slow"] || [what isEqual:@"flick"] || [what isEqual:@"zoom"]) {
+        moves([what isEqual:@"zoom"] ? @"pinch" : what, x, y, arg(3).doubleValue);
     } else if ([what isEqual:@"key"]) {
         NSEventModifierFlags mods = 0;
         NSString *m = arg(3);
@@ -195,6 +211,8 @@ static void run(NSString *line) {
     } else if ([what isEqual:@"size"]) {
         NSRect f = window().frame;
         [window() setFrame:NSMakeRect(f.origin.x, NSMaxY(f) - y, x, y) display:YES];
+    } else if ([what isEqual:@"toolbar"]) {
+        window().toolbar.visible = x != 0;
     } else if ([what isEqual:@"hover"]) {
         // Tracking areas only answer to the real mouse, so the view under the point is told directly.
         NSEvent *e = [NSEvent mouseEventWithType:NSEventTypeMouseMoved location:at(x, y) modifierFlags:0 timestamp:0 windowNumber:window().windowNumber
@@ -218,6 +236,7 @@ static void run(NSString *line) {
         NSPoint mid = [cv convertPoint:NSMakePoint(NSMaxX(cv.bounds) - 60, 60) toView:nil];
         fprintf(stderr, "info hit %s visible %d occluded %d\n", NSStringFromClass([cv.superview hitTest:mid].class).UTF8String, window().visible,
                 (window().occlusionState & NSWindowOcclusionStateVisible) == 0);
+        fprintf(stderr, "info display %ld Hz at %.0fx\n", (long)window().screen.maximumFramesPerSecond, window().backingScaleFactor);
         fprintf(stderr, "info window %s active %d first %s page %s\n", NSStringFromRect(window().frame).UTF8String, NSApp.active,
                 NSStringFromClass(window().firstResponder.class).UTF8String, NSStringFromRect([web(0) convertRect:web(0).bounds toView:nil]).UTF8String);
         fprintf(stderr, "info title %s | %s\n", window().title.UTF8String, window().subtitle.UTF8String);

@@ -1,6 +1,7 @@
 import { Agentation, type Annotation } from "agentation";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Board } from "./Board.tsx";
+import { FrameMeter } from "./FrameMeter.tsx";
 import { findOrigin } from "./origin.ts";
 import { useProject } from "./useProject.ts";
 
@@ -46,6 +47,7 @@ export function App({ cover }: { cover: boolean }) {
       {!cover && (
         <>
           <Agentation key={id} endpoint={endpoint} onAnnotationAdd={added} onSubmit={send} copyToClipboard={false} />
+          <FrameMeter />
           <div className="status" role="status">
             {note ? <span key={note.key}>{note.text}</span> : waiting && <span>Agent is waiting for your comments</span>}
           </div>

@@ -25,7 +25,10 @@ function randomCanvas(seed: number): { canvas: Canvas; measured: Record<string, 
       return name;
     })),
   }));
-  return { canvas: { id: "x", title: "x", api: "sample", sections, frames, pictures: {}, stale: [], failed: {}, missing: {}, waiting: false, comments: [] }, measured };
+  const names = Object.keys(frames);
+  // Any links at all: circles, repeats, across sections.
+  const links = Array.from({ length: names.length > 1 ? pick(8) : 0 }, () => ({ from: names[pick(names.length)] as string, to: names[pick(names.length)] as string }));
+  return { canvas: { id: "x", links, title: "x", api: "sample", sections, frames, pictures: {}, stale: [], failed: {}, missing: {}, waiting: false, comments: [] }, measured };
 }
 
 function assertApart(rects: { x: number; y: number; width: number; height: number }[], seed: number) {
@@ -49,6 +52,43 @@ test("nothing overlaps, every frame is placed and stays inside its section's out
     assertApart(boxes, seed);
     assert.equal(rects.length, Object.keys(canvas.frames).length);
     assertApart(rects, seed);
+  }
+});
+
+const step = (name: string) => ({ width: 200, height: 400, theme: "dark" as const, label: name });
+function flow(links: [string, string][], names: string[]) {
+  const { frames, arrows } = layout({ sections: [{ title: "Flow", columns: names.map((name) => [name]) }], frames: Object.fromEntries(names.map((name) => [name, step(name)])), links: links.map(([from, to]) => ({ from, to })), pictures: {} }, {});
+  return { at: (name: string) => frames.get(name) as { x: number; y: number; width: number; height: number }, frames, arrows };
+}
+
+test("a flow runs left to right by who leads to whom, whatever order the frames were added in", () => {
+  const { at, arrows } = flow([["login", "home"], ["home", "done"]], ["done", "home", "login"]);
+  assert.ok(at("login").x < at("home").x && at("home").x < at("done").x);
+  assert.equal(at("login").y, at("done").y);
+  assert.deepEqual(arrows.map(({ points }) => points.length), [2, 2]);
+});
+
+test("branches stack in one column, and a way back does not push anything forward", () => {
+  const { at } = flow([["login", "home"], ["login", "signup"], ["signup", "login"]], ["login", "home", "signup"]);
+  assert.equal(at("home").x, at("signup").x);
+  assert.ok(at("login").x < at("home").x);
+});
+
+test("arrows never run through a screen", () => {
+  const names = ["a", "b", "c", "d", "e", "f"];
+  for (let seed = 1; seed <= 300; seed++) {
+    const pick = random(seed);
+    const links = Array.from({ length: 1 + pick(9) }, () => [names[pick(6)], names[pick(6)]] as [string, string]).filter(([from, to]) => from !== to);
+    const { frames, arrows } = flow(links, names);
+    for (const { points } of arrows) {
+      for (const [index, from] of points.slice(0, -1).entries()) {
+        const to = points[index + 1] as { x: number; y: number };
+        for (const [name, { x, y, width, height }] of frames) {
+          const crosses = Math.max(from.x, to.x) > x + 1 && Math.min(from.x, to.x) < x + width - 1 && Math.max(from.y, to.y) > y + 1 && Math.min(from.y, to.y) < y + height - 1;
+          assert.ok(!crosses, `seed ${seed}: ${JSON.stringify(links)} an arrow crosses ${name}`);
+        }
+      }
+    }
   }
 });
 

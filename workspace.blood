@@ -1,9 +1,10 @@
 Workspace {
     toolchain: "0.0.24"
-    members: ["core", "cli", "app"]
+    members: ["core", "serve", "cli", "app"]
     grants: [
         Grant { via: ["http", "schedule"], caps: [.Clock] }
         Grant { via: ["http", "tls"], caps: [.Fs] }
         Grant { via: ["http", "tls.io"], caps: [.Fs, .Net] }
+        Grant { via: ["watch", "walk"], caps: [.Env, .Fs], allow_ffi: true }
     ]
 }
