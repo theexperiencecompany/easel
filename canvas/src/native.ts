@@ -1,5 +1,6 @@
+export type Piece = { y: number; height: number; path: string };
 type Message =
-  | { type: "snap"; job: string; x: number; y: number; width: number; height: number; path: string }
+  | { type: "snaps"; job: string; width: number; height: number; pieces: Piece[]; png: boolean }
   | { type: "size"; width: number; height: number };
 
 declare global {
@@ -26,10 +27,12 @@ export function resizeView(width: number, height: number): Promise<void> {
   });
 }
 
-/** Saves the top left `width` by `height` of the page as a PNG at `path`. */
-export function snap(job: string, width: number, height: number, path: string): Promise<string | null> {
+/** Saves many pictures out of one look at the page. The PNG is at 2x and takes most of the time, so it is optional. */
+export const snapPieces = (job: string, width: number, height: number, pieces: Piece[], png: boolean) => answered(job, { type: "snaps", job, width, height, pieces, png });
+
+function answered(job: string, message: Message): Promise<string | null> {
   return new Promise((resolve) => {
     window.easelSnapped = (finished, error) => { if (finished === job) resolve(error); };
-    send({ type: "snap", job, x: 0, y: 0, width, height, path });
+    send(message);
   });
 }

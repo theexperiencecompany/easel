@@ -1,12 +1,18 @@
-// Taking pictures of designs: PNG at 2x, and small copies beside it.
+// Taking pictures of designs. One look at the page is cut into pieces, and each piece is written as
+// a 2x PNG with small JPEG copies beside it, on all performance cores at once.
 #import "easel.h"
+#import <Accelerate/Accelerate.h>
 #import <ImageIO/ImageIO.h>
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
+#include <stdatomic.h>
+#include <sys/sysctl.h>
 
 // The copies of a 2x picture: the page's own size, half and an eighth of it, each made from the last.
 static NSString *const kCopies[] = {@"l", @"m", @"s"};
-static const double kShares[] = {0.5, 0.5, 0.25};
+static const vImagePixelCount kShrink[] = {2, 2, 4};
 static const double kJpegQuality = 0.85;
+static const CGBitmapInfo kPixels = (CGBitmapInfo)kCGImageAlphaPremultipliedFirst | kCGBitmapByteOrder32Little;
+static const CGBitmapInfo kSolid = (CGBitmapInfo)kCGImageAlphaNoneSkipFirst | kCGBitmapByteOrder32Little;
 
 NSString *js_string(NSString *s) {
     NSData *json = [NSJSONSerialization dataWithJSONObject:@[ s ] options:0 error:nil];
@@ -19,81 +25,167 @@ static bool allowed(NSString *path) {
     return [path.stringByStandardizingPath hasPrefix:[g_state stringByAppendingString:@"/shots/"]];
 }
 
+@interface EaselPiece : NSObject
+@property (nonatomic) CGFloat y, height;  // In points, from the top of the picture.
+@property (nonatomic, copy) NSString *path;
+@property (nonatomic) BOOL small;  // Leaves the PNG out, which takes four times as long as the copies together.
+@end
+
+@implementation EaselPiece
+@end
+
+// ---- writing
+
+static CGColorSpaceRef srgb(void) {
+    static CGColorSpaceRef space;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ space = CGColorSpaceCreateWithName(kCGColorSpaceSRGB); });
+    return space;
+}
+
 // Writes beside `path` and renames, so nobody reads half a picture.
-static NSString *write_image(CGImageRef image, NSString *path, UTType *type) {
+static NSString *write_image(const vImage_Buffer *px, bool solid, NSString *path, UTType *type) {
+    CGDataProviderRef bytes = CGDataProviderCreateWithData(NULL, px->data, px->rowBytes * px->height, NULL);
+    CGImageRef image = CGImageCreate(px->width, px->height, 8, 32, px->rowBytes, srgb(), solid ? kSolid : kPixels, bytes, NULL, false, kCGRenderingIntentDefault);
+    CGDataProviderRelease(bytes);
     NSString *part = [path stringByAppendingFormat:@".%d.part", getpid()];
-    CGImageDestinationRef out = CGImageDestinationCreateWithURL((__bridge CFURLRef)[NSURL fileURLWithPath:part],
-                                                                (__bridge CFStringRef)type.identifier, 1, NULL);
-    if (!out) return @"could not open the picture file";
-    CGImageDestinationAddImage(out, image, (__bridge CFDictionaryRef)@{(id)kCGImageDestinationLossyCompressionQuality : @(kJpegQuality)});
-    bool ok = CGImageDestinationFinalize(out);
-    CFRelease(out);
-    if (!ok || rename(part.fileSystemRepresentation, path.fileSystemRepresentation) != 0) {
-        unlink(part.fileSystemRepresentation);
-        return @"could not write the picture file";
+    CGImageDestinationRef out = CGImageDestinationCreateWithURL((__bridge CFURLRef)[NSURL fileURLWithPath:part], (__bridge CFStringRef)type.identifier, 1, NULL);
+    // Trying every PNG filter takes four times as long and saves nothing on flat interface colours.
+    NSDictionary *how = @{
+        (id)kCGImageDestinationLossyCompressionQuality : @(kJpegQuality),
+        (id)kCGImagePropertyPNGDictionary : @{(id)kCGImagePropertyPNGCompressionFilter : @(IMAGEIO_PNG_FILTER_NONE)},
+    };
+    if (out && image) CGImageDestinationAddImage(out, image, (__bridge CFDictionaryRef)how);
+    bool ok = out && image && CGImageDestinationFinalize(out);
+    if (out) CFRelease(out);
+    CGImageRelease(image);
+    if (ok && rename(part.fileSystemRepresentation, path.fileSystemRepresentation) == 0) return nil;
+    unlink(part.fileSystemRepresentation);
+    return [@"could not write " stringByAppendingString:path];
+}
+
+// Whether nothing shows through. A PNG without the fourth channel is written in two thirds of the time.
+static bool is_solid(const vImage_Buffer *px) {
+    for (size_t y = 0; y < px->height; y++) {
+        const uint32_t *row = (const uint32_t *)((const uint8_t *)px->data + y * px->rowBytes);
+        uint32_t all = 0xFF000000u;
+        for (size_t x = 0; x < px->width; x++) all &= row[x];
+        if (all != 0xFF000000u) return false;
     }
-    return nil;
+    return true;
 }
 
-// `image` at `share` of its size.
-static CGImageRef smaller(CGImageRef image, double share) CF_RETURNS_RETAINED {
-    size_t w = (size_t)MAX(1, lround(CGImageGetWidth(image) * share)), h = (size_t)MAX(1, lround(CGImageGetHeight(image) * share));
-    CGColorSpaceRef srgb = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
-    CGContextRef c = CGBitmapContextCreate(NULL, w, h, 8, 0, srgb, (CGBitmapInfo)kCGImageAlphaNoneSkipLast);
-    CGColorSpaceRelease(srgb);
-    if (!c) return NULL;
-    CGContextSetInterpolationQuality(c, kCGInterpolationHigh);
-    CGContextSetRGBFillColor(c, 1, 1, 1, 1);
-    CGContextFillRect(c, CGRectMake(0, 0, w, h));
-    CGContextDrawImage(c, CGRectMake(0, 0, w, h), image);
-    CGImageRef out = CGBitmapContextCreateImage(c);
-    CGContextRelease(c);
-    return out;
-}
-
-// The full picture and its smaller copies. The full one goes last: once it is there, all are.
-static NSString *write_shot(CGImageRef image, NSString *path) {
-    [NSFileManager.defaultManager createDirectoryAtPath:path.stringByDeletingLastPathComponent withIntermediateDirectories:YES attributes:nil error:nil];
-    NSString *stem = path.stringByDeletingPathExtension;
-    CGImageRef last = CGImageRetain(image);
-    NSString *wrong = nil;
+// Writes one piece. The full picture goes last: once it is there, all are.
+static NSString *write_piece(const vImage_Buffer *full, NSString *path, bool small) {
+    NSString *stem = path.stringByDeletingPathExtension, *wrong = nil;
+    vImage_Buffer from = *full;
+    void *held = NULL;
     for (int i = 0; i < 3 && !wrong; i++) {
-        CGImageRef next = smaller(last, kShares[i]);
-        CGImageRelease(last);
-        last = next;
-        wrong = next ? write_image(next, [stem stringByAppendingFormat:@".%@.jpg", kCopies[i]], UTTypeJPEG) : @"could not shrink the picture";
+        vImage_Buffer to = {.width = MAX(1u, from.width / kShrink[i]), .height = MAX(1u, from.height / kShrink[i])};
+        to.rowBytes = to.width * 4;
+        to.data = malloc(to.rowBytes * to.height);
+        vImage_Error failed = to.data ? vImageScale_ARGB8888(&from, &to, NULL, kvImageDoNotTile) : kvImageMemoryAllocationError;
+        free(held);
+        held = to.data;
+        from = to;
+        wrong = failed ? @"could not shrink the picture" : write_image(&to, true, [stem stringByAppendingFormat:@".%@.jpg", kCopies[i]], UTTypeJPEG);
     }
-    CGImageRelease(last);
-    return wrong ?: write_image(image, path, UTTypePNG);
+    free(held);
+    if (wrong || small) return wrong;
+    return write_image(full, is_solid(full), path, UTTypePNG);
 }
 
-static void answer_snap(WKWebView *view, NSString *job, NSString *error) {
+static size_t fast_cores(void) {
+    static int n;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        size_t size = sizeof n;
+        if (sysctlbyname("hw.perflevel0.physicalcpu", &n, &size, NULL, 0) != 0 || n < 1) n = 4;
+    });
+    return (size_t)n;
+}
+
+// Cuts `image` into the pieces and writes them all. Answers the first thing that went wrong.
+static NSString *write_pieces(CGImageRef image, CGFloat scale, NSArray<EaselPiece *> *pieces) {
+    size_t w = CGImageGetWidth(image), h = CGImageGetHeight(image), row = w * 4;
+    uint8_t *px = malloc(row * h);
+    CGContextRef c = px ? CGBitmapContextCreate(px, w, h, 8, row, srgb(), kPixels) : NULL;
+    if (!c) {
+        free(px);
+        return @"there is no memory for the picture";
+    }
+    // The page's own pixels live in the graphics memory; one copy brings them all here.
+    CGContextSetBlendMode(c, kCGBlendModeCopy);
+    CGContextDrawImage(c, CGRectMake(0, 0, w, h), image);
+    CGContextRelease(c);
+
+    NSMutableSet *folders = [NSMutableSet new];
+    for (EaselPiece *p in pieces) [folders addObject:p.path.stringByDeletingLastPathComponent];
+    for (NSString *dir in folders) [NSFileManager.defaultManager createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:nil];
+
+    NSMutableArray<NSString *> *wrongs = [NSMutableArray new];
+    __block atomic_size_t next = 0;
+    dispatch_apply(MIN(fast_cores(), pieces.count), dispatch_get_global_queue(QOS_CLASS_USER_INTERACTIVE, 0), ^(size_t worker) {
+        for (size_t i; (i = atomic_fetch_add(&next, 1)) < pieces.count;) @autoreleasepool {
+            size_t top = MIN(h - 1, (size_t)lround(pieces[i].y * scale)), rows = MAX(1u, MIN(h - top, (size_t)lround(pieces[i].height * scale)));
+            vImage_Buffer piece = {.data = px + top * row, .width = w, .height = rows, .rowBytes = row};
+            NSString *wrong = write_piece(&piece, pieces[i].path, pieces[i].small);
+            if (wrong) @synchronized(wrongs) { [wrongs addObject:wrong]; }
+        }
+    });
+    free(px);
+    return wrongs.firstObject;
+}
+
+// ---- answering the page
+
+static void answer(WKWebView *view, NSString *job, NSString *error) {
     NSString *js = [NSString stringWithFormat:@"window.easelSnapped(%@, %@)", js_string(job), error ? js_string(error) : @"null"];
     [view evaluateJavaScript:js completionHandler:nil];
 }
 
-void snap(WKWebView *view, NSDictionary *m) {
-    NSString *job = [m[@"job"] isKindOfClass:NSString.class] ? m[@"job"] : @"";
-    NSString *path = m[@"path"];
-    CGRect rect = CGRectMake([m[@"x"] doubleValue], [m[@"y"] doubleValue], [m[@"width"] doubleValue], [m[@"height"] doubleValue]);
-    if (!allowed(path)) return answer_snap(view, job, @"pictures can only be written under the shots folder");
-    if (rect.size.width < 1 || rect.size.height < 1) return answer_snap(view, job, @"the picture has no size");
+static void take(WKWebView *view, NSString *job, CGRect rect, NSArray<EaselPiece *> *pieces) {
+    if (rect.size.width < 1 || rect.size.height < 1 || !pieces.count) return answer(view, job, @"the picture has no size");
+    for (EaselPiece *p in pieces) if (!allowed(p.path)) return answer(view, job, @"pictures can only be written under the shots folder");
     WKSnapshotConfiguration *conf = [WKSnapshotConfiguration new];
     conf.rect = rect;
     conf.afterScreenUpdates = YES;
-    [view takeSnapshotWithConfiguration:conf completionHandler:^(NSImage *image, NSError *error) {
-        CGImageRef cg = [image CGImageForProposedRect:NULL context:nil hints:nil];
-        if (!cg) return answer_snap(view, job, error.localizedDescription ?: @"the page gave no picture");
-        CGImageRetain(cg);
-        dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+    [view takeSnapshotWithConfiguration:conf completionHandler:^(NSImage *shot, NSError *error) {
+        CGImageRef image = [shot CGImageForProposedRect:NULL context:nil hints:nil];
+        if (!image) return answer(view, job, error.localizedDescription ?: @"the page gave no picture");
+        CGImageRetain(image);
+        dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INTERACTIVE, 0), ^{
             NSString *wrong;
-            @autoreleasepool { wrong = write_shot(cg, path); }
-            CGImageRelease(cg);
+            @autoreleasepool { wrong = write_pieces(image, CGImageGetWidth(image) / rect.size.width, pieces); }
+            CGImageRelease(image);
             dispatch_async(dispatch_get_main_queue(), ^{
-                answer_snap(view, job, wrong);
-                if ([path.lastPathComponent isEqualToString:@"cover.png"]) post(@"files");
+                answer(view, job, wrong);
+                if ([pieces[0].path.lastPathComponent isEqualToString:@"cover.png"]) post(@"files");
             });
         });
     }];
 }
 
+static EaselPiece *piece(NSDictionary *from, NSString *y) {
+    EaselPiece *p = [EaselPiece new];
+    p.y = [from[y] doubleValue];
+    p.height = [from[@"height"] doubleValue];
+    p.path = [from[@"path"] isKindOfClass:NSString.class] ? from[@"path"] : @"";
+    return p;
+}
+
+void snap(WKWebView *view, NSDictionary *m) {
+    NSString *job = [m[@"job"] isKindOfClass:NSString.class] ? m[@"job"] : @"";
+    CGRect rect = CGRectMake([m[@"x"] doubleValue], [m[@"y"] doubleValue], [m[@"width"] doubleValue], [m[@"height"] doubleValue]);
+    NSMutableArray *pieces = [NSMutableArray new];
+    // `snaps` names its pieces from the page's top left; `snap` is one piece wherever it says.
+    if ([m[@"type"] isEqual:@"snaps"]) {
+        rect.origin = CGPointZero;
+        for (NSDictionary *one in m[@"pieces"]) {
+            EaselPiece *p = piece(one, @"y");
+            p.small = [m[@"png"] isEqual:@NO];
+            [pieces addObject:p];
+        }
+    } else [pieces addObject:piece(m, @"-")];
+    take(view, job, rect, pieces);
+}

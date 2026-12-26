@@ -1,5 +1,6 @@
 // Runs in every design before its code. Plain script, so nothing of the design can run first.
 (() => {
+  const LONGEST_MS = 4000;
   const tell = (message) => parent.postMessage({ easel: true, frame: __EASEL__.frame, ...message }, location.origin);
 
   // Frames share an origin. Each gets its own storage, so one design's saved state never leaks into another.
@@ -59,6 +60,7 @@
     return useful.join("\n").replace(/https?:\/\/[^/]+\/w\/[^/]+\/f/g, "").replace(/\?[tv]=[\w.]+/g, "");
   };
   __EASEL__.tell = tell;
+  __EASEL__.readable = readable;
   __EASEL__.crashed = (error) => show(readable(error));
   __EASEL__.show = show;
   __EASEL__.failed = async () => {
@@ -66,7 +68,7 @@
     const missing = performance.getEntriesByType("resource").filter(({ responseStatus }) => responseStatus >= 400).map(({ name }) => name);
     show((await response.json()).error ?? ["The design did not load, but every file it imports compiles.", ...missing].join("\n"));
   };
-  addEventListener("error", (event) => { if (event.error && !failed) __EASEL__.crashed(event.error); });
+  addEventListener("error", (event) => { if (event.error && !failed && !__EASEL__.draw) __EASEL__.crashed(event.error); });
 
   const listen = () => {
     const socket = new WebSocket(`ws://${location.host}/events/code-${__EASEL__.code}`);
@@ -80,22 +82,26 @@
   };
   listen();
 
-  // "Settled" means it is safe to take a picture: fonts and images are in, and nothing has changed for a moment.
-  __EASEL__.settle = async (quiet, more = () => ({})) => {
+  __EASEL__.rest = async (quiet, patience) => {
     let changedAt = performance.now();
     const changed = () => { changedAt = performance.now(); };
     const page = new MutationObserver(changed);
     page.observe(document, { subtree: true, childList: true, characterData: true, attributes: true });
     const loads = new PerformanceObserver(changed);
     loads.observe({ type: "resource" });
-    const deadline = performance.now() + 5000;
-    while (performance.now() < deadline && (performance.now() - changedAt < quiet || calls > 0 || document.fonts.status !== "loaded" || [...document.images].some((image) => !image.complete && image.loading !== "lazy"))) {
+    const start = performance.now();
+    // Some designs never stop moving. They get `patience`, and only what is still loading gets longer.
+    const loading = () => calls > 0 || document.fonts.status !== "loaded" || [...document.images].some((image) => !image.complete && image.loading !== "lazy");
+    while (performance.now() - start < (loading() ? LONGEST_MS : patience) && (performance.now() - changedAt < quiet || loading())) {
       await new Promise((resolve) => setTimeout(resolve, 16));
       // A picture shows where an entrance animation ends, not where it was.
       if (performance.now() - changedAt > quiet / 2) for (const animation of document.getAnimations()) if (Number.isFinite(animation.effect?.getComputedTiming().endTime)) animation.finish();
     }
     page.disconnect();
     loads.disconnect();
-    if (!failed) tell({ type: "ready", ...more() });
+  };
+  __EASEL__.settle = async (quiet) => {
+    await __EASEL__.rest(quiet, LONGEST_MS);
+    if (!failed) tell({ type: "ready" });
   };
 })();

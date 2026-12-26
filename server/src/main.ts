@@ -12,8 +12,8 @@ import { makeCatalog } from "./catalog.ts";
 import { Hub, isOwnPage } from "./events.ts";
 import { Freshness } from "./freshness.ts";
 import { HOME, ORIGIN, PORT } from "./paths.ts";
-import { COVER, Pictures, RENDERER } from "./pictures.ts";
-import { changedAt, getProject, type Project, pictureFile, readCanvas, readPicture, sourceFile, UserError, watchProject } from "./projects.ts";
+import { COVER, Pictures, RENDERER, type Result } from "./pictures.ts";
+import { changedAt, getProject, type Project, pictureFile, readCanvas, sourceFile, UserError, watchProject } from "./projects.ts";
 import { sampleAnswer } from "./sample.ts";
 import { type Compiled, originalSource } from "./source.ts";
 import { Libraries } from "./libraries.ts";
@@ -33,7 +33,7 @@ const TYPES: Record<string, string> = { ".html": "text/html", ".js": "text/javas
 
 const hub = new Hub();
 const workspaces = new Workspaces(hub, filesReached);
-const pictures = new Pictures(hub, workspaces, pictureTaken);
+const pictures = new Pictures(hub, workspaces, isOld, pictureTaken);
 const comments = new Map<string, Comments>();
 /** Calls a design made that its sample data does not answer, by project then frame. */
 const missing = new Map<string, Map<string, Set<string>>>();
@@ -77,7 +77,7 @@ async function handle(req: IncomingMessage, res: ServerResponse) {
 async function api(req: IncomingMessage, res: ServerResponse, method: string, area: string, [id = "", action = "", ...rest]: string[]) {
   if (area === "health") return json(res, 200, { ok: true });
   if (area === "jobs" && method === "POST") {
-    pictures.finished(id, ((await body(req)) as { error: string | null }).error);
+    pictures.answered(id, ((await body(req)) as { results: Record<string, Result> }).results);
     return json(res, 200, { ok: true });
   }
   if (area !== "projects") throw new UserError(404, "Not found");
@@ -93,9 +93,11 @@ async function api(req: IncomingMessage, res: ServerResponse, method: string, ar
       commentsOf(project).say(name, text.trim());
       return json(res, 200, { ok: true });
     }
-    case "POST view":
-      pictures.want(project, ((await body(req)) as { frames: string[] }).frames);
+    case "POST view": {
+      const { frames, sharp = false } = (await body(req)) as { frames: string[]; sharp?: boolean };
+      pictures.want(project, frames, sharp);
       return json(res, 200, { ok: true });
+    }
     case "POST catalog": {
       const { folder = ".", variations = 4 } = (await body(req)) as { folder?: string; variations?: number };
       return json(res, 200, await makeCatalog(open(project), folder, variations));
@@ -140,10 +142,10 @@ function commentsOf(project: Project): Comments {
 function canvasState(project: Project) {
   const canvas = readCanvas(project);
   const pictures = Object.keys(canvas.frames).flatMap((name) => {
-    const picture = readPicture(project, name);
+    const picture = freshnessOf(project).picture(name);
     return picture ? [[name, picture] as const] : [];
   });
-  return { id: project.id, ...canvas, pictures: Object.fromEntries(pictures), stale: freshnessOf(project).stale(canvas), waiting: commentsOf(project).waiting, comments: commentsOf(project).list(), missing: missingOf(project) };
+  return { id: project.id, ...canvas, pictures: Object.fromEntries(pictures), stale: freshnessOf(project).stale(canvas), failed: freshnessOf(project).failed, waiting: commentsOf(project).waiting, comments: commentsOf(project).list(), missing: missingOf(project) };
 }
 
 function freshnessOf(project: Project): Freshness {
@@ -258,22 +260,28 @@ async function shot(req: IncomingMessage, res: ServerResponse, project: Project)
   const asked = ((await body(req)) as { frames?: string[] }).frames ?? [];
   const unknown = asked.find((name) => !frames[name]);
   if (unknown) throw new UserError(404, `No frame ${unknown}. Run: easel layout`);
-  const taken = [];
-  for (const name of asked.length > 0 ? asked : Object.keys(frames)) {
+  const taken = await Promise.all((asked.length > 0 ? asked : Object.keys(frames)).map(async (name) => {
     const error = await pictures.take(project, name);
-    taken.push({ frame: name, path: pictureFile(project, name), error, notes: [...(missing.get(project.id)?.get(name) ?? [])].map((call) => `No sample data for ${call}`) });
-  }
+    return { frame: name, path: pictureFile(project, name), error, notes: [...(missing.get(project.id)?.get(name) ?? [])].map((call) => `No sample data for ${call}`) };
+  }));
   json(res, 200, taken);
 }
 
-function pictureTaken(project: Project, name: string, error: string | null) {
-  if (error || name === COVER) return;
-  const canvas = readCanvas(project);
-  const frame = canvas.frames[name];
-  const picture = readPicture(project, name);
-  if (!frame || !picture) return;
-  freshnessOf(project).took(name, frame, open(project).compiler.parts(sourceFile(project, name, frame)));
-  hub.send(project.id, { type: "picture", frame: name, picture });
+/** A design that failed is not tried again until something it is made of was saved. */
+function isOld(project: Project, name: string, png: boolean): boolean {
+  const frame = readCanvas(project).frames[name];
+  if (!frame) return false;
+  const known = freshnessOf(project);
+  return known.stale({ frames: { [name]: frame } }).length > 0 || (png && known.picture(name)?.sharp === false);
+}
+
+function pictureTaken(project: Project, name: string, result: Result, png: boolean) {
+  if (name === COVER) return;
+  const frame = readCanvas(project).frames[name];
+  if (!frame) return;
+  freshnessOf(project).took(name, frame, open(project).compiler.parts(sourceFile(project, name, frame)), result, png);
+  if ("error" in result) return hub.send(project.id, { type: "failed", frame: name, error: result.error });
+  hub.send(project.id, { type: "picture", frame: name, picture: freshnessOf(project).picture(name) });
   coverSoon(project);
 }
 
@@ -308,7 +316,7 @@ function watchCanvas(project: Project): () => void {
     stop();
     if (hub.has(project.id)) return;
     openCanvases.delete(project.id);
-    pictures.want(project, []);
+    pictures.want(project, [], false);
   };
 }
 

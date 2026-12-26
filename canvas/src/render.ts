@@ -1,39 +1,86 @@
 import { listen } from "./listen.ts";
 import { onDesignMessage } from "./messages.ts";
-import { resizeView, snap } from "./native.ts";
+import { resizeView, snapPieces } from "./native.ts";
 
-type Job = { job: string; url: string; width: number; height: number | null; path: string; gallery: Record<string, unknown> | null };
+type Item = { frame: string; path: string };
+/** `items` are components drawn together in a gallery page. Otherwise the job is one design with a page of its own. */
+type Job = { job: string; url: string; width: number; height: number | null; frame: string; path: string; items: Item[] | null; png: boolean };
+type Gallery = { draw(items: Item[]): Promise<number>; pieces(): { pieces: { frame: string; y: number; height: number }[]; redo: string[]; failed: Record<string, string> } };
+/** By frame: the height of what was drawn, or why it was not. */
+type Results = Record<string, { height: number } | { error: string }>;
 
+const VIEW_HEIGHT = 900;
 const FIRST_HEIGHT = 400;
-const MAX_HEIGHT = 6000;
-const GALLERY_USES = 60;
+const MAX_HEIGHT = 8000;
+/** A gallery page is replaced after this many components, so what they leave behind cannot pile up. */
+const GALLERY_USES = 400;
 
-/** The hidden page: draws one design at a time and has the app take its picture. */
+/** The hidden page: draws designs and has the app take their pictures. */
 export function startRenderer(root: HTMLElement) {
   document.body.style.background = "transparent";
-  const frames = new Frames(root);
+  const pages = new Pages(root);
   listen("renderer", async (message) => {
     const job = message as Job;
-    const error = await picture(frames, job).catch((reason: unknown) => (reason instanceof Error ? reason.message : String(reason)));
-    if (error !== null || !job.gallery) frames.clear();
-    await fetch(`/api/jobs/${job.job}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ error }) });
+    let results: Results;
+    try {
+      results = job.items ? await pages.whileOpen(() => drawTogether(pages, job, job.items ?? [])) : { [job.frame]: await drawAlone(pages, job) };
+    } catch (error) {
+      pages.clear();
+      const text = error instanceof Error ? error.message : String(error);
+      results = Object.fromEntries((job.items ?? [job]).map(({ frame }) => [frame, { error: text }]));
+    }
+    await fetch(`/api/jobs/${job.job}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ results }) });
   });
 }
 
-async function picture(frames: Frames, { job, url, width, height, path, gallery }: Job): Promise<string | null> {
-  const { frame, isNew } = frames.get(url, gallery !== null);
-  await size(frame, width, height ?? FIRST_HEIGHT);
-  if (isNew && gallery) await answer(frame, "gallery");
-  const answered = answer(frame, "ready");
-  if (gallery) (frame.contentWindow as unknown as { __EASEL__: { next(job: unknown): void } }).__EASEL__.next(gallery);
-  const { error, height: content } = await answered;
-  if (error !== null) return error;
-  const full = height ?? Math.min(MAX_HEIGHT, Math.max(1, content));
-  await size(frame, width, full);
-  // Two frames: one for the new size to reach the design, one for it to be on screen.
-  await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
-  return snap(job, width, full, path);
+async function drawTogether(pages: Pages, { job, url, width, height, png }: Job, items: Item[]): Promise<Results> {
+  const frame = await pages.gallery(url, items.length);
+  const { __EASEL__: gallery } = frame.contentWindow as unknown as { __EASEL__: Gallery };
+  const results: Results = {};
+  const queue = [items];
+  for (let batch = queue.shift(); batch; batch = queue.shift()) {
+    await size(frame, width, height ?? VIEW_HEIGHT);
+    const full = await gallery.draw(batch);
+    if (full > MAX_HEIGHT && batch.length > 1) {
+      queue.unshift(batch.slice(0, batch.length >> 1), batch.slice(batch.length >> 1));
+      continue;
+    }
+    const tall = Math.min(full, MAX_HEIGHT);
+    if (height === null) await size(frame, width, tall);
+    await onScreen();
+    const { pieces, redo, failed } = gallery.pieces();
+    for (const [name, error] of Object.entries(failed)) results[name] = { error };
+    const paths = new Map(batch.map((item) => [item.frame, item.path]));
+    if (pieces.length > 0) {
+      const cut = pieces.map(({ frame: name, y, height: piece }) => ({ y, height: height ?? Math.min(piece, tall - y), path: paths.get(name) ?? "" }));
+      const error = await snapPieces(`${job}/${queue.length}`, width, tall, cut, png);
+      for (const [index, { frame: name }] of pieces.entries()) results[name] = error ? { error } : { height: cut[index]?.height ?? 1 };
+    }
+    if (batch.length > 1) for (const name of redo) queue.push(batch.filter((item) => item.frame === name));
+    else for (const name of redo) results[name] = { error: "The component's file does not load" };
+  }
+  return results;
 }
+
+async function drawAlone(pages: Pages, { job, url, width, height, path, png }: Job): Promise<Results[string]> {
+  const frame = pages.fresh(url);
+  const answered = answer(frame, "ready");
+  await size(frame, width, height ?? FIRST_HEIGHT);
+  const { error, height: content } = await answered;
+  if (error === null) {
+    const full = height ?? Math.min(MAX_HEIGHT, Math.max(1, content));
+    await size(frame, width, full);
+    await onScreen();
+    const failed = await snapPieces(job, width, full, [{ y: 0, height: full, path }], png);
+    pages.clear();
+    return failed ? { error: failed } : { height: full };
+  }
+  pages.clear();
+  return { error };
+}
+
+/** Two frames: one for a change to reach the design, one for it to be drawn. */
+const onScreen = () => new Promise<void>((resolve) => { requestAnimationFrame(() => requestAnimationFrame(() => resolve())); });
 
 let viewSize = "";
 async function size(frame: HTMLIFrameElement, width: number, height: number) {
@@ -44,7 +91,7 @@ async function size(frame: HTMLIFrameElement, width: number, height: number) {
   await resizeView(width, height);
 }
 
-/** Waits for a design to say `type`, and for the height of its content. */
+/** Waits for a page to say `type`, and for the height of its content. */
 function answer(frame: HTMLIFrameElement, type: "ready" | "gallery"): Promise<{ error: string | null; height: number }> {
   let height = FIRST_HEIGHT;
   return new Promise((resolve) => {
@@ -53,34 +100,63 @@ function answer(frame: HTMLIFrameElement, type: "ready" | "gallery"): Promise<{ 
       if (message.type === "size") height = message.height;
       else if (message.type === type || message.type === "error") {
         stop();
-        if (message.type === "ready") height = message.height ?? height;
         resolve({ error: message.type === "error" ? message.text : null, height });
       }
     });
   });
 }
 
-/** The page in use. A gallery page draws many components, and is replaced now and then so what they leave behind cannot pile up. */
-class Frames {
+class PageReloaded extends Error {}
+
+/** The page being drawn in. Designs get a new one each. Components share a gallery page while it stays the same one. */
+class Pages {
   readonly #root: HTMLElement;
-  #kept: { url: string; frame: HTMLIFrameElement; uses: number } | null = null;
+  #gallery: { url: string; frame: HTMLIFrameElement; uses: number } | null = null;
+
+  #onReload: ((error: Error) => void) | null = null;
 
   constructor(root: HTMLElement) {
     this.#root = root;
   }
 
-  get(url: string, keep: boolean): { frame: HTMLIFrameElement; isNew: boolean } {
-    if (keep && this.#kept?.url === url && this.#kept.uses++ < GALLERY_USES) return { frame: this.#kept.frame, isNew: false };
+  /** Runs `work`, and once more when the page it was drawing in started over: a save, or a new package, reloads it. */
+  async whileOpen<T>(work: () => Promise<T>): Promise<T> {
+    const attempt = () => Promise.race([work(), new Promise<never>((_resolve, reject) => { this.#onReload = reject; })]).finally(() => { this.#onReload = null; });
+    try {
+      return await attempt();
+    } catch (error) {
+      if (!(error instanceof PageReloaded)) throw error;
+      this.clear();
+      return attempt();
+    }
+  }
+
+  async gallery(url: string, uses: number): Promise<HTMLIFrameElement> {
+    const known = this.#gallery;
+    if (known?.url === url && known.uses < GALLERY_USES) {
+      known.uses += uses;
+      return known.frame;
+    }
+    const frame = this.fresh(url);
+    const { error } = await answer(frame, "gallery");
+    if (error) throw new Error(error);
+    this.#gallery = { url, frame, uses };
+    return frame;
+  }
+
+  fresh(url: string): HTMLIFrameElement {
     const frame = document.createElement("iframe");
-    frame.style.cssText = "display:block;border:0";
+    frame.style.cssText = `display:block;border:0;width:480px;height:${VIEW_HEIGHT}px`;
     frame.src = url;
+    let loads = 0;
+    frame.onload = () => { if (++loads > 1) this.#onReload?.(new PageReloaded()); };
     this.#root.replaceChildren(frame);
-    this.#kept = keep ? { url, frame, uses: 1 } : null;
-    return { frame, isNew: true };
+    this.#gallery = null;
+    return frame;
   }
 
   clear() {
     this.#root.replaceChildren();
-    this.#kept = null;
+    this.#gallery = null;
   }
 }

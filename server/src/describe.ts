@@ -30,6 +30,7 @@ for (const [index, file] of targets.flatMap(componentFiles).entries()) {
 
 function describe(file: string): Described {
   try {
+    if (/\/app\/.*\/?(page|layout|template|loading|default|error|not-found|opengraph-image|twitter-image)\.tsx$/.test(file)) return { file, components: [], reason: "is a route, not a component" };
     if (/["'](server-only|next\/headers|next\/server)["']/.test(readFileSync(file, "utf8"))) return { file, components: [], reason: "runs on the server" };
     const components = reader.components(file);
     return components.length > 0 ? { file, components } : { file, components, reason: "exports no component" };

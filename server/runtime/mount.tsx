@@ -1,5 +1,6 @@
 import { Component, type ComponentType, createElement, type ReactNode } from "react";
-import { createRoot } from "react-dom/client";
+import { flushSync } from "react-dom";
+import { createRoot, type Root } from "react-dom/client";
 import { type Fields, makeProps } from "./props.ts";
 
 declare global {
@@ -8,20 +9,25 @@ declare global {
     tell(message: Record<string, unknown>): void;
     show(text: string): void;
     crashed(error: Error): void;
-    /** Waits until nothing has changed for `quiet` ms, then says the design is ready, with whatever `more` adds. */
-    settle(quiet: number, more?: () => Record<string, unknown>): Promise<void>;
-    /** In a gallery: draws the next component. */
-    next?(component: { frame: string; url: string; width: number; name: string; fields: Fields; seed: number; props: Record<string, unknown> }): Promise<void>;
+    readable(error: Error): string;
+    /** Resolves once fonts, pictures and calls are in and nothing has changed for `quiet` ms. */
+    rest(quiet: number, patience: number): Promise<void>;
+    /** Rests, then says the design is ready. */
+    settle(quiet: number): Promise<void>;
+    /** In a gallery: draws these components and resolves with the page's full height. */
+    draw?(items: Item[]): Promise<number>;
+    /** In a gallery: where each one is, once the page has that height. */
+    pieces?(): Drawn;
   };
 }
 
-class Boundary extends Component<{ children: ReactNode }, { failed: boolean }> {
+class Boundary extends Component<{ children: ReactNode; onError(error: Error): void }, { failed: boolean }> {
   state = { failed: false };
   static getDerivedStateFromError() {
     return { failed: true };
   }
   componentDidCatch(error: Error) {
-    __EASEL__.crashed(error);
+    this.props.onError(error);
   }
   render() {
     return this.state.failed ? null : this.props.children;
@@ -34,43 +40,87 @@ export function mount(Design: ComponentType, Providers: ComponentType<{ children
     __EASEL__.show(`${__EASEL__.frame}.tsx has no default export. Add: export default function Design() { ... }`);
     return;
   }
-  const { place } = draw(createElement(Design), Providers);
+  const { place } = draw(createElement(Design), Providers, __EASEL__.crashed);
   new ResizeObserver(() => __EASEL__.tell({ type: "size", height: Math.ceil(place.getBoundingClientRect().height) })).observe(place);
   void __EASEL__.settle(DESIGN_QUIET_MS);
 }
 
 const DESIGN_QUIET_MS = 300;
-const COMPONENT_QUIET_MS = 50;
+const COMPONENT_QUIET_MS = 40;
+const COMPONENT_PATIENCE_MS = 500;
 const COMPONENT_PADDING = 16;
 
 /** One real component with its made-up props. */
-export function component(source: Record<string, unknown>, { name, fields, seed, props }: { name: string; fields: Fields; seed: number; props: Record<string, unknown> }): ComponentType {
+export function component(source: Record<string, unknown>, { name, fields, seed, props }: Settings): ComponentType {
   const Component = source[name] as ComponentType<Record<string, unknown>>;
   const made = { ...makeProps(fields, seed), ...props };
   return () => <div style={{ padding: COMPONENT_PADDING }}><Component {...made} /></div>;
 }
 
-/** Draws many components one after another in one page, for their pictures. Starting a page for each would take most of the time. */
+type Settings = { name: string; fields: Fields; seed: number; props: Record<string, unknown> };
+export type Item = Settings & { frame: string; url: string };
+/** `redo` are frames that need the page to themselves: they draw over it, or fill it. */
+export type Drawn = { pieces: { frame: string; y: number; height: number }[]; redo: string[]; failed: Record<string, string> };
+
+/**
+ * Draws many components in one page, for their pictures.
+ * Starting a page for each, and waiting for each to come to rest, would take nearly all of the time.
+ */
 export function gallery(Providers: ComponentType<{ children: ReactNode }>) {
-  let clear = () => {};
-  __EASEL__.next = async ({ frame, url, width, ...settings }) => {
-    clear();
-    __EASEL__.frame = frame;
-    const { root, place } = draw(createElement(component(await import(url), settings)), Providers);
-    place.style.width = `${width}px`;
-    clear = () => { root.unmount(); place.remove(); document.querySelectorAll("body > :not(script)").forEach((left) => left.remove()); };
-    await __EASEL__.settle(COMPONENT_QUIET_MS, () => ({ height: Math.ceil(place.getBoundingClientRect().height) }));
+  let places: { frame: string; place: HTMLElement; root: Root; height: number }[] = [];
+  let drawn: Drawn;
+  const height = (place: HTMLElement) => Math.ceil(place.getBoundingClientRect().height);
+
+  __EASEL__.draw = async (items: Item[]) => {
+    for (const { root, place } of places) { root.unmount(); place.remove(); }
+    document.querySelectorAll("body > :not(script)").forEach((left) => left.remove());
+    drawn = { pieces: [], redo: [], failed: {} };
+    const alone = items.length === 1;
+    const sources = await Promise.all(items.map(({ url }) => import(url).catch((error: Error) => error)));
+    places = [];
+    for (const [index, item] of items.entries()) {
+      const source = sources[index];
+      if (source instanceof Error) {
+        drawn.redo.push(item.frame);
+        continue;
+      }
+      const outside = document.body.childElementCount;
+      const fail = (error: Error) => { drawn.failed[item.frame] = __EASEL__.readable(error); };
+      let result: ReturnType<typeof draw> | undefined;
+      flushSync(() => { result = draw(createElement(component(source, item)), Providers, fail); });
+      if (!result) continue;
+      // Keeps what is fixed or sticky inside its own component.
+      if (!alone) result.place.style.contain = "layout";
+      places.push({ frame: item.frame, ...result, height: 0 });
+      // A dialog or menu draws outside its own place, over its neighbours.
+      if (!alone && document.body.childElementCount > outside + 1) drawn.redo.push(item.frame);
+    }
+    const expected = document.body.childElementCount;
+    await __EASEL__.rest(COMPONENT_QUIET_MS, COMPONENT_PATIENCE_MS);
+    if (!alone && document.body.childElementCount > expected) drawn.redo = items.map(({ frame }) => frame);
+    for (const place of places) place.height = height(place.place);
+    return Math.ceil(document.documentElement.scrollHeight);
+  };
+
+  // Called once the page is as tall as its content. What changed height with it was measuring the window.
+  __EASEL__.pieces = () => {
+    for (const { frame, place } of places) {
+      if (drawn.redo.includes(frame) || drawn.failed[frame]) continue;
+      const { top } = place.getBoundingClientRect();
+      const known = places.find((candidate) => candidate.frame === frame);
+      if (places.length > 1 && known?.height !== height(place)) drawn.redo.push(frame);
+      else drawn.pieces.push({ frame, y: Math.round(top), height: Math.max(1, height(place)) });
+    }
+    return drawn;
   };
   __EASEL__.tell({ type: "gallery" });
 }
 
-function draw(design: ReactNode, Providers: ComponentType<{ children: ReactNode }>) {
+function draw(design: ReactNode, Providers: ComponentType<{ children: ReactNode }>, onError: (error: Error) => void) {
   const place = document.createElement("div");
-  place.id = "easel-root";
   place.style.display = "flow-root";
-  document.getElementById("easel-root")?.remove();
   document.body.append(place);
-  const root = createRoot(place);
-  root.render(<Boundary><Providers>{design}</Providers></Boundary>);
+  const root = createRoot(place, { onCaughtError: () => {} });
+  root.render(<Boundary onError={onError}><Providers>{design}</Providers></Boundary>);
   return { root, place };
 }

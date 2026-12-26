@@ -33,6 +33,7 @@ for (const [name, { names, whole }] of Object.entries(wanted)) {
 }
 
 const places = new Map(Object.keys(index.libraries).map((name) => [name, build.from.find((folder) => resolver.sync(folder, name).path) as string]));
+const SINGLE = /^(react|react-dom|scheduler)(\/|$)/;
 const standIns = Object.keys(build.standIns);
 const plugin: Plugin = {
   name: "easel-libraries",
@@ -40,6 +41,9 @@ const plugin: Plugin = {
     if (source.startsWith("easel-library:")) return source;
     const standIn = standIns.find((name) => source === name || source === `${name}.js`);
     if (standIn) return { id: `/easel-stand-in/${standIn}`, external: true };
+    // Two copies of React in one page break every hook, and packages can bring their own.
+    const single = SINGLE.exec(source) && importer !== undefined ? build.from.map((folder) => resolver.sync(folder, source).path).find(Boolean) : null;
+    if (single) return single;
     if (builtinModules.includes(source.replace(/^node:/, ""))) return "\0nothing";
     if (importer?.startsWith("easel-library:")) return resolver.sync(places.get(source) ?? build.from[0] ?? "", source).path ?? null;
     return null;

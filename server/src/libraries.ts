@@ -25,7 +25,7 @@ export type LibraryBuild = {
 };
 
 /** Change this when build-libraries.ts builds differently, so nothing old is used. */
-const FORMAT = 2;
+const FORMAT = 3;
 const run = promisify(execFile);
 
 /**
@@ -41,10 +41,13 @@ export class Libraries {
   #building: Promise<void> | null = null;
   #missing: Wanted = {};
 
-  constructor(settings: Omit<LibraryBuild, "folder" | "wanted">, lockfile: string, onRebuilt: () => void) {
+  constructor(settings: Omit<LibraryBuild, "folder" | "wanted">, lockfile: string, ownFiles: string[], onRebuilt: () => void) {
     this.#settings = settings;
     this.#onRebuilt = onRebuilt;
-    this.#lock = createHash("sha256").update(readFileSync(lockfile)).update(JSON.stringify([FORMAT, settings.whole, Object.keys(settings.standIns)])).digest("hex").slice(0, 12);
+    const key = createHash("sha256").update(readFileSync(lockfile)).update(JSON.stringify([FORMAT, settings.whole, Object.keys(settings.standIns)]));
+    // Easel's own pages import packages too, and an update may bring new ones.
+    for (const file of ownFiles) key.update(readFileSync(file));
+    this.#lock = key.digest("hex").slice(0, 12);
     const latest = path.join(STATE, "libraries", this.#lock, "latest");
     if (existsSync(latest)) this.#open(readFileSync(latest, "utf8"));
   }

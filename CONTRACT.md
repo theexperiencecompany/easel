@@ -75,6 +75,7 @@ Pages: `/canvas/<id>` is what the person sees. `/render` is a hidden page that d
 Both pages call `window.webkit.messageHandlers.easel.postMessage(...)`:
 
 - `{ "type": "snap", "job": "abc", "x": 0, "y": 0, "width": 480, "height": 720, "path": "/Users/me/.easel/shots/<id>/v1.png" }`: the app takes that part of the page as a PNG at 2x, writes it (only under `~/.easel/shots/`), then runs `window.easelSnapped("abc", null)` or `window.easelSnapped("abc", "what went wrong")`.
+- `{ "type": "snaps", "job": "abc", "width": 480, "height": 5200, "pieces": [{ "y": 0, "height": 310, "path": "..." }] }`: many pictures from one snapshot of the page. Each piece is as wide as the page and gets the same four files. One answer for all: `window.easelSnapped("abc", null)`.
 - `{ "type": "size", "width": 1440, "height": 900 }` from `/render`: resize the hidden web view, then run `window.easelSized()`.
 
 The app runs `window.easelShow("<id>")` on `/canvas/...` to switch project without a page load.

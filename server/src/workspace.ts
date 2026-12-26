@@ -110,10 +110,10 @@ export async function frameEntry(workspace: Workspace, project: Project, frame: 
   return compiler.link(path.join(project.dir, `${frame}.entry.js`), lines.join("\n"));
 }
 
-/** What the gallery needs to draw one frame, or null when the frame is a design of its own. */
-export async function galleryJob(workspace: Workspace, frame: string, { component, width }: Frame) {
+/** What the gallery needs to draw one component, or null when the frame is a design of its own. */
+export async function galleryItem(workspace: Workspace, frame: string, { component }: Frame) {
   if (!component) return null;
-  return { frame, width, url: workspace.compiler.url(path.join(workspace.root, component.file)), ...(await drawing(workspace, component)) };
+  return { frame, url: workspace.compiler.url(path.join(workspace.root, component.file)), ...(await drawing(workspace, component)) };
 }
 
 async function drawing(workspace: Workspace, component: ComponentSource) {

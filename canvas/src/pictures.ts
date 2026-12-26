@@ -10,8 +10,10 @@ const STRETCH = 1.25;
 const MEMORY_LIMIT = 64e6;
 const PARALLEL = 6;
 
-export type Wanted = { url: string; needed: number };
 type Entry = { bitmap: ImageBitmap | null; usedAt: number };
+
+/** Whether only the largest size is sharp when this many screen pixels cover one of the design's. */
+export const needsSharp = (needed: number) => sizeFor(needed) === SIZES.length - 1;
 
 /** The smallest saved size that is sharp when `needed` screen pixels cover one of the design's pixels. */
 export function sizeFor(needed: number): number {
@@ -33,8 +35,8 @@ export class PictureCache {
   }
 
   /** The best picture ready now: the wanted size, else the nearest one already decoded. */
-  get(base: string, version: number, needed: number): ImageBitmap | null {
-    const wanted = sizeFor(needed);
+  get(base: string, version: number, sharp: boolean, needed: number): ImageBitmap | null {
+    const wanted = Math.min(sizeFor(needed), SIZES.length - (sharp ? 1 : 2));
     const exact = this.#use(this.#url(base, version, wanted));
     if (exact) return exact;
     this.#load(this.#url(base, version, wanted));

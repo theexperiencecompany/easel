@@ -25,7 +25,7 @@ function randomCanvas(seed: number): { canvas: Canvas; measured: Record<string, 
       return name;
     })),
   }));
-  return { canvas: { id: "x", title: "x", api: "sample", sections, frames, pictures: {}, stale: [], missing: {}, waiting: false, comments: [] }, measured };
+  return { canvas: { id: "x", title: "x", api: "sample", sections, frames, pictures: {}, stale: [], failed: {}, missing: {}, waiting: false, comments: [] }, measured };
 }
 
 function assertApart(rects: { x: number; y: number; width: number; height: number }[], seed: number) {

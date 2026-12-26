@@ -145,7 +145,7 @@ static bool is_web(NSURL *url) { return [@[ @"http", @"https", @"mailto" ] conta
 - (void)userContentController:(WKUserContentController *)c didReceiveScriptMessage:(WKScriptMessage *)message {
     NSDictionary *m = message.body;
     if (![m isKindOfClass:NSDictionary.class]) return;
-    if ([m[@"type"] isEqual:@"snap"]) {
+    if ([m[@"type"] isEqual:@"snap"] || [m[@"type"] isEqual:@"snaps"]) {
         snap(self.view, m);
         if (self.hidden) [self freshenLater];
     }

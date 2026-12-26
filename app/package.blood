@@ -12,7 +12,7 @@ Package {
         macos: Link {
             c_sources: ["native/app.m", "native/files.m", "native/home.m", "native/page.m", "native/parts.m", "native/pictures.m", "native/pointer.m", "native/project.m", "native/sidebar.m", "native/tabs.m", "native/window.m"]
             c_flags: ["-std=c23", "-fobjc-arc", "-Wall", "-Wextra", "-Wno-unused-parameter"]
-            frameworks: ["AppKit", "CoreServices", "ImageIO", "QuartzCore", "UniformTypeIdentifiers", "WebKit"]
+            frameworks: ["Accelerate", "AppKit", "CoreServices", "ImageIO", "QuartzCore", "UniformTypeIdentifiers", "WebKit"]
         }
     }
 }

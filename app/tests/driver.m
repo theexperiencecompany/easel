@@ -126,6 +126,11 @@ static void shot(NSString *path) {
     CGImageRelease(cg);
 }
 
+static void tree(NSView *v, int depth, int most) {
+    fprintf(stderr, "%*s%s %s%s\n", depth * 2, "", NSStringFromClass(v.class).UTF8String, NSStringFromRect(v.frame).UTF8String, v.hidden ? " hidden" : "");
+    if (depth < most) for (NSView *s in v.subviews) tree(s, depth + 1, most);
+}
+
 static void run(NSString *line) {
     NSArray<NSString *> *w = [line componentsSeparatedByString:@" "];
     NSString *(^arg)(NSUInteger) = ^NSString *(NSUInteger i) { return i < w.count ? w[i] : @"0"; };
@@ -178,6 +183,17 @@ static void run(NSString *line) {
     } else if ([what isEqual:@"size"]) {
         NSRect f = window().frame;
         [window() setFrame:NSMakeRect(f.origin.x, NSMaxY(f) - y, x, y) display:YES];
+    } else if ([what isEqual:@"hover"]) {
+        // Tracking areas only answer to the real mouse, so the view under the point is told directly.
+        NSEvent *e = [NSEvent mouseEventWithType:NSEventTypeMouseMoved location:at(x, y) modifierFlags:0 timestamp:0 windowNumber:window().windowNumber
+                                         context:nil eventNumber:0 clickCount:0 pressure:0];
+        NSView *v = [window().contentView.superview hitTest:at(x, y)];
+        for (NSTrackingArea *a in v.window.contentView.superview.trackingAreas) if ([a.owner respondsToSelector:@selector(mouseMoved:)]) [(NSResponder *)a.owner mouseMoved:e];
+        [v mouseMoved:e];
+        fprintf(stderr, "hover %s cursor %s\n", NSStringFromClass(v.class).UTF8String, NSCursor.currentCursor == NSCursor.pointingHandCursor ? "hand" : "other");
+    } else if ([what isEqual:@"back"]) {
+        // Out of the person's way, behind every other window.
+        [window() orderBack:nil];
     } else if ([what isEqual:@"pos"]) {
         [window() setFrameOrigin:NSMakePoint(x, y)];
     } else if ([what isEqual:@"js"] || [what isEqual:@"js2"]) {
@@ -201,6 +217,8 @@ static void run(NSString *line) {
                 fprintf(stderr, "info tabs%s shown %d at %s\n", tabs.UTF8String, item.visible, NSStringFromRect([c convertRect:c.bounds toView:nil]).UTF8String);
             }
         }
+    } else if ([what isEqual:@"tree"]) {
+        tree(window().contentView.superview, 0, arg(1).intValue);
     } else if ([what isEqual:@"pids"]) {
         WKWebView *any = web(0) ?: web(1);
         fprintf(stderr, "pids app %d canvas %d render %d gpu %d network %d\n", getpid(), web(0)._webProcessIdentifier, web(1)._webProcessIdentifier,

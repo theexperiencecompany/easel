@@ -1,4 +1,4 @@
-import { closeSync, existsSync, openSync, readFileSync, readSync, statSync, watch } from "node:fs";
+import { existsSync, readFileSync, statSync, watch } from "node:fs";
 import path from "node:path";
 import { STATE } from "./paths.ts";
 
@@ -48,18 +48,6 @@ export function pictureFile(project: Project, frame: string): string {
 /** When the file last changed, or 0 when there is none. */
 export function changedAt(file: string): number {
   return statSync(file, { throwIfNoEntry: false })?.mtimeMs ?? 0;
-}
-
-/** When a frame's picture was taken and its height over width, read from the PNG's header. null when there is none. */
-export function readPicture(project: Project, frame: string): { at: number; ratio: number } | null {
-  const file = pictureFile(project, frame);
-  const at = changedAt(file);
-  if (at === 0) return null;
-  const header = Buffer.alloc(24);
-  const handle = openSync(file, "r");
-  readSync(handle, header, 0, 24, 0);
-  closeSync(handle);
-  return { at, ratio: header.readUInt32BE(20) / header.readUInt32BE(16) };
 }
 
 /** Calls back with the changed file's name, once per burst. canvas.json is replaced by rename, so the folder is watched. */

@@ -1,8 +1,12 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
+import type { Result } from "./pictures.ts";
 import { type Canvas, changedAt, type Frame, type Project, pictureFile, sourceFile } from "./projects.ts";
 
-type Taken = { looks: Record<string, string>; files: string[]; uses: Record<string, number[]> };
+type Taken = { looks: Record<string, string>; times: Record<string, number>; ratios: Record<string, number>; sharp: Record<string, true>; failed: Record<string, string>; files: string[]; uses: Record<string, number[]> };
+
+/** `sharp` when there is a PNG at twice the size too. */
+export type Picture = { at: number; ratio: number; sharp: boolean };
 
 const SAVE_MS = 500;
 
@@ -20,13 +24,33 @@ export class Freshness {
   constructor(project: Project) {
     this.#project = project;
     this.#file = path.join(path.dirname(pictureFile(project, "x")), "taken.json");
-    this.#taken = existsSync(this.#file) ? (JSON.parse(readFileSync(this.#file, "utf8")) as Taken) : { looks: {}, files: [], uses: {} };
+    this.#taken = existsSync(this.#file) ? (JSON.parse(readFileSync(this.#file, "utf8")) as Taken) : { looks: {}, times: {}, ratios: {}, sharp: {}, failed: {}, files: [], uses: {} };
     this.#index = new Map(this.#taken.files.map((file, index) => [file, index]));
   }
 
-  /** A picture was taken of a frame made of these files. */
-  took(name: string, frame: Frame, files: string[]) {
+  /** Why the last try to draw a frame failed, for those where it did. */
+  get failed(): Record<string, string> {
+    return this.#taken.failed;
+  }
+
+  picture(name: string): Picture | null {
+    const { times, ratios, sharp } = this.#taken;
+    const at = times[name];
+    const ratio = ratios[name];
+    return at && ratio ? { at, ratio, sharp: sharp[name] ?? false } : null;
+  }
+
+  /** A frame made of these files was drawn, or failed to. */
+  took(name: string, frame: Frame, files: string[], result: Result, png: boolean) {
     this.#taken.looks[name] = look(frame);
+    this.#taken.times[name] = Date.now();
+    delete this.#taken.sharp[name];
+    if ("error" in result) this.#taken.failed[name] = result.error;
+    else {
+      delete this.#taken.failed[name];
+      this.#taken.ratios[name] = result.height / frame.width;
+      if (png) this.#taken.sharp[name] = true;
+    }
     this.#taken.uses[this.#source(name, frame)] = files.map((file) => {
       const known = this.#index.get(file) ?? this.#taken.files.push(file) - 1;
       this.#index.set(file, known);
@@ -40,7 +64,7 @@ export class Freshness {
   }
 
   /** The frames whose picture is missing or out of date. */
-  stale({ frames }: Canvas): string[] {
+  stale({ frames }: Pick<Canvas, "frames">): string[] {
     // Many frames share most of their files, so each file is looked at once.
     const times: number[] = [];
     const newest = new Map<string, number>();
@@ -54,8 +78,8 @@ export class Freshness {
       return at;
     };
     return Object.entries(frames).flatMap(([name, frame]) => {
-      const at = changedAt(pictureFile(this.#project, name));
-      return at === 0 || this.#taken.looks[name] !== look(frame) || at < newestOf(this.#source(name, frame)) ? [name] : [];
+      const at = this.#taken.times[name] ?? 0;
+      return at === 0 || (!this.#taken.failed[name] && !this.#taken.ratios[name]) || this.#taken.looks[name] !== look(frame) || at < newestOf(this.#source(name, frame)) ? [name] : [];
     });
   }
 

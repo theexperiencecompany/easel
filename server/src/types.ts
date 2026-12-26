@@ -156,7 +156,8 @@ export class TypeReader {
       if (member.type === "TSMethodSignature" && name) fields[name] = { optional: Boolean(member.optional), schema: { kind: "function", returns: this.#schema({ file, node: member.returnType?.typeAnnotation }, scope, depth + 1, above) } };
       if (member.type !== "TSPropertySignature" || !name) continue;
       const schema = this.#schema({ file, node: member.typeAnnotation?.typeAnnotation }, scope, depth + 1, above);
-      if (schema.kind !== "nothing" || !member.optional) fields[name] = { schema, optional: Boolean(member.optional) };
+      if (schema.kind !== "nothing") fields[name] = { schema, optional: Boolean(member.optional) };
+      else if (!member.optional) fields[name] = { schema: canBeUndefined(member.typeAnnotation?.typeAnnotation) ? NOTHING : { kind: "unknown" }, optional: false };
     }
     return fields;
   }
@@ -293,6 +294,8 @@ export class TypeReader {
     return target && /\.tsx?$/.test(target) ? this.#search(this.#open(target), name, space, seen) : null;
   }
 }
+
+const canBeUndefined = (node: Node): boolean => node?.type === "TSUndefinedKeyword" || (node?.type === "TSUnionType" && node.types.some(canBeUndefined));
 
 function declaredNames(node: Node): string[] {
   return node.declarations ? node.declarations.flatMap(({ id }: Node) => (id.type === "Identifier" ? [id.name] : [])) : node.id ? [node.id.name] : [];

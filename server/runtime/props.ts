@@ -14,7 +14,9 @@ export type Schema =
   | { kind: "component" }
   | { kind: "date" }
   | { kind: "ref" }
-  | { kind: "nothing" };
+  | { kind: "nothing" }
+  /** A required value whose type could not be read. */
+  | { kind: "unknown" };
 export type Field = { schema: Schema; optional: boolean };
 export type Fields = Record<string, Field>;
 
@@ -122,7 +124,14 @@ class Maker {
       case "date": return new Date(this.#time());
       case "ref": return { current: null };
       case "nothing": return undefined;
+      case "unknown": return this.#anything();
     }
+  }
+
+  /** Most often a translation function, so it can be called, and its methods too. */
+  #anything(): unknown {
+    const say = (key?: unknown) => (typeof key === "string" ? words(key) : this.#title());
+    return Object.assign(say, { rich: say, markup: say, has: () => true, raw: () => [] });
   }
 
   /** Prefers something to show over null, except in the minimal variation. */
@@ -180,6 +189,12 @@ class Maker {
     return from[Math.floor(this.#random() * from.length)] as T;
   }
 }
+
+/** `hero.titleLine` as "Title line". */
+const words = (key: string) => {
+  const text = (key.split(".").pop() ?? key).replace(/([a-z])([A-Z])|[_-]/g, "$1 $2").toLowerCase();
+  return text.charAt(0).toUpperCase() + text.slice(1);
+};
 
 const singular = (name: string) => name.replace(/ies$/, "y").replace(/s$/, "");
 

@@ -10,7 +10,7 @@ const idInAddress = () => location.pathname.split("/")[2] ?? "";
 /** What the person sees for one project. `cover` draws a still overview for the home page. */
 export function App({ cover }: { cover: boolean }) {
   const [id, setId] = useState(idInAddress);
-  const { canvas, problem, dataVersion, note, setNote } = useProject(id);
+  const { canvas, problem, dataVersion, note, setNote } = useProject(id, !cover);
 
   useEffect(() => {
     window.easelShow = (next) => {

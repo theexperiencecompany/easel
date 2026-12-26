@@ -89,5 +89,5 @@ NSString *js_string(NSString *s);
 - (void)drop;
 @end
 
-// Answers a page's `snap` message: takes the picture, writes it and tells the page.
+// Answers a page's `snap` or `snaps` message: takes the picture, writes it and tells the page.
 void snap(WKWebView *view, NSDictionary *message);

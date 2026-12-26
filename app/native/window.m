@@ -96,6 +96,8 @@ static EaselWindow *g_window;
     self.window.subtitle = p ? p.branch : n == 0 ? @"" : n == 1 ? @"1 project" : [NSString stringWithFormat:@"%lu projects", n];
     // On a canvas its tab says all this.
     self.window.titleVisibility = p ? NSWindowTitleHidden : NSWindowTitleVisible;
+    // Nothing lies between the canvas and the buttons over it.
+    self.window.titlebarAppearsTransparent = p != nil;
     [self.main showActive];
     [self showItems];
 }
@@ -144,6 +146,8 @@ static EaselWindow *g_window;
     if ([ident isEqualToString:kTabsItem]) {
         item.label = @"Projects";
         item.view = self.tabs;
+        // Right after the sidebar, before the title that Home has.
+        item.navigational = YES;
         item.menuFormRepresentation = self.tabs.overflow;
         return item;
     }

@@ -71,7 +71,7 @@ export class Compiler {
       whole: adapter.wholePackages,
       ignore: [...adapter.barrels(app).map(({ name }) => name), ...adapter.ownPrefixes, "next/", "@fontsource"],
       standIns: this.standIns,
-    }, path.join(root, "pnpm-lock.yaml"), () => {
+    }, path.join(root, "pnpm-lock.yaml"), [CLIENT, path.join(RUNTIME, "mount.tsx"), ...Object.values(this.standIns), adapter.providers], () => {
       // Two builds of React in one page break it, so every page starts again on the new one.
       this.#modules.clear();
       this.#onUpdate({ type: "reload" });

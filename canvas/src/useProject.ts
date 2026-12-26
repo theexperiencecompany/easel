@@ -5,6 +5,7 @@ import type { Canvas, Picture } from "./layout.ts";
 type Event =
   | { type: "canvas"; canvas: Canvas }
   | { type: "picture"; frame: string; picture: Picture }
+  | { type: "failed"; frame: string; error: string }
   | { type: "stale"; frames: string[] }
   | { type: "missing"; missing: Canvas["missing"] }
   | { type: "waiting"; waiting: boolean }
@@ -15,7 +16,7 @@ type Event =
 export type Note = { key: number; text: string };
 
 /** One project's canvas, kept current while agents change it. `dataVersion` moves when its sample data does. */
-export function useProject(id: string) {
+export function useProject(id: string, follow: boolean) {
   const [canvas, setCanvas] = useState<Canvas | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
   const [dataVersion, setDataVersion] = useState(0);
@@ -37,7 +38,8 @@ export function useProject(id: string) {
       const event = message as Event;
       switch (event.type) {
         case "canvas": return setCanvas(event.canvas);
-        case "picture": return setCanvas((canvas) => canvas && { ...canvas, pictures: { ...canvas.pictures, [event.frame]: event.picture }, stale: canvas.stale.filter((name) => name !== event.frame) });
+        case "failed": return setCanvas((canvas) => canvas && { ...canvas, failed: { ...canvas.failed, [event.frame]: event.error }, stale: canvas.stale.filter((name) => name !== event.frame) });
+        case "picture": return setCanvas((canvas) => canvas && { ...canvas, failed: Object.fromEntries(Object.entries(canvas.failed).filter(([name]) => name !== event.frame)), pictures: { ...canvas.pictures, [event.frame]: event.picture }, stale: canvas.stale.filter((name) => name !== event.frame) });
         case "stale": return setCanvas((canvas) => canvas && { ...canvas, stale: [...new Set([...canvas.stale, ...event.frames])] });
         case "missing": return change({ missing: event.missing });
         case "waiting": return change({ waiting: event.waiting });
@@ -47,10 +49,11 @@ export function useProject(id: string) {
       }
     };
     void load();
+    if (!follow) return () => { current = false; };
     // Loads again on every connection, so nothing sent before it is missed.
     const stop = listen(id, hear, () => void load());
     return () => { current = false; stop(); };
-  }, [id]);
+  }, [id, follow]);
 
   return { canvas, problem, dataVersion, note, setNote };
 }

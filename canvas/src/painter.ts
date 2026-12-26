@@ -122,7 +122,7 @@ export class Painter {
     const context = this.#context;
     const radius = RADIUS * zoom;
     const picture = canvas.pictures[name];
-    const image = picture && this.#pictures.get(`/shots/${canvas.id}/${name}`, picture.at, zoom * devicePixelRatio);
+    const image = picture && this.#pictures.get(`/shots/${canvas.id}/${name}`, picture.at, picture.sharp, zoom * devicePixelRatio);
     context.beginPath();
     context.roundRect(at.x, at.y, at.width, at.height, radius);
     context.fillStyle = PAPER[canvas.frames[name]?.theme ?? "dark"];
@@ -131,8 +131,16 @@ export class Painter {
       // Small corners cannot be seen, and clipping hundreds of frames is the slowest part of a frame.
       const clipped = radius >= 1.5;
       if (clipped) { context.save(); context.clip(); }
-      context.drawImage(image, at.x, at.y, at.width, at.height);
+      // The layout may not know the picture's height yet, so it keeps its own shape and is cut off below.
+      const height = at.width * (image.height / image.width);
+      context.drawImage(image, 0, 0, image.width, Math.min(image.height, (image.height * at.height) / height), at.x, at.y, at.width, Math.min(height, at.height));
       if (clipped) context.restore();
+    }
+    const failed = canvas.failed[name];
+    if (failed && at.width >= LABEL_MIN_WIDTH) {
+      context.font = LABEL_FONT;
+      context.fillStyle = this.#colors.warning;
+      this.#text(`Could not draw: ${failed.split("\n")[0]}`, at.x + 12, at.y + 24, at.width - 24);
     }
     if (!focused) return;
     context.beginPath();
