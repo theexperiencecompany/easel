@@ -128,4 +128,6 @@ pub enum Command {
     Api { @cli.Command(positional: true, value_name: "sample|URL") source: str }
     @cli.Command(help: "Show the project in the Easel app")
     Open
+    @cli.Command(hidden: true, help: "Run the local server. Other commands start it when they need it")
+    Serve
 }

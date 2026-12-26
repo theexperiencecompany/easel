@@ -207,7 +207,8 @@ fn Server.pass_on(mut s: Server, i: u64) needs { std.sys.Clock } {
         return
     }
     if !s.net.list[i].headed {
-        let end = std.bytes.find(s.net.list[i].got, b"\r\n\r\n") ?? return
+        let start = std.num.min(s.net.list[i].got.len(), LARGEST_HEAD)
+        let end = std.text.from_utf8_lossy(s.net.list[i].got.view_range(0, start)).find("\r\n\r\n") ?? return
         let head = std.text.from_utf8_lossy(s.net.list[i].got.view_range(0, end))
         for line in head.split("\r\n") {
             let name = std.text.ascii_lower_str(line[..line.find(":") ?? line.len()].clone()).clone()
@@ -293,13 +294,8 @@ fn Server.reached(mut s: Server, root: str, files: Vec<str>, compiled: bool) nee
         if s.open[i].project.root != root || !s.net.has(s.open[i].project.id) { continue }
         s.read_canvas(i) catch { Refused { .. } => continue }
         s.read_fresh(i)
-        let frames: Vec<str> = []
-        if s.open[i].canvas is .Some(c) {
-            if s.open[i].fresh is .Some(f) {
-                frames = f.reached(s.open[i].project, c.layout.frames, files)
-                if known { c.layout.frames.for_each { name, frame => if !f.taken.uses.contains(source_of(s.open[i].project, name, frame)) { known = false } } }
-            }
-        }
+        let frames = s.open[i].fresh[0].reached(s.open[i].project, s.open[i].canvas[0].layout.frames, files)
+        if known { known = s.open[i].fresh[0].knows_all(s.open[i].project, s.open[i].canvas[0].layout.frames) }
         if frames.is_empty() { continue }
         hit = true
         s.net.tell(s.open[i].project.id.clone(), "{\"type\":\"stale\",\"frames\":${std.json.encode(frames)}}")

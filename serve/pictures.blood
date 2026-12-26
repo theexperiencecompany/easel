@@ -24,7 +24,7 @@ struct Wanted {
 
 /// `error` when it did not draw, else its height.
 @derive(std.Json)
-struct Result {
+struct Drawn {
     height: Option<f64>
     error: Option<str>
 }
@@ -38,7 +38,7 @@ struct Job {
     broken: Map<str, str> = Map.new()
     /// The renderer is through, and the compiler is being asked what the pictures are made of.
     done: bool = false
-    results: Map<str, Result> = Map.new()
+    results: Map<str, Drawn> = Map.new()
 }
 
 /// Frames the person is looking at, nearest first. Replaced whenever they move.
@@ -144,7 +144,7 @@ priv fn Server.next_seen(mut s: Server) -> (Vec<Wanted>, bool) needs { std.sys.F
         let mates = together(ahead, std.u64.MAX)
         let names: Vec<str> = [w.frame.clone() for w in mates]
         let old: Set<str> = Set.new()
-        for name in s.old(i, names, png) { let _ = old.insert(name) }
+        for name in s.old(i, names, png) { let _ = old.insert(name.clone()) }
         let wanted: Vec<Wanted> = []
         for w in mates { if wanted.len() < TOGETHER && !s.pictures.is_running(id, w.frame) && old.contains(w.frame) { wanted.push(w.clone()) } }
         let considered: Set<str> = Set.new()
@@ -175,9 +175,7 @@ priv fn Server.tell_through(mut s: Server, i: u64) needs { std.sys.Fs } {
 priv fn Server.old(mut s: Server, i: u64, names: Vec<str>, png: bool) -> Vec<str> needs { std.sys.Fs } {
     let out = s.stale(i, names) ?? []
     if png {
-        if s.open[i].fresh is .Some(f) {
-            for name in names { if f.picture(name) is .Some(p) && !p.sharp && !out.contains(name) { out.push(name.clone()) } }
-        }
+        for name in names { if s.open[i].fresh[0].picture(name) is .Some(p) && !p.sharp && !out.contains(name) { out.push(name.clone()) } }
     }
     out
 }
@@ -215,24 +213,24 @@ fn Server.send_job(mut s: Server, name: str, items: str, needs_json: str) needs 
 
 fn Server.fail_job(mut s: Server, name: str, why: str) needs { std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Unix, std.sys.Poll, std.sys.Net, std.sys.Process, std.sys.Stdio, std.sys.Random } {
     let .Some(at) = s.pictures.job(name) else { return }
-    let results: Map<str, Result> = Map.new()
-    for w in s.pictures.jobs[at].wanted { results.insert(w.frame.clone(), Result { height: .None, error: .Some(why.clone()) }) }
+    let results: Map<str, Drawn> = Map.new()
+    for w in s.pictures.jobs[at].wanted { results.insert(w.frame.clone(), Drawn { height: .None, error: .Some(why.clone()) }) }
     s.finish_job(name, results)
 }
 
 /// The renderer is through with a job.
-fn Server.finish_job(mut s: Server, name: str, results: Map<str, Result>) needs { std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Unix, std.sys.Poll, std.sys.Net, std.sys.Process, std.sys.Stdio, std.sys.Random } {
+fn Server.finish_job(mut s: Server, name: str, results: Map<str, Drawn>) needs { std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Unix, std.sys.Poll, std.sys.Net, std.sys.Process, std.sys.Stdio, std.sys.Random } {
     let .Some(at) = s.pictures.job(name) else { return }
     if s.pictures.jobs[at].done { return }
     s.timers.retain { t => t.due != .Late(name.clone()) }
     s.pictures.look = true
     s.pictures.jobs[at].done = true
     let failed: u64 = 0
-    let all: Map<str, Result> = Map.new()
+    let all: Map<str, Drawn> = Map.new()
     let frames: Vec<str> = []
     for w in s.pictures.jobs[at].wanted {
-        let result = results.lookup(w.frame) ?? Result { height: .None, error: .Some("The renderer did not answer for this one") }
-        if s.pictures.jobs[at].broken.lookup(w.frame) is .Some(why) { result = Result { height: .None, error: .Some(why) } }
+        let result = results.lookup(w.frame) ?? Drawn { height: .None, error: .Some("The renderer did not answer for this one") }
+        if s.pictures.jobs[at].broken.lookup(w.frame) is .Some(why) { result = Drawn { height: .None, error: .Some(why) } }
         if result.error.is_some() { failed += 1 }
         all.insert(w.frame.clone(), move result)
         frames.push(w.frame.clone())
@@ -255,7 +253,7 @@ fn Server.settle_job(mut s: Server, name: str, parts: Map<str, Vec<str>>) needs 
     s.pictures.look = true
     let now = now_ms()
     for w in job.wanted {
-        let result = job.results.lookup(w.frame) ?? Result { height: .None, error: .None }
+        let result = job.results.lookup(w.frame) ?? Drawn { height: .None, error: .None }
         for call in mut s.pictures.calls { if call.id == w.id && call.frames.contains(w.frame) && !call.answers.contains(w.frame) { call.answers.insert(w.frame.clone(), result.error.clone()) } }
         s.pictures.asked.retain { a => a.id != w.id || a.frame != w.frame }
         if w.frame == COVER { continue }
@@ -266,11 +264,9 @@ fn Server.settle_job(mut s: Server, name: str, parts: Map<str, Vec<str>>) needs 
         let ratio: Option<f64> = if result.height is .Some(h) { .Some(h / settings.width.to_f64()) } else { .None }
         let files = parts.lookup(w.frame) ?? [source.clone()]
         let news = s.open[i].news.clone() ?? News {}
-        if s.open[i].fresh is .Some(f) {
-            // What was drawn is what was asked for, which may have changed since.
-            f.took(w.frame, w.settings.look(), source, files, ratio, result.error, job.png, now)
-            if result.error is .Some(why) { news.failed.insert(w.frame.clone(), why.clone()) } else if f.picture(w.frame) is .Some(p) { news.pictures.insert(w.frame.clone(), p) }
-        }
+        // What was drawn is what was asked for, which may have changed since.
+        s.open[i].fresh[0].took(w.frame, w.settings.look(), source, files, ratio, result.error, job.png, now)
+        if result.error is .Some(why) { news.failed.insert(w.frame.clone(), why.clone()) } else if s.open[i].fresh[0].picture(w.frame) is .Some(p) { news.pictures.insert(w.frame.clone(), p) }
         s.open[i].news = .Some(news)
         s.after(KEEP_MS, .KeepTaken(w.id.clone()))
     }
@@ -278,7 +274,7 @@ fn Server.settle_job(mut s: Server, name: str, parts: Map<str, Vec<str>>) needs 
         if s.pictures.seen[i].id == job.wanted[0].id && s.pictures.seen[i].frames.is_empty() && s.pictures.jobs.is_empty() {
             let _ = s.pictures.seen.try_remove(i)
             s.tell_news()
-            if s.project(job.wanted[0].id) is .Ok(k) { s.tell_through(k) }
+            if (try s.project(job.wanted[0].id)) is .Ok(k) { s.tell_through(k) }
             return
         }
     }
@@ -298,7 +294,7 @@ fn Server.tell_news(mut s: Server) needs { std.sys.Clock } {
 /// The renderer went away: nothing will answer what is waiting.
 fn Server.renderer_gone(mut s: Server) {
     if s.net.has(RENDERER) { return }
-    for call in mut s.pictures.calls { for f in call.frames { if !call.answers.contains(f) { call.answers.insert(f.clone(), .Some("The Easel app closed before it took this picture")) } } }
+    for call in mut s.pictures.calls { for f in call.frames.clone() { if !call.answers.contains(f) { call.answers.insert(f.clone(), .Some("The Easel app closed before it took this picture")) } } }
     // What the person is looking at stays, for when it is back.
     s.pictures.asked = []
     s.pictures.jobs = []

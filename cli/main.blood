@@ -105,8 +105,9 @@ priv fn await_comments(id: str, minutes: Option<u64>) -> Option<Vec<easel.core.C
 }
 
 priv fn run(a: Args) -> u8
-    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio, http.Client }
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Unix, std.sys.Poll, std.sys.Net, std.sys.Random, std.sys.Threads, std.os.Libc, http.Client }
     fails { easel.core.Problem, std.sys.IoError, std.Malformed, http.ClientError } {
+    if a.command is .Serve { return easel.serve.serve()? }
     if a.command is .Guide {
         print(GUIDE)?
         return 0
@@ -114,7 +115,7 @@ priv fn run(a: Args) -> u8
     let cwd = std.sys.Fs.resolve(".")?
     let c = Context { state: easel.core.state_dir(), worktree: easel.core.find_worktree(cwd)?, cwd, project: if (a.project ?? "").is_empty() { .None } else { a.project.clone() } }
     match a.command {
-        .Guide => {}
+        .Guide | .Serve => {}
         .New { title } => {
             let .Some(w) = c.worktree else { fail outside_git() }
             let p = easel.core.create(c.state, w, title)?
@@ -280,7 +281,7 @@ priv fn run(a: Args) -> u8
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, http.DnsLookup, http.ClientFetch(easel.core.LOCAL_HTTP) } {
+    provide { std.sys.Host, std.sys.Threads.Live, std.os.Libc, http.DnsLookup, http.ClientFetch(easel.core.LOCAL_HTTP) } {
         cli.run_as<Args>("easel", easel.core.VERSION) { a =>
             run(a) catch {
                 easel.core.Problem { message, usage } => {

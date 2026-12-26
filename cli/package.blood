@@ -2,8 +2,11 @@
 Package {
     name: "easel.cli"
     entry: "easel.cli.main"
+    // The server hears of saved files through the system's C library.
+    ffi: Ffi { symbols: [] }
     deps: [
         Dep { name: "easel.core", caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "easel.serve", caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio], allow_ffi: true }
         Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
     ]
 }

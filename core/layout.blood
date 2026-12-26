@@ -435,6 +435,9 @@ pub fn Layout.unlink(mut l: Layout, from: str, to: Option<str>) -> u64 fails { P
 /// `login -> signup "No account"`
 pub fn Link.text(k: Link) -> str { if k.label.is_empty() { "${k.from} -> ${k.to}" } else { "${k.from} -> ${k.to} \"${k.label}\"" } }
 
+/// A frame of this size with nothing in it yet.
+pub fn Frame.plain(width: u64, height: Option<u64>) -> Frame { Frame { width, height, theme: .Dark } }
+
 /// What of a frame's settings shows in its picture, as the server has always written it.
 pub fn Frame.look(f: Frame) -> str {
     let height = if f.height is .Some(h) { "$h" } else { "null" }

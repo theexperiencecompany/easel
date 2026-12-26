@@ -96,6 +96,19 @@ fn Sockets.add(mut n: Sockets, move fd: std.os.Fd, role: Role) -> u64 needs { st
     at
 }
 
+/// Lets in everyone who waits at the listener.
+fn Sockets.accept(mut n: Sockets, i: u64) needs { std.sys.Poll, std.sys.Net } {
+    loop {
+        let door = std.os.from_raw(n.list[i].fd)
+        let guest = try std.sys.Net.accept_nonblocking(door)
+        let _ = std.os.into_raw(move door)
+        match move guest {
+            .Ok(fd) => { let _ = try n.add(move fd, .Http) }
+            .Err(_) => return
+        }
+    }
+}
+
 fn Sockets.close(mut n: Sockets, i: u64) needs { std.sys.Poll, std.sys.Net } {
     if n.list[i].role is .Free { return }
     std.sys.Poll.deregister(mut n.poller, n.list[i].fd) ?? ()
@@ -189,7 +202,7 @@ fn Sockets.tell(mut n: Sockets, topic: str, data: [u8], event: str = "message") 
 fn Sockets.lines(mut n: Sockets, i: u64) -> Vec<str> {
     let out: Vec<str> = []
     let end = n.list[i].got.len()
-    while end > 0 && n.list[i].got[end - 1] != '\n' { end -= 1 }
+    while end > 0 && n.list[i].got.byte(end - 1) != '\n' { end -= 1 }
     if end == 0 { return out }
     for line in std.text.from_utf8_lossy(n.list[i].got.view_range(0, end)).lines() { out.push(line.trim()) }
     n.list[i].got.consume(end)

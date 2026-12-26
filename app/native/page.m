@@ -164,7 +164,8 @@ static void draw_at_full_speed(WKPreferences *preferences) {
 // Whether the page has any reason not to answer: it is out of sight, or not there yet.
 - (bool)mayRest {
     if (!self.loaded) return true;
-    return self.hidden ? self.awake == nil : (self.view.window.occlusionState & NSWindowOcclusionStateVisible) == 0;
+    // A page that hangs sends nothing more, so the last question outlives the work it was put in.
+    return self.hidden ? self.awake == nil && self.asked == 0 : (self.view.window.occlusionState & NSWindowOcclusionStateVisible) == 0;
 }
 
 - (void)ask {

@@ -7,13 +7,13 @@ const BOX_RADIUS = 28;
 const FONT = {
   label: { room: LABEL, share: 0.62, most: 13, weight: 400 },
   title: { room: BOX_TITLE, share: 0.56, most: 15, weight: 600 },
-  link: { room: 30, share: 0.46, most: 13, weight: 500 },
+  link: { room: 32, share: 0.85, most: 13, weight: 500 },
   group: { room: GROUP_TITLE, share: 0.45, most: 26, weight: 700 },
 } as const;
 const ARROW_WIDTH = 3;
 const ARROW_HEAD = 18;
 const ARROW_BEND = 22;
-const SMALLEST_TEXT = 7;
+const SMALLEST_TEXT = 6.5;
 /** Far out only groups are named, at a size that can still be read. */
 const FAR_TEXT = 11;
 const FAR_MIN_WIDTH = 60;
@@ -167,11 +167,11 @@ export class Painter {
     yield;
     this.#arrows(placed, shifted, width, height);
     yield;
-    const label = textSize("label", camera.zoom);
     let drawn = 0;
     for (const [name, rect] of placed.frames) {
       const at = onScreen(rect, shifted);
       if (!touches(at, width, height)) continue;
+      const label = textSize("label", camera.zoom * rect.unit);
       this.#draw(canvas, name, at, camera.zoom, name === focused, label);
       if (labels && label) {
         const note = missingNote(canvas.missing[name]);
@@ -201,15 +201,15 @@ export class Painter {
   #arrows({ arrows }: Placed, camera: Camera, width: number, height: number) {
     const context = this.#context;
     const { zoom } = camera;
-    const head = ARROW_HEAD * zoom;
     const toScreen = ({ x, y }: { x: number; y: number }) => ({ x: x * zoom + camera.x, y: y * zoom + camera.y });
     context.strokeStyle = this.#colors.link;
     context.fillStyle = this.#colors.link;
-    context.lineWidth = Math.max(1, ARROW_WIDTH * zoom);
     context.lineCap = "round";
-    const text = textSize("link", zoom);
-    const labels: { text: string; x: number; y: number; room: number }[] = [];
-    for (const { points, label } of arrows) {
+    const labels: { text: string; size: number; x: number; y: number; room: number }[] = [];
+    for (const { points, label, unit } of arrows) {
+      const head = Math.max(6, ARROW_HEAD * zoom * unit);
+      const text = textSize("link", zoom * unit);
+      context.lineWidth = Math.max(1, ARROW_WIDTH * zoom * unit);
       const corners = points.map(toScreen);
       const xs = corners.map(({ x }) => x);
       const ys = corners.map(({ y }) => y);
@@ -221,7 +221,7 @@ export class Painter {
       context.moveTo(first.x, first.y);
       for (const [index, corner] of corners.slice(1, -1).entries()) {
         const next = corners[index + 2] ?? corner;
-        context.arcTo(corner.x, corner.y, next.x, next.y, ARROW_BEND * zoom);
+        context.arcTo(corner.x, corner.y, next.x, next.y, ARROW_BEND * zoom * unit);
       }
       context.lineTo(last.x - Math.cos(angle) * head * 0.7, last.y - Math.sin(angle) * head * 0.7);
       context.stroke();
@@ -230,9 +230,9 @@ export class Painter {
       for (const side of [-1, 1]) context.lineTo(last.x - Math.cos(angle + side * 0.42) * head, last.y - Math.sin(angle + side * 0.42) * head);
       context.closePath();
       context.fill();
-      if (label && text) labels.push({ text: label.text, ...toScreen(label.at), room: label.room * zoom });
+      if (label && text) labels.push({ text: label.text, size: text, ...toScreen(label.at), room: label.room * zoom });
     }
-    for (const { text: said, x, y, room } of labels) {
+    for (const { text: said, size: text, x, y, room } of labels) {
       context.font = `500 ${text}px ${FAMILY}`;
       const used = Math.min(room, context.measureText(said).width + text);
       // On the line, with the ground behind it so the line does not run through the words.
@@ -244,13 +244,12 @@ export class Painter {
 
   *#titles(placed: Placed, camera: Camera, width: number, height: number): Generator<void> {
     let drawn = 0;
-    const title = textSize("title", camera.zoom);
-    if (title) {
-      for (const { title: text, note, ...box } of placed.boxes) {
-        const at = onScreen(box, camera);
-        if (!touches(at, width, height)) continue;
-        const inset = BOX_PADDING * camera.zoom;
-        this.#line(at.x + inset, at.y + BOX_TITLE * camera.zoom * 0.66, at.width - inset * 2, title, [{ text, color: this.#colors.ink }, ...(note ? [{ text: note, color: this.#colors.quiet }] : [])], FONT.title.weight);
+    for (const { title: text, note, unit, ...box } of placed.boxes) {
+      const at = onScreen(box, camera);
+      const title = textSize("title", camera.zoom * unit);
+      if (title && touches(at, width, height)) {
+        const inset = BOX_PADDING * camera.zoom * unit;
+        this.#line(at.x + inset, at.y + BOX_TITLE * camera.zoom * unit * 0.66, at.width - inset * 2, title, [{ text, color: this.#colors.ink }, ...(note ? [{ text: note, color: this.#colors.quiet }] : [])], FONT.title.weight);
         if (++drawn % (CHECK_EVERY * 4) === 0) yield;
       }
     }
@@ -282,12 +281,10 @@ export class Painter {
       const height = at.width * (image.height / image.width);
       context.drawImage(image, 0, 0, image.width, Math.min(image.height, (image.height * at.height) / height), at.x, at.y, at.width, Math.min(height, at.height));
       if (clipped) context.restore();
+      // A screen that has the canvas's own colour would have no edge. Components do better without.
+      if (!canvas.frames[name]?.made) this.#edge(at, radius);
     } else if (at.width > 6) {
-      context.beginPath();
-      context.roundRect(at.x, at.y, at.width, at.height, radius);
-      context.strokeStyle = this.#colors.edge;
-      context.lineWidth = 1;
-      context.stroke();
+      this.#edge(at, radius);
       if (failed && text) this.#line(at.x + 12 * zoom, at.y + text * 2, at.width - 24 * zoom, text, [{ text: `Could not draw: ${failed.split("\n")[0]}`, color: this.#colors.warning }], 400);
     }
     if (!focused) return;
@@ -295,6 +292,15 @@ export class Painter {
     context.roundRect(at.x - 3, at.y - 3, at.width + 6, at.height + 6, radius + 3);
     context.strokeStyle = this.#colors.accent;
     context.lineWidth = 2;
+    context.stroke();
+  }
+
+  #edge(at: Rect, radius: number) {
+    const context = this.#context;
+    context.beginPath();
+    context.roundRect(at.x, at.y, at.width, at.height, radius);
+    context.strokeStyle = this.#colors.edge;
+    context.lineWidth = 1;
     context.stroke();
   }
 

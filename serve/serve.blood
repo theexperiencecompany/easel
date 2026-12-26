@@ -1,0 +1,258 @@
+/// The server: one loop that waits for connections, saved files and the clock.
+namespace easel.serve
+
+const IDLE_MS: u64 = 600_000
+const TIDY_MS: u64 = 30_000
+const REST_MS: u64 = 60_000
+/// A save writes a file in a few steps, which are one save.
+const BURST_MS: u64 = 15
+
+/// Runs until nobody has needed it for ten minutes. Returns the exit code.
+pub fn serve() -> u8 needs { std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Unix, std.sys.Poll, std.sys.Net, std.sys.Process, std.sys.Stdio, std.sys.Random, std.sys.Threads, std.os.Libc } fails { easel.core.Problem, std.sys.IoError } {
+    let state = std.path.normalize(easel.core.state_dir())
+    let home = easel.core.home(state)?
+    let port = std.num.parse_u64(easel.core.port()) catch { _ => fail easel.core.problem("EASEL_PORT is not a number") }
+    std.sys.Process.ignore_sigpipe()
+    let poller = std.sys.Poll.open()?
+    let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(port.to_u16()), std.sys.ListenOptions {}) catch {
+        e => fail easel.core.problem("Port $port is taken (${std.sys.IoKind.message(e.kind)}). Another Easel is running, or set EASEL_PORT"),
+    }
+    std.sys.Net.set_nonblocking(listener, true) ?? ()
+    let folder = std.sys.Env.var("TMPDIR") ?? "/tmp"
+    let s = Server {
+        net: Sockets { poller },
+        state,
+        home,
+        origin: "http://127.0.0.1:$port",
+        started: now_ms(),
+        last_request: std.sys.Clock.now(),
+        compiler: Compiler {
+            socket: "${if folder.ends_with("/") { folder[..folder.len() - 1].clone() } else { folder }}/easel-$port.sock",
+            rest_ms: std.num.parse_u64(std.sys.Env.var("EASEL_REST_MS") ?? "") ?? REST_MS,
+        },
+    }
+    let _ = s.adopt(move listener, .Listener)
+    s.after(TIDY_MS, .Tidy)
+    std.sys.Stdio.eprintln("Easel is on ${s.origin}")
+    let watches: Vec<std.sys.Thread<()>> = Vec.new_linear()
+    let code: u8 = 0
+    run(mut s, mut watches) catch {
+        std.sys.IoError { path, kind } => {
+            std.sys.Stdio.eprintln("Easel's server stops: $path ${std.sys.IoKind.message(kind)}")
+            code = 1
+        }
+    }
+    // The threads wait for news that will not be used, so nobody waits for them.
+    std.sys.Process.exit(code)
+    watches.drain_with { move w => std.sys.Thread.join(move w) }
+    0
+}
+
+priv fn run(mut s: Server, mut watches: Vec<std.sys.Thread<()>>) needs { std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Unix, std.sys.Poll, std.sys.Net, std.sys.Process, std.sys.Stdio, std.sys.Random, std.sys.Threads, std.os.Libc } fails { std.sys.IoError } {
+    let ready: Vec<std.sys.PollEvent> = []
+    loop {
+        let _ = std.sys.Poll.wait(mut s.net.poller, mut ready, s.patience())?
+        for e in ready { if s.net.find(e.token.raw) is .Some(i) { s.ready(i, e) } }
+        if s.run_timers() { return }
+        s.settle()?
+        for root in move std.mem.take(mut s.to_watch) { s.start_watch(root, mut watches) }
+    }
+}
+
+/// How long nothing has to be done, unless something comes in.
+priv fn Server.patience(s: Server) -> Option<u64> needs { std.sys.Clock } {
+    let next = std.u64.MAX
+    for t in s.timers { next = std.num.min(next, t.at) }
+    if next == std.u64.MAX { return .None }
+    .Some(next.saturating_sub(std.sys.Clock.now()))
+}
+
+priv fn Server.ready(mut s: Server, i: u64, e: std.sys.PollEvent) needs { std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Unix, std.sys.Poll, std.sys.Net, std.sys.Process, std.sys.Stdio, std.sys.Random } {
+    if s.net.list[i].role is .Listener {
+        s.net.accept(i)
+        return
+    }
+    if !e.readable && !e.hangup && !e.error { return }
+    let alive = s.net.read(i)
+    match s.net.list[i].role {
+        .Http => s.read_requests(i)
+        .Page => s.hear_page(i)
+        .Upstream => s.pass_on(i)
+        .News => s.hear_compiler(i)
+        .Saves => s.hear_saves(i)
+        .Ask | .Stream | .Listener | .Free => {}
+    }
+    if !alive { s.gone(i) }
+}
+
+/// The other side of a connection ended.
+priv fn Server.gone(mut s: Server, i: u64) needs { std.sys.Fs, std.sys.Clock, std.sys.Poll, std.sys.Net, std.sys.Stdio } {
+    let role = s.net.list[i].role
+    let topic = s.net.list[i].topic.clone()
+    let me = s.net.token(i)
+    match role {
+        .Free | .Listener => return
+        .Ask => s.end_ask(i)
+        .Upstream => s.end_pass(i)
+        .Http => {
+            // An answer may still be on its way to a client that only stopped sending. Nobody does that here.
+            s.net.close(i)
+            s.stop_waiting(me)
+            for k in 0..s.net.list.len() { if s.net.list[k].role is .Upstream && s.net.list[k].peer == me { s.net.close(k) } }
+            return
+        }
+        .News | .Saves | .Page | .Stream => {}
+    }
+    s.net.close(i)
+    match role {
+        .News => { if s.compiler.phase is .Awake { std.sys.Stdio.eprintln("The compiler ended"); s.compiler_gone("The compiler ended") } }
+        .Saves => { let _ = s.watched.remove(topic) }
+        .Page => {
+            if topic == RENDERER { s.renderer_gone() } else if !topic.starts_with("code-") && !s.net.has(topic) { s.pictures.want(topic, [], false) }
+            s.stop_unused_watches()
+        }
+        _ => {}
+    }
+}
+
+/// Watches cost memory, and only a page that is open cares about saves as they happen.
+priv fn Server.stop_unused_watches(mut s: Server) needs { std.sys.Poll, std.sys.Net } {
+    for i in 0..s.net.list.len() {
+        if !(s.net.list[i].role is .Saves) { continue }
+        let root = s.net.list[i].topic.clone()
+        let key = key_of(root)
+        let used = s.net.has("code-$key") || s.net.has("code-$key$STILL")
+        for o in s.open { if o.project.root == root && s.net.has(o.project.id) { used = true } }
+        if used { continue }
+        s.net.close(i)
+        let _ = s.watched.remove(root)
+    }
+}
+
+priv fn Server.start_watch(mut s: Server, root: str, mut watches: Vec<std.sys.Thread<()>>) needs { std.sys.Unix, std.sys.Threads, std.sys.Net, std.sys.Poll, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.os.Libc } {
+    let started = try watch_worktree(root)
+    match move started {
+        .Ok(pair) => {
+            let (fd, thread) = move pair
+            watches.push_linear(move thread)
+            let i = s.adopt(move fd, .Saves) ?? return
+            s.net.list[i].topic = root.clone()
+            s.watched.insert(root.clone(), s.net.token(i))
+        }
+        .Err(e) => std.sys.Stdio.eprintln("Cannot watch $root: ${std.sys.IoKind.message(e.kind)}")
+    }
+}
+
+/// Files of a worktree were saved.
+priv fn Server.hear_saves(mut s: Server, i: u64) needs { std.sys.Clock } {
+    let root = s.net.list[i].topic.clone()
+    let code: Vec<str> = s.saved.lookup(root) ?? []
+    let before = code.len()
+    for name in s.net.lines(i) {
+        let parts = name.split("/")
+        if parts.len() == 3 && parts[0] == ".easel" {
+            if parts[2] == "canvas.json" || parts[2] == "data.ts" {
+                let ids: Vec<str> = [o.project.id.clone() for o in s.open if o.project.root == root && o.project.slug == parts[1]]
+                for id in ids { s.after(FILE_MS, .File { id: id.clone(), name: parts[2].clone() }) }
+                continue
+            }
+            if parts[2] == "comments.json" { continue }
+        }
+        let file = "$root/$name"
+        if !code.contains(file) { code.push(file) }
+    }
+    if code.len() == before { return }
+    s.saved.insert(root.clone(), code)
+    s.after(BURST_MS, .Saved(root))
+}
+
+/// Does what is due. True when it is time to end.
+priv fn Server.run_timers(mut s: Server) -> bool needs { std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Unix, std.sys.Poll, std.sys.Net, std.sys.Process, std.sys.Stdio, std.sys.Random } {
+    let now = std.sys.Clock.now()
+    let due: Vec<Due> = [t.due.clone() for t in s.timers if t.at <= now]
+    if due.is_empty() { return false }
+    s.timers.retain { t => t.at > now }
+    for d in due {
+        match d {
+            .Cover { id } => {
+                if !s.net.has(RENDERER) || (try s.project(id)).is_err() { continue }
+                s.pictures.asked.push(Wanted { id: id.clone(), frame: COVER, settings: easel.core.Frame.plain(1280, .Some(800)) })
+                s.pictures.look = true
+            }
+            .Waiting { id } => { if (try s.project(id)) is .Ok(at) { s.tell_waiting(at) } }
+            .WaitOver { client } => s.stop_waiting(client)
+            .Late { job } => s.fail_job(job, "No picture after ${TIMEOUT_MS / 1000} s")
+            .KeepTaken { id } => {
+                for o in s.open {
+                    if o.project.id == id && !o.fresh.is_empty() { o.fresh[0].save() catch { e => std.sys.Stdio.eprintln("${e.path}: ${std.sys.IoKind.message(e.kind)}") } }
+                }
+            }
+            .File { id, name } => s.project_file(id, name)
+            .Saved { root } => {
+                let files = s.saved.remove(root) ?? []
+                // The compiler watches the files of the pages it made, and says itself what a save reaches.
+                if !s.compiler.watching.contains(root) { s.reached(root, files, false) }
+            }
+            .Knock => s.knock()
+            .Sleep => s.rest_compiler()
+            .Ping => {
+                let any = false
+                for i in 0..s.net.list.len() {
+                    if s.net.list[i].role is .Stream {
+                        any = true
+                        s.net.list[i].out.push_str(": ping\n\n")
+                    }
+                }
+                if any { s.after(PING_MS, .Ping) }
+            }
+            .Tidy => {
+                if s.net.is_quiet() && now - s.last_request > IDLE_MS * MILLI { return true }
+                s.tidy(now)
+                s.after(TIDY_MS, .Tidy)
+            }
+        }
+    }
+    false
+}
+
+/// Lets go of what can be read again.
+priv fn Server.tidy(mut s: Server, now: u64) {
+    for i in 0..s.open.len() {
+        if now - s.open[i].used < TIDY_MS * MILLI || s.is_due(.KeepTaken(s.open[i].project.id.clone())) { continue }
+        s.open[i].canvas = []
+        s.open[i].fresh = []
+        s.open[i].comments = []
+    }
+}
+
+priv fn Server.project_file(mut s: Server, id: str, name: str) needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Random } {
+    if !s.net.has(id) { return }
+    if name == "data.ts" {
+        s.net.tell(id, "{\"type\":\"data\"}")
+        return
+    }
+    let at = s.project(id) catch { Refused { .. } => return }
+    let state = s.canvas_state(at) catch { Refused { message, .. } => { std.sys.Stdio.eprintln(message); return } }
+    let news = std.bytes.Bytes.from_vec(std.bytes.of_str("{\"type\":\"canvas\",\"canvas\":"))
+    news.push_bytes(state)
+    news.push_str("}")
+    s.net.tell(id, news)
+}
+
+/// Follows up on everything that happened, until there is nothing left but to wait.
+priv fn Server.settle(mut s: Server) needs { std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Unix, std.sys.Poll, std.sys.Net, std.sys.Process, std.sys.Stdio, std.sys.Random } fails { std.sys.IoError } {
+    loop {
+        while !s.replies.is_empty() || s.pictures.look {
+            s.use_replies()
+            if s.pictures.look { s.start_pictures() }
+        }
+        s.tell_news()
+        s.answer_calls()
+        // A client may have sent its next request while the last one was answered.
+        for i in 0..s.net.list.len() { s.read_requests(i) }
+        for i in 0..s.net.list.len() { if s.net.list[i].role is .Upstream && s.net.list[i].held { if s.net.find(s.net.list[i].peer) is .Some(client) { s.net.list[i].held = s.net.waiting(client) > FULL } } }
+        let over = s.net.flush()?
+        for i in over { s.gone(i) }
+        if over.is_empty() && s.replies.is_empty() && !s.pictures.look { return }
+    }
+}

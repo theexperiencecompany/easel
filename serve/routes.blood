@@ -89,7 +89,7 @@ fn Server.read_requests(mut s: Server, i: u64) needs { std.sys.Fs, std.sys.Clock
                 let got = s.net.list[i].got.view_range(0, end)
                 let own = is_own(text_of(got, head, "host"), text_of(got, head, "origin"))
                 let target = http.target(got, head)
-                let r = Request { method: std.text.show(head.method), target, parts: parts_of(http.path(got, head)), body: std.bytes.Bytes.from_vec(std.bytes.to_vec(s.net.list[i].got.view_range(end, whole))), head: std.text.from_utf8_lossy(got) }
+                let r = Request { method: std.text.show(head.method), target, parts: parts_of(http.path(got, head)), body: std.bytes.Bytes.from_vec(std.slice.to_vec(s.net.list[i].got.view_range(end, whole))), head: std.text.from_utf8_lossy(got) }
                 let socket_key = if head.is_upgrade() { text_of(got, head, "sec-websocket-key") } else { "" }
                 s.net.list[i].got.consume(whole)
                 s.net.list[i].scanned = 0
@@ -118,7 +118,12 @@ priv fn text_of(got: [u8], head: http.RequestHead, name: str) -> str {
 priv fn is_local(host: str) -> bool {
     let name = host[..host.find(":") ?? host.len()].clone()
     let port = host[std.num.min(name.len() + 1, host.len())..].clone()
-    (name == "127.0.0.1" || name == "localhost") && (host.len() == name.len() || (try std.num.parse_u64(port)).is_ok())
+    (name == "127.0.0.1" || name == "localhost") && (host.len() == name.len() || is_number(port))
+}
+
+priv fn is_number(text: str) -> bool {
+    for i in 0..text.len() { if text.byte(i) < '0' || text.byte(i) > '9' { return false } }
+    !text.is_empty()
 }
 
 /// Other sites can reach a server on this Mac too, so only requests from Easel's own pages and commands count.
@@ -237,7 +242,7 @@ struct ShotAsk { frames: Vec<str> = [] }
 @derive(std.Json)
 struct Closing { note: Option<str>, text: Option<str> }
 @derive(std.Json)
-struct Done { results: Map<str, Result> = Map.new() }
+struct Done { results: Map<str, Drawn> = Map.new() }
 @derive(std.Json)
 struct Log { text: str = "" }
 @derive(std.Json)
@@ -280,8 +285,7 @@ priv fn Server.api(mut s: Server, i: u64, r: Request) needs { std.sys.Fs, std.sy
         }
         "GET wait" => {
             s.comments(at)?
-            let sent = false
-            if s.open[at].comments is .Some(c) { sent = c.has_sent() }
+            let sent = s.open[at].comments[0].has_sent()
             let client = s.net.token(i)
             s.waiters.push(Waiter { client, id: id.clone() })
             if sent { s.wake_agents(at)? } else { s.after(WAIT_MS, .WaitOver(client)) }
@@ -291,7 +295,7 @@ priv fn Server.api(mut s: Server, i: u64, r: Request) needs { std.sys.Fs, std.sy
             let said = read_body<Say>(r)?
             if s.frame(at, said.frame)?.is_none() || said.text.trim().is_empty() { fail refused(400, "A comment needs a design and some text") }
             s.comments(at)?
-            if s.open[at].comments is .Some(mut c) { c.say(said.frame, said.text.trim()) }
+            s.open[at].comments[0].say(said.frame, said.text.trim())
             s.comments_changed(at)?
             s.wake_agents(at)?
             s.reply(i, ok)
@@ -303,7 +307,7 @@ priv fn Server.api(mut s: Server, i: u64, r: Request) needs { std.sys.Fs, std.sy
         }
         "POST send" => {
             s.comments(at)?
-            if s.open[at].comments is .Some(mut c) { c.send() }
+            s.open[at].comments[0].send()
             s.comments_changed(at)?
             s.wake_agents(at)?
             s.reply(i, ok)
@@ -321,7 +325,7 @@ priv fn Server.api(mut s: Server, i: u64, r: Request) needs { std.sys.Fs, std.sy
             let n = std.num.parse_u64(r.part(4)) ?? 0
             let closing = read_body<Closing>(r)?
             s.comments(at)?
-            let .Some(c) = s.open[at].comments.clone() else { return }
+            let c = s.open[at].comments[0].clone()
             let .Some(k) = c.find(n) else { fail refused(404, "No comment $n. Run: easel comments") }
             let about = c.saved.entries[k].text.clone()
             let said = ""
@@ -334,7 +338,7 @@ priv fn Server.api(mut s: Server, i: u64, r: Request) needs { std.sys.Fs, std.sy
                 said = closing.text ?? ""
                 c.reply(k, said)
             } else { fail refused(404, "Not found") }
-            s.open[at].comments = .Some(c)
+            s.open[at].comments = [c]
             s.comments_changed(at)?
             s.net.tell(id, "{\"type\":\"note\",\"about\":${std.json.encode(about)},\"text\":${std.json.encode(said)}}")
             s.reply(i, ok)
@@ -343,11 +347,11 @@ priv fn Server.api(mut s: Server, i: u64, r: Request) needs { std.sys.Fs, std.sy
     }
 }
 
-priv fn Server.comments_json(s: Server, at: u64) -> str { if s.open[at].comments is .Some(c) { std.json.encode(c.list()) } else { "[]" } }
+fn Server.comments_json(s: Server, at: u64) -> str { std.json.encode(s.open[at].comments[0].list()) }
 
 /// Keeps the comments and tells the canvas.
 priv fn Server.comments_changed(mut s: Server, at: u64) needs { std.sys.Fs } fails { Refused } {
-    if s.open[at].comments is .Some(c) { c.save() catch { e => fail refused(500, "${e.path}: ${std.sys.IoKind.message(e.kind)}") } }
+    s.open[at].comments[0].save() catch { e => fail refused(500, "${e.path}: ${std.sys.IoKind.message(e.kind)}") }
     let list = s.comments_json(at)
     s.net.tell(s.open[at].project.id.clone(), "{\"type\":\"comments\",\"comments\":$list}")
 }
@@ -356,9 +360,7 @@ priv fn Server.comments_changed(mut s: Server, at: u64) needs { std.sys.Fs } fai
 fn Server.keep_origin(mut s: Server, id: str, comment: str, origin: Origin) needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Random } {
     let at = s.project(id) catch { Refused { .. } => return }
     s.comments(at) catch { Refused { message, .. } => { std.sys.Stdio.eprintln(message); return } }
-    let there = false
-    if s.open[at].comments is .Some(mut c) { there = c.set_origin(comment, origin.clone()) }
-    if there { s.comments_changed(at) catch { Refused { message, .. } => std.sys.Stdio.eprintln(message) } }
+    if s.open[at].comments[0].set_origin(comment, origin.clone()) { s.comments_changed(at) catch { Refused { message, .. } => std.sys.Stdio.eprintln(message) } }
 }
 
 fn Server.tell_waiting(mut s: Server, at: u64) { s.net.tell(s.open[at].project.id.clone(), "{\"type\":\"waiting\",\"waiting\":${s.is_waiting(at)}}") }
@@ -380,8 +382,7 @@ priv fn Server.wake_agents(mut s: Server, at: u64) needs { std.sys.Fs, std.sys.C
             continue
         }
         given = true
-        let sent = "[]"
-        if s.open[at].comments is .Some(mut c) { sent = std.json.encode(c.take()) }
+        let sent = std.json.encode(s.open[at].comments[0].take())
         s.comments_changed(at)?
         s.reply(i, sent)
     }
@@ -447,7 +448,7 @@ fn Server.missed(mut s: Server, id: str, name: str, call: str) needs { std.sys.F
 priv fn Server.agentation(mut s: Server, i: u64, r: Request, at: u64) needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { Refused } {
     s.comments(at)?
     let id = s.open[at].project.id.clone()
-    let .Some(c) = s.open[at].comments.clone() else { return }
+    let c = s.open[at].comments[0].clone()
     let session = "\"id\":${std.json.encode(c.saved.session)},\"url\":\"${s.origin}/canvas/$id\",\"status\":\"active\",\"createdAt\":\"1970-01-01T00:00:00.000Z\""
     let action = if r.part(4).is_empty() { "" } else { "/${r.part(4)}" }
     match "${r.method} ${r.part(2)}$action" {
@@ -462,19 +463,19 @@ priv fn Server.agentation(mut s: Server, i: u64, r: Request, at: u64) needs { st
         }
         "POST sessions/annotations" => {
             let kept = c.put(read_body<std.json.Value>(r)?)
-            s.open[at].comments = .Some(c)
+            s.open[at].comments = [c]
             s.comments_changed(at)?
             s.answer(i, 201, JSON, "", kept)
         }
         "PATCH annotations" => {
             let kept = c.edit(r.part(3), read_body<std.json.Value>(r)?) ?? fail refused(404, "No comment ${r.part(3)}")
-            s.open[at].comments = .Some(c)
+            s.open[at].comments = [c]
             s.comments_changed(at)?
             s.reply(i, kept)
         }
         "DELETE annotations" => {
             c.remove(r.part(3))
-            s.open[at].comments = .Some(c)
+            s.open[at].comments = [c]
             s.comments_changed(at)?
             s.reply(i, "{\"success\":true}")
         }
@@ -498,7 +499,7 @@ priv fn Server.join(mut s: Server, i: u64, r: Request, key: str) needs { std.sys
         return
     }
     if topic.starts_with("code-") {
-        let .Some(root) = s.root_of(topic[5..].replace(STILL, "")) else { return }
+        let .Some(root) = s.root_of(topic.replace("code-", "").replace(STILL, "")) else { return }
         // The page was just made, by the compiler that runs now. One from before asks what it missed.
         s.net.list[i].run = if s.compiler.watching.contains(root) { s.compiler.run } else { 0 }
         s.watch(root)

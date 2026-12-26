@@ -205,8 +205,15 @@ void easel_look(const uint8_t *path, size_t len) {
     [g_window.window.contentView layoutSubtreeIfNeeded];
     [CATransaction flush];
     CGImageRef (*see)(CGRect, CGWindowListOption, CGWindowID, CGWindowImageOption) = dlsym(RTLD_DEFAULT, "CGWindowListCreateImage");
-    CGImageRef image = see ? see(CGRectNull, kCGWindowListOptionIncludingWindow, (CGWindowID)g_window.window.windowNumber,
-                                 kCGWindowImageBoundsIgnoreFraming | kCGWindowImageBestResolution) : NULL;
+    CGImageRef image = NULL;
+    // While Mission Control or an animation shows the window small, so is the picture: wait until it is over.
+    for (int i = 0; see && i < 30; i++) {
+        CGImageRelease(image);
+        image = see(CGRectNull, kCGWindowListOptionIncludingWindow, (CGWindowID)g_window.window.windowNumber,
+                    kCGWindowImageBoundsIgnoreFraming | kCGWindowImageBestResolution);
+        if (image && CGImageGetWidth(image) >= NSWidth(g_window.window.frame)) break;
+        [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.1]];
+    }
     NSData *png = image ? [[[NSBitmapImageRep alloc] initWithCGImage:image] representationUsingType:NSBitmapImageFileTypePNG properties:@{}] : nil;
     CGImageRelease(image);
     if (![png writeToFile:to atomically:YES]) note([@"could not write a picture of the window to " stringByAppendingString:to]);

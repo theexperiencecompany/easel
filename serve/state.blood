@@ -25,9 +25,10 @@ struct News {
 struct Open {
     project: easel.core.Project
     used: u64 = 0
-    comments: Option<Comments> = .None
-    canvas: Option<Canvas> = .None
-    fresh: Option<Freshness> = .None
+    /// Each of these holds one, or none while it was not needed.
+    comments: Vec<Comments> = []
+    canvas: Vec<Canvas> = []
+    fresh: Vec<Freshness> = []
     /// Calls a design made that its sample data does not answer, by frame.
     missing: Map<str, Vec<str>> = Map.new()
     news: Option<News> = .None
@@ -141,41 +142,38 @@ fn unreadable(file: str) -> Refused { refused(500, "$file cannot be read") }
 fn Server.read_canvas(mut s: Server, i: u64) needs { std.sys.Fs } fails { Refused } {
     let file = s.open[i].project.canvas()
     let at = changed_at(file)
-    if s.open[i].canvas is .Some(known) && known.at == at { return }
+    if !s.open[i].canvas.is_empty() && s.open[i].canvas[0].at == at { return }
     let text = std.sys.Fs.read_text(file) catch { _ => fail unreadable(file) }
     let layout = easel.core.Layout.decode(text) catch { std.json.Bad { .. } => fail refused(500, "$file is not valid") }
-    s.open[i].canvas = .Some(Canvas { at, text, layout })
+    s.open[i].canvas = [Canvas { at, text, layout }]
 }
 
 fn Server.frame(mut s: Server, i: u64, name: str) -> Option<easel.core.Frame> needs { std.sys.Fs } fails { Refused } {
     s.read_canvas(i)?
-    if s.open[i].canvas is .Some(c) { c.layout.frames.lookup(name) } else { .None }
+    s.open[i].canvas[0].layout.frames.lookup(name)
 }
 
 fn Server.names(mut s: Server, i: u64) -> Vec<str> needs { std.sys.Fs } fails { Refused } {
     s.read_canvas(i)?
-    let out: Vec<str> = []
-    if s.open[i].canvas is .Some(c) { for name in c.layout.frames.keys_view() { out.push(name.clone()) } }
-    out
+    [name.clone() for name in s.open[i].canvas[0].layout.frames.keys_view()]
 }
 
 fn Server.shots(s: Server, i: u64) -> str { "${s.state}/shots/${s.open[i].project.id}" }
 
 fn Server.read_fresh(mut s: Server, i: u64) needs { std.sys.Fs } {
-    if s.open[i].fresh.is_none() { s.open[i].fresh = .Some(Freshness.open(s.shots(i))) }
+    if s.open[i].fresh.is_empty() { s.open[i].fresh = [Freshness.open(s.shots(i))] }
 }
 
 /// Those of `names` that need a picture.
 fn Server.stale(mut s: Server, i: u64, names: [str]) -> Vec<str> needs { std.sys.Fs } fails { Refused } {
     s.read_canvas(i)?
     s.read_fresh(i)
-    if s.open[i].canvas is .Some(c) { if s.open[i].fresh is .Some(f) { return f.stale(s.open[i].project, c.layout.frames, names) } }
-    []
+    s.open[i].fresh[0].stale(s.open[i].project, s.open[i].canvas[0].layout.frames, names)
 }
 
 fn Server.comments(mut s: Server, i: u64) needs { std.sys.Fs, std.sys.Random } fails { Refused } {
-    if s.open[i].comments.is_some() { return }
-    s.open[i].comments = .Some(Comments.open(s.open[i].project) catch { _ => fail unreadable("${s.open[i].project.dir()}/comments.json") })
+    if !s.open[i].comments.is_empty() { return }
+    s.open[i].comments = [Comments.open(s.open[i].project) catch { _ => fail unreadable("${s.open[i].project.dir()}/comments.json") }]
 }
 
 fn Server.is_waiting(s: Server, i: u64) -> bool {
@@ -190,28 +188,22 @@ fn Server.canvas_state(mut s: Server, i: u64) -> std.bytes.Bytes needs { std.sys
     s.comments(i)?
     let out = std.bytes.Bytes.with_capacity(65_536)
     out.push_str("{\"id\":${std.json.encode(s.open[i].project.id)},")
-    if s.open[i].canvas is .Some(c) {
-        // The layout goes out as it was written, fields this version does not know included.
-        let start = (c.text.find("{") ?? 0) + 1
-        let end = c.text.trim_end().len() - 1
-        let inner: view str = c.text[start..end]
-        out.push_str(inner)
-    }
+    // The layout goes out as it was written, fields this version does not know included.
+    let start = (s.open[i].canvas[0].text.find("{") ?? 0) + 1
+    let end = s.open[i].canvas[0].text.trim_end().len() - 1
+    out.push_str(s.open[i].canvas[0].text[start..end])
     out.push_str(",\"pictures\":{")
-    if s.open[i].fresh is .Some(f) {
-        let first = true
-        for name in names {
-            if f.picture(name) is .Some(p) {
-                if !first { out.push_str(",") }
-                first = false
-                std.json.push_str(mut out, name)
-                out.push_str(":${std.json.encode(p)}")
-            }
+    let first = true
+    for name in names {
+        if s.open[i].fresh[0].picture(name) is .Some(p) {
+            if !first { out.push_str(",") }
+            first = false
+            std.json.push_str(mut out, name)
+            out.push_str(":${std.json.encode(p)}")
         }
-        out.push_str("},\"failed\":${std.json.encode(f.taken.failed)}")
     }
+    out.push_str("},\"failed\":${std.json.encode(s.open[i].fresh[0].taken.failed)}")
     out.push_str(",\"stale\":${std.json.encode(stale)},\"waiting\":${s.is_waiting(i)},\"missing\":${std.json.encode(s.open[i].missing)}")
-    if s.open[i].comments is .Some(c) { out.push_str(",\"comments\":${std.json.encode(c.list())}") }
-    out.push_str("}")
+    out.push_str(",\"comments\":${s.comments_json(i)}}")
     out
 }
