@@ -67,6 +67,17 @@ test("a Send with nobody waiting is kept, also when the server restarts", async 
   assert.deepEqual(sent?.map(({ n, source }) => ({ n, source })), [{ n: 1, source: "a.tsx:3" }]);
 });
 
+test("a comment on a whole design goes out at once, and leaves unsent ones behind", async () => {
+  const comments = new Comments(project());
+  const never = new AbortController().signal;
+  comments.put(annotation("a", "Still thinking"));
+  const waiting = comments.wait(1000, never);
+  comments.say("v2", "Go with this one");
+  assert.deepEqual((await waiting)?.map(({ frame, text, element }) => ({ frame, text, element })), [{ frame: "v2", text: "Go with this one", element: null }]);
+  assert.deepEqual(comments.list().map(({ state }) => state), ["draft", "taken"]);
+  assert.equal(comments.annotations.length, 1);
+});
+
 test("an agent that left does not take a Send meant for the next one", async () => {
   const comments = new Comments(project());
   comments.put(annotation("a", "Bigger"));

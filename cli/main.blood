@@ -157,7 +157,7 @@ priv fn run(a: Args) -> u8
             let .Some(all) = await_comments(p.id, timeout)? else {
                 fail easel.core.problem("No comments came in time. Wait again with: easel wait -p ${p.slug}")
             }
-            print(if json { "${std.json.encode(all)}\n" } else { "${comments_text(p, all)}\nFix these, then close each with: easel done <n> \"what changed\"\n" })?
+            print(if json { "${std.json.encode(all)}\n" } else { "${comments_text(p, all)}\nFix this, close it with: easel done <n> \"what changed\"\nThen run easel wait again: more comments come while the person looks.\n" })?
         }
         .Comments { all, json } => {
             let p = c.choose()?

@@ -5,7 +5,8 @@ import { onDesignMessage } from "./messages.ts";
 type Props = {
   project: string; name: string; theme: Theme; x: number; y: number; width: number; height: number;
   hasPicture: boolean; dataVersion: number;
-  onFocus(name: string): void;
+  /** The design was clicked. `typing` is false when the click went into one of its own fields. */
+  onFocus(name: string, typing: boolean): void;
   /** Lets the canvas pan and zoom while the pointer is over a running design. */
   attach(frame: HTMLIFrameElement): () => void;
 };
@@ -26,9 +27,14 @@ export const FrameView = memo(function FrameView({ project, name, theme, x, y, w
     const inside = frame.current?.contentWindow;
     if (!frame.current || !inside) return;
     const detach = attach(frame.current);
-    const focus = () => onFocus(name);
-    inside.addEventListener("pointerdown", focus, true);
-    release.current = () => { detach(); inside.removeEventListener("pointerdown", focus, true); };
+    const click = (event: MouseEvent) => setTimeout(() => {
+      // Agentation stops a click it turns into a comment of its own.
+      if (event.defaultPrevented && event.cancelBubble) return;
+      const usesKeys = (event.target as Element | null)?.closest?.("input, textarea, select, [contenteditable]");
+      onFocus(name, !usesKeys);
+    });
+    inside.addEventListener("click", click, true);
+    release.current = () => { detach(); inside.removeEventListener("click", click, true); };
   };
 
   const loadedData = useRef(dataVersion);

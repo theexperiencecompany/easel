@@ -24,7 +24,7 @@ function randomCanvas(seed: number): { canvas: Canvas; measured: Record<string, 
       return name;
     })),
   }));
-  return { canvas: { id: "x", title: "x", api: "sample", sections, frames, pictures: {}, missing: {}, waiting: false }, measured };
+  return { canvas: { id: "x", title: "x", api: "sample", sections, frames, pictures: {}, missing: {}, waiting: false, comments: [] }, measured };
 }
 
 test("frames never overlap, and every frame is placed", () => {

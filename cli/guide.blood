@@ -18,13 +18,20 @@ A person looks, tries them and comments. You write the files and fix what they s
 4. Look at your work before anyone else does, and fix what is wrong:
      easel shot v2          prints the picture's path. Open the picture.
    A frame that fails prints its error instead.
-5. Show it and wait. This returns when the person sends comments:
+5. Show it, once:
      easel open
+6. Wait. This runs until the person comments, for hours if need be, and prints
+   only what is new:
      easel wait
-6. Fix each comment in the file it names, take a new shot, then close it:
+   Give it the longest time limit your tools allow, or run it in the background.
+   If it gets stopped, run it again.
+7. Fix each comment in the file it names, take a new shot, then close it:
      easel done 3 "Moved the button to the top"
      easel reply 4 "Which of the two lists?"
-   Go back to 5 until the person is happy.
+8. Always go back to 6. Comments arrive one at a time while the person looks, so
+   you are finished only when they tell you so.
+
+Lost your place? This prints every comment still open: easel comments
 
 Real data: frames get sample data. Describe it in .easel/<project>/data.ts, or
 use a running API with: easel api http://localhost:8000

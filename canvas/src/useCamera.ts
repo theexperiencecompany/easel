@@ -3,6 +3,8 @@ import { type Camera, fit, type Rect, zoomAt } from "./layout.ts";
 
 const SETTLE_MS = 120;
 const PADDING = 80;
+/** A press that moves less than this is a click. */
+const CLICK_SLOP = 4;
 const WHEEL_ZOOM = 0.01;
 const KEY_ZOOM = 1.25;
 
@@ -11,7 +13,8 @@ type Options = {
   /** Remembers the camera under this name. null means the camera is not used. */
   saveAs: string | null;
   focused: string | null;
-  onMove(camera: Camera): void; onSettle(camera: Camera): void; onUnfocus(): void; bounds(): Rect; frameRect(name: string): Rect | undefined;
+  onMove(camera: Camera): void; onSettle(camera: Camera): void; /** The canvas itself was clicked, not dragged. */
+  onPick(x: number, y: number): void; onUnfocus(): void; bounds(): Rect; frameRect(name: string): Rect | undefined;
 };
 /** WebKit's trackpad pinch. Not in TypeScript's DOM types. */
 type Gesture = UIEvent & { scale: number; clientX: number; clientY: number };
@@ -64,6 +67,7 @@ export function useCamera(options: Options) {
         event.preventDefault();
         return move(zoomAt(camera.current, place(event.clientX, event.clientY), Math.exp(-event.deltaY * WHEEL_ZOOM)));
       }
+      if ((event.target as Element | null)?.closest?.(".comment")) return;
       // A design scrolls itself only after it was clicked, so passing over one never traps the canvas.
       if (insideFrame && latest.current.focused === insideFrame && canScroll(event)) return;
       event.preventDefault();
@@ -113,11 +117,18 @@ export function useCamera(options: Options) {
     // Running designs take their own clicks, so a press that lands here is on the canvas: drag to pan.
     const press = (event: PointerEvent) => {
       if (event.button !== 0 && event.button !== 1) return;
-      latest.current.onUnfocus();
+      if ((event.target as Element).closest(".comment")) return;
+      let travelled = 0;
       view.setPointerCapture(event.pointerId);
-      const drag = (moved: PointerEvent) => move({ ...camera.current, x: camera.current.x + moved.movementX, y: camera.current.y + moved.movementY });
+      const drag = (moved: PointerEvent) => {
+        travelled += Math.abs(moved.movementX) + Math.abs(moved.movementY);
+        if (travelled > CLICK_SLOP) move({ ...camera.current, x: camera.current.x + moved.movementX, y: camera.current.y + moved.movementY });
+      };
       view.addEventListener("pointermove", drag);
-      view.addEventListener("lostpointercapture", () => view.removeEventListener("pointermove", drag), { once: true });
+      view.addEventListener("lostpointercapture", () => {
+        view.removeEventListener("pointermove", drag);
+        if (event.button === 0 && travelled <= CLICK_SLOP) latest.current.onPick(event.clientX, event.clientY);
+      }, { once: true });
     };
     view.addEventListener("pointerdown", press);
     const resized = new ResizeObserver(() => latest.current.onSettle(camera.current));

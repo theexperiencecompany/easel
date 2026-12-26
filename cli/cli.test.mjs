@@ -28,9 +28,10 @@ const dir = process.env.EASEL_DIR;
 writeFileSync(dir + "/server.pid", String(process.pid));
 appendFileSync(dir + "/starts", "x");
 const comments = [
-  { n: 1, status: "open", frame: "v1", text: "Bigger\\nplease", element: 'button "Add"', component: "Sidebar > Button", source: "src/Sidebar.tsx:41", replies: [{ from: "agent", text: "How big?" }] },
-  { n: 2, status: "done", frame: "v1", text: "Old", element: null, component: null, source: null, replies: [] },
-  { n: 3, status: "open", frame: null, text: "Nice", element: "", component: "", source: null, replies: [] },
+  { n: 1, status: "open", state: "sent", frame: "v1", text: "Bigger\\nplease", element: 'button "Add"', component: "Sidebar > Button", source: "src/Sidebar.tsx:41", replies: [{ from: "agent", text: "How big?" }] },
+  { n: 2, status: "done", state: "done", frame: "v1", text: "Old", element: null, component: null, source: null, replies: [] },
+  { n: 3, status: "open", state: "sent", frame: null, text: "Nice", element: null, component: null, source: null, replies: [] },
+  { n: 4, status: "open", state: "draft", frame: "v1", text: "Half a thought", element: "h1", component: null, source: null, replies: [] },
 ];
 createServer(async (req, res) => {
   let body = "";
@@ -41,7 +42,7 @@ createServer(async (req, res) => {
   if (req.url.endsWith("/comments")) return answer(200, comments);
   if (req.url.endsWith("/wait")) {
     for (let i = 0; i < 10; i++) {
-      if (existsSync(dir + "/send")) { rmSync(dir + "/send"); return answer(200, comments.filter((c) => c.status === "open")); }
+      if (existsSync(dir + "/send")) { rmSync(dir + "/send"); return answer(200, comments.filter((c) => c.state === "sent")); }
       await new Promise((r) => setTimeout(r, 100));
     }
     return answer(204);
@@ -225,11 +226,13 @@ test("five commands at once start one server, and comments read well", async () 
      on button "Add" in Sidebar > Button
      src/Sidebar.tsx:41
      agent: How big?
+  #4 (not sent yet) Half a thought
+     on h1
 Whole canvas
   #3 Nice
 `);
   assert.match(await ok(["comments", "--all", "-p", "todo-sidebar"]), /#2 \(done\) Old/);
-  assert.equal(JSON.parse(await ok(["comments", "--all", "--json", "-p", "todo-sidebar"])).length, 3);
+  assert.equal(JSON.parse(await ok(["comments", "--all", "--json", "-p", "todo-sidebar"])).length, 4);
 });
 
 test("wait outlasts empty answers and a server restart, then prints what was sent", async () => {
@@ -240,7 +243,8 @@ test("wait outlasts empty answers and a server restart, then prints what was sen
   writeFileSync(join(state, "send"), "");
   const r = await waiting;
   assert.equal(r.code, 0, r.err);
-  assert.match(r.out, /#1 Bigger[^]*#3 Nice[^]*easel done <n>/);
+  assert.match(r.out, /#1 Bigger[^]*#3 Nice[^]*easel done <n>[^]*easel wait again/);
+  assert.doesNotMatch(r.out, /#4/);
 });
 
 test("wait --timeout gives up", async () => {
@@ -255,6 +259,8 @@ test("done and reply reach the server as written", async () => {
   const id = JSON.parse(await ok(["ls", "--json"])).find((p) => p.slug === "todo-sidebar" && p.branch === "main").id;
   const asks = readFileSync(join(state, "asks"), "utf8");
   for (const line of [`POST ${id}/comments/1/done {"note":"Moved \\"it\\""}`, `POST ${id}/comments/3/done {"note":"Moved \\"it\\""}`, `POST ${id}/comments/1/reply {"text":"Which → one?"}`]) assert.ok(asks.includes(line), line);
+  await ok(["done", "3", "-p", "todo-sidebar"]);
+  assert.ok(readFileSync(join(state, "asks"), "utf8").endsWith("/comments/3/done {}\n"));
   const r = await easel(["done", "99", "-p", "todo-sidebar"]);
   assert.equal(r.code, 1);
   assert.match(r.err, /There is no comment 99/);

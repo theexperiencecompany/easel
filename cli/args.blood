@@ -63,12 +63,12 @@ pub enum Command {
         @cli.Command(positional: true) frame: Vec<str>
         @cli.Command(help: "print JSON") json: bool
     }
-    @cli.Command(help: "Wait until the person sends comments, then print them")
+    @cli.Command(help: "Wait, as long as it takes, for the next comments and print them")
     Wait {
         @cli.Command(value_name: "MIN", help: "give up after this many minutes") timeout: Option<u64>
         @cli.Command(help: "print JSON") json: bool
     }
-    @cli.Command(help: "Print the open comments")
+    @cli.Command(help: "Print every open comment, for when you lost your place")
     Comments {
         @cli.Command(help: "with the done ones") all: bool
         @cli.Command(help: "print JSON") json: bool

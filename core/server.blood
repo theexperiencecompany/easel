@@ -13,9 +13,12 @@ pub struct Comment {
     pub n: u64
     /// `open` or `done`.
     pub status: str
+    /// `draft` until the person sends it, `sent`, `taken` once `wait` returned it, or `done`.
+    pub state: str
     /// `.None` when it is about the canvas as a whole.
     pub frame: Option<str>
     pub text: str
+    /// `.None` when it is about the whole design.
     pub element: Option<str>
     pub component: Option<str>
     pub source: Option<str>
@@ -38,7 +41,7 @@ struct Refusal { error: str }
 @derive(std.Json)
 struct ShotAsk { frames: Vec<str> }
 @derive(std.Json)
-struct DoneAsk { note: str }
+struct DoneAsk { @std.Json(omit_empty: true) note: str }
 @derive(std.Json)
 struct ReplyAsk { text: str }
 
@@ -144,7 +147,7 @@ pub fn comments(id: str) -> Vec<Comment> needs { std.sys.Env, http.Client } fail
     call(http.ClientRequest.get("${project_url(id)}/comments"), 10_000)?.json<Vec<Comment>>()?
 }
 
-/// The open comments once the person sends them, or `.None` when `ms` passes or the server asks to be called again.
+/// The comments the person sent since the last call, as soon as there are any, or `.None` when `ms` passes or the server asks to be called again.
 pub fn wait(id: str, ms: u64) -> Option<Vec<Comment>> needs { std.sys.Env, http.Client } fails { Problem, http.ClientError } {
     let answer = call(http.ClientRequest.get("${project_url(id)}/wait"), std.num.min(ms, STOP_BLOCK_MS)) catch {
         http.ClientError.Request { kind: .Timeout { phase: .Header | .Total | .Idle }, .. } => return .None,

@@ -1,6 +1,7 @@
 export type Theme = "dark" | "light";
 export type Frame = { width: number; height: number | null; theme: Theme };
 export type Picture = { at: number; ratio: number };
+export type Comment = { n: number; state: "draft" | "sent" | "taken" | "done"; frame: string | null; text: string; replies: { from: "you" | "agent"; text: string }[] };
 export type Canvas = {
   id: string; title: string; api: string;
   sections: { title: string; columns: string[][] }[];
@@ -8,6 +9,7 @@ export type Canvas = {
   pictures: Record<string, Picture>;
   missing: Record<string, string[]>;
   waiting: boolean;
+  comments: Comment[];
 };
 export type Rect = { x: number; y: number; width: number; height: number };
 export type Placed = { frames: Map<string, Rect>; titles: { title: string; x: number; y: number }[]; bounds: Rect };

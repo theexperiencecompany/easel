@@ -87,6 +87,12 @@ async function api(req: IncomingMessage, res: ServerResponse, method: string, ar
     case "GET why": return json(res, 200, { error: await compileError(await open(project), designFile(project, rest[0] ?? "")) });
     case "GET comments": return json(res, 200, commentsOf(project).list());
     case "GET wait": return wait(res, project);
+    case "POST say": {
+      const { frame: name, text } = (await body(req)) as { frame: string; text: string };
+      if (!readCanvas(project).frames[name] || !text?.trim()) throw new UserError(400, "A comment needs a design and some text");
+      commentsOf(project).say(name, text.trim());
+      return json(res, 200, { ok: true });
+    }
     case "POST send":
       commentsOf(project).send();
       return json(res, 200, { ok: true });
@@ -100,12 +106,12 @@ async function api(req: IncomingMessage, res: ServerResponse, method: string, ar
       const n = Number(rest[0]);
       const { note, text } = (await body(req)) as { note?: string; text?: string };
       if (rest[1] === "done") {
-        const annotation = commentsOf(project).done(n, note);
-        hub.send(`agentation/${project.id}`, { type: "annotation.updated", payload: annotation }, "annotation.updated");
-        hub.send(project.id, { type: "note", about: annotation.comment, text: note ?? "Done" });
+        const { annotation, text: about } = commentsOf(project).done(n, note);
+        if (annotation) hub.send(`agentation/${project.id}`, { type: "annotation.updated", payload: { ...annotation, status: "resolved", resolvedBy: "agent" } }, "annotation.updated");
+        hub.send(project.id, { type: "note", about, text: note ?? "Done" });
       } else if (rest[1] === "reply" && text) {
-        const annotation = commentsOf(project).reply(n, text);
-        hub.send(project.id, { type: "note", about: annotation.comment, text });
+        const { text: about } = commentsOf(project).reply(n, text);
+        hub.send(project.id, { type: "note", about, text });
       } else throw new UserError(404, "Not found");
       return json(res, 200, { ok: true });
     }
@@ -117,7 +123,10 @@ const open = (project: Project) => openWorkspace(project.root, http, designsChan
 
 function commentsOf(project: Project): Comments {
   let store = comments.get(project.id);
-  if (!store) comments.set(project.id, (store = new Comments(project)));
+  if (!store) {
+    const made = new Comments(project, () => hub.send(project.id, { type: "comments", comments: made.list() }));
+    comments.set(project.id, (store = made));
+  }
   return store;
 }
 
@@ -127,7 +136,7 @@ function canvasState(project: Project) {
     const picture = readPicture(project, name);
     return picture ? [[name, picture] as const] : [];
   });
-  return { id: project.id, ...canvas, pictures: Object.fromEntries(pictures), waiting: commentsOf(project).waiting, missing: missingOf(project) };
+  return { id: project.id, ...canvas, pictures: Object.fromEntries(pictures), waiting: commentsOf(project).waiting, comments: commentsOf(project).list(), missing: missingOf(project) };
 }
 
 const missingOf = (project: Project) => Object.fromEntries([...(missing.get(project.id) ?? [])].map(([name, calls]) => [name, [...calls]]));

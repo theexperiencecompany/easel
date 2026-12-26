@@ -7,6 +7,7 @@ type Event =
   | { type: "picture"; frame: string; picture: Picture }
   | { type: "missing"; missing: Canvas["missing"] }
   | { type: "waiting"; waiting: boolean }
+  | { type: "comments"; comments: Canvas["comments"] }
   | { type: "data" }
   | { type: "note"; about: string; text: string };
 
@@ -38,6 +39,7 @@ export function useProject(id: string) {
         case "picture": return setCanvas((canvas) => canvas && { ...canvas, pictures: { ...canvas.pictures, [event.frame]: event.picture } });
         case "missing": return change({ missing: event.missing });
         case "waiting": return change({ waiting: event.waiting });
+        case "comments": return change({ comments: event.comments });
         case "data": return setDataVersion((version) => version + 1);
         case "note": return setNote({ key: Date.now(), text: `“${event.about}”: ${event.text}` });
       }

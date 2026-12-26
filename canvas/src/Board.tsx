@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { CommentBox } from "./CommentBox.tsx";
 import { FrameView } from "./FrameView.tsx";
 import { type Camera, type Canvas, chooseLive, fit, layout } from "./layout.ts";
 import { onDesignMessage } from "./messages.ts";
-import { frameAt, missingNote, Painter, type Scene } from "./painter.ts";
+import { frameAt, missingNote, onScreen, Painter, type Scene } from "./painter.ts";
 import { useCamera } from "./useCamera.ts";
 
 const COVER_PADDING = 48;
@@ -10,6 +11,9 @@ const COVER_PADDING = 48;
 const KEEP_LIVE = 5;
 /** With the app out of sight this long, nothing runs. */
 const HIDDEN_MS = 60_000;
+
+const BOX_GAP = 12;
+const BOX_MARGIN = 16;
 
 const same = (a: string[], b: string[]) => a.length === b.length && a.every((name, index) => name === b[index]);
 
@@ -27,7 +31,22 @@ export function Board({ canvas, cover, dataVersion }: { canvas: Canvas; cover: b
   scene.current = { canvas, placed, focused, labels: !cover };
 
   const viewSize = () => ({ width: view.current?.clientWidth ?? 0, height: view.current?.clientHeight ?? 0 });
-  const paint = useCallback((camera: Camera) => painter.current?.draw(scene.current, camera), []);
+  const box = useRef<HTMLFormElement>(null);
+  const paint = useCallback((camera: Camera) => {
+    painter.current?.draw(scene.current, camera);
+    const rect = scene.current.focused && scene.current.placed.frames.get(scene.current.focused);
+    if (!box.current || !rect) return;
+    // Under the design, but never off the window.
+    const at = onScreen(rect, camera);
+    const { width, height } = viewSize();
+    const x = Math.min(Math.max(at.x + (at.width - box.current.offsetWidth) / 2, BOX_MARGIN), width - box.current.offsetWidth - BOX_MARGIN);
+    const y = Math.min(Math.max(at.y + at.height + BOX_GAP, BOX_MARGIN), height - box.current.offsetHeight - BOX_MARGIN);
+    box.current.style.transform = `translate(${Math.round(x)}px, ${Math.round(y)}px)`;
+  }, []);
+  const focusOn = useCallback((name: string, typing: boolean) => {
+    setFocused(name);
+    if (typing) box.current?.querySelector("textarea")?.focus({ preventScroll: true });
+  }, []);
 
   const settle = useCallback((camera: Camera) => {
     painter.current?.dropWaiting();
@@ -43,6 +62,7 @@ export function Board({ canvas, cover, dataVersion }: { canvas: Canvas; cover: b
   const { camera, attachFrame } = useCamera({
     view, world, saveAs: cover ? null : canvas.id, focused,
     onMove: paint, onSettle: settle, onUnfocus: () => setFocused(null),
+    onPick: (x, y) => setFocused(frameAt(scene.current.placed, camera.current, x, y)),
     bounds: () => scene.current.placed.bounds, frameRect: (name) => scene.current.placed.frames.get(name),
   });
 
@@ -55,20 +75,16 @@ export function Board({ canvas, cover, dataVersion }: { canvas: Canvas; cover: b
     };
     const made = new Painter(surface.current, repaint);
     painter.current = made;
-    const scheme = matchMedia("(prefers-color-scheme: dark)");
-    const recolor = () => { made.readColors(); repaint(); };
-    scheme.addEventListener("change", recolor);
     if (cover) camera.current = fit(scene.current.placed.bounds, viewSize(), COVER_PADDING);
     repaint();
     return () => {
       cancelAnimationFrame(queued);
-      scheme.removeEventListener("change", recolor);
       made.close();
       painter.current = null;
     };
   }, [cover, paint, camera]);
 
-  useLayoutEffect(() => paint(camera.current), [placed, focused, paint, camera]);
+  useLayoutEffect(() => paint(camera.current), [placed, focused, canvas.comments, paint, camera]);
   // Frames move when one is added or grows, so what is near can change without the camera moving.
   useEffect(() => { if (!cover) settle(camera.current); }, [placed, settle, camera, cover]);
 
@@ -115,12 +131,13 @@ export function Board({ canvas, cover, dataVersion }: { canvas: Canvas; cover: b
               height={rect.height}
               hasPicture={canvas.pictures[name] !== undefined}
               dataVersion={dataVersion}
-              onFocus={setFocused}
+              onFocus={focusOn}
               attach={attachFrame}
             />
           );
         })}
       </div>
+      {focused && !cover && <CommentBox key={focused} project={canvas.id} frame={focused} comments={canvas.comments} box={box} onClose={() => setFocused(null)} />}
     </div>
   );
 }

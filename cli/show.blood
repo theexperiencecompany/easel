@@ -18,7 +18,11 @@ pub fn comments_text(p: easel.core.Project, all: Vec<easel.core.Comment>) -> str
 }
 
 priv fn push_comment(mut out: str, c: easel.core.Comment) {
-    let mark = if c.status == "done" { " (done)" } else { "" }
+    let mark = match c.state {
+        "done" => " (done)"
+        "draft" => " (not sent yet)"
+        _ => ""
+    }
     out.push("  #${c.n}$mark ${c.text.trim().replace("\n", "\n     ")}\n")
     let on: Vec<str> = []
     if c.element is .Some(e) && !e.is_empty() { on.push(e.clone()) }

@@ -21,7 +21,7 @@ export class Painter {
   readonly #context: CanvasRenderingContext2D;
   readonly #pictures: PictureCache;
   readonly #textWidths = new Map<string, number>();
-  #colors = { ink: "", quiet: "", accent: "", warning: "" };
+  readonly #colors: { ink: string; quiet: string; accent: string; warning: string };
 
   constructor(surface: HTMLCanvasElement, onPicture: () => void) {
     const context = surface.getContext("2d");
@@ -29,10 +29,6 @@ export class Painter {
     this.#surface = surface;
     this.#context = context;
     this.#pictures = new PictureCache(onPicture);
-    this.readColors();
-  }
-
-  readColors() {
     const style = getComputedStyle(document.documentElement);
     const read = (name: string) => style.getPropertyValue(name).trim();
     this.#colors = { ink: read("--ink"), quiet: read("--quiet"), accent: read("--accent"), warning: read("--warning") };

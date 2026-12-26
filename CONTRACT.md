@@ -52,12 +52,12 @@ Blood is pinned to 0.0.24.
 |---|---|
 | `GET /api/health` | `{ "ok": true }` |
 | `GET /api/projects/:id/comments` | `[Comment]`, all of them |
-| `GET /api/projects/:id/wait` | Blocks up to 50 s. `200 [Comment]` (open ones) once the person presses Send, `204` on timeout: call again. A Send that nobody was waiting for is kept and answers the next call at once |
+| `GET /api/projects/:id/wait` | Blocks up to 50 s. `200 [Comment]` that the person sent since the last call, `204` on timeout: call again. Comments sent while nobody was waiting are kept and answer the next call at once |
 | `POST /api/projects/:id/comments/:n/done` `{ "note" }` | `200` |
 | `POST /api/projects/:id/comments/:n/reply` `{ "text" }` | `200` |
 | `POST /api/projects/:id/shot` `{ "frames": ["v1"] }` | Empty list means every frame. `[{ "frame", "path", "error": null or text, "notes": ["No sample data for GET /user/me"] }]`. `503` when no app is there to take pictures |
 
-`Comment`: `{ "n": 3, "status": "open"|"done", "frame": "v1"|null, "text", "element": "button \"Add\"", "component": "TodoSidebar > Button", "source": "apps/web/src/.../TodoSidebar.tsx:41"|null, "replies": [{ "from": "you"|"agent", "text" }] }`. `n` counts up from 1 in each project. Errors are `{ "error": "text" }` with a 4xx or 5xx status.
+`Comment`: `{ "n": 3, "status": "open"|"done", "state": "draft"|"sent"|"taken"|"done", "frame": "v1"|null, "text", "element": "button \"Add\""|null, "component": "TodoSidebar > Button", "source": "apps/web/src/.../TodoSidebar.tsx:41"|null, "replies": [{ "from": "you"|"agent", "text" }] }`. `element` is null when the comment is on the whole design. `n` counts up from 1 in each project. Errors are `{ "error": "text" }` with a 4xx or 5xx status.
 
 Pages: `/canvas/<id>` is what the person sees. `/render` is a hidden page that draws frames for pictures.
 
