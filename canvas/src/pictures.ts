@@ -9,7 +9,7 @@ const SIZES = [
 ] as const;
 /** A picture may be drawn this much bigger than it is before a sharper one is worth loading. */
 const STRETCH = 1.25;
-const MEMORY_LIMIT = 64e6;
+const MEMORY_LIMIT = 40e6;
 const PARALLEL = 6;
 
 /** Part of an image. The small pictures share a few big ones. */

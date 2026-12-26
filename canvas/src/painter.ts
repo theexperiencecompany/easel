@@ -27,11 +27,15 @@ const STRETCH = 2;
 const REST_MS = 110;
 /** What painting may cost in one frame. Pictures are counted too: the graphics chip has to draw them, which no clock on this side shows. */
 const SLICE_MS = 2.5;
-const SLICE_PICTURES = 70;
+const SLICE_PICTURES = 50;
+/** While the camera moves, tiles are painted with one pixel for each of the page's own. Nobody can see more then, and it is a quarter of the work and memory. */
+const MOVING_RATIO = 1;
 /** The whole canvas in one small image, under everything else, so there is never nothing to see. */
 const OVERVIEW = 2048;
+/** Canvases kept for the next tiles, so not every one is new memory. */
+const MOST_SPARE = 6;
 /** Tiles further out than this many windows are let go. */
-const KEEP_WINDOWS = 0.6;
+const KEEP_WINDOWS = 0.35;
 const FAMILY = "-apple-system, system-ui, sans-serif";
 
 export type Scene = { canvas: Canvas; placed: Placed; focused: string | null; labels: boolean };
@@ -154,11 +158,11 @@ export class Painter {
       this.#overview = this.#makeLayer(zoom, OVERVIEW / devicePixelRatio, camera, "first");
     }
     const isMoving = performance.now() - this.#movedAt < REST_MS;
-    const fits = (layer: Layer | null) => layer !== null && (isMoving ? camera.zoom / layer.zoom < STRETCH && layer.zoom / camera.zoom < STRETCH : Math.abs(camera.zoom / layer.zoom - 1) < 0.001);
+    const fits = (layer: Layer | null) => layer !== null && (isMoving ? camera.zoom / layer.zoom < STRETCH && layer.zoom / camera.zoom < STRETCH : layer.ratio === devicePixelRatio && Math.abs(camera.zoom / layer.zoom - 1) < 0.001);
     if (fits(this.#shown)) this.#drop("#next");
     else if (!fits(this.#next)) {
       this.#drop("#next");
-      this.#next = this.#makeLayer(camera.zoom, TILE, camera, "last");
+      this.#next = this.#makeLayer(camera.zoom, TILE, camera, "last", isMoving ? MOVING_RATIO : devicePixelRatio);
     }
 
     const layer = this.#next ?? this.#shown;
@@ -183,12 +187,12 @@ export class Painter {
     return around ? this.#paintTile(layer, around) : null;
   }
 
-  #makeLayer(zoom: number, side: number, camera: Camera, at: "first" | "last"): Layer {
+  #makeLayer(zoom: number, side: number, camera: Camera, at: "first" | "last", ratio = devicePixelRatio): Layer {
     const element = document.createElement("div");
     element.className = "layer";
     if (at === "first") this.#host.prepend(element);
     else this.#host.append(element);
-    const layer = { zoom, side, ratio: devicePixelRatio, element, tiles: new Map() };
+    const layer = { zoom, side, ratio, element, tiles: new Map() };
     place(layer, camera);
     return layer;
   }
@@ -205,9 +209,9 @@ export class Painter {
 
   #release(canvas: HTMLCanvasElement) {
     canvas.remove();
-    if (this.#spare.length < 8 && canvas.width === TILE * devicePixelRatio) this.#spare.push(canvas);
+    if (this.#spare.length < MOST_SPARE) return void this.#spare.push(canvas);
     // An empty canvas gives its memory back now, and not whenever the browser cleans up.
-    else canvas.width = canvas.height = 0;
+    canvas.width = canvas.height = 0;
   }
 
   #letGo(layer: Layer, camera: Camera, view: View) {
@@ -245,8 +249,9 @@ export class Painter {
   *#paint(layer: Layer, x: number, y: number, names: string[]): Generator<void> {
     const { side, zoom, ratio } = layer;
     const key = `${x},${y}`;
-    const canvas = (side === TILE ? this.#spare.pop() : undefined) ?? document.createElement("canvas");
     const pixels = Math.round(side * ratio);
+    const fitting = this.#spare.findIndex(({ width }) => width === pixels);
+    const canvas = (fitting === -1 ? undefined : this.#spare.splice(fitting, 1)[0]) ?? document.createElement("canvas");
     if (canvas.width !== pixels) canvas.width = canvas.height = pixels;
     canvas.style.cssText = `left:${x * side}px;top:${y * side}px;width:${side}px;height:${side}px`;
     const context = canvas.getContext("2d", { alpha: false });
