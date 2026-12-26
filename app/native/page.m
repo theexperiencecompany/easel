@@ -19,7 +19,7 @@ static const NSTimeInterval kAskEvery = 2, kRenderPatience = 6, kCanvasPatience 
 static const NSTimeInterval kWeighEvery = 0.25;
 static const double kMostMegabytes = 900;
 static const NSSize kRenderSize = {1440, 900};
-static const CGFloat kShotScale = 2;
+static const CGFloat kShotScale = 2;  // Unless the page asks for less.
 // Pictures wait while the person moves the canvas, which halves its frames otherwise: until it has
 // been still for a moment, but never so long that the server gives up on them.
 static const NSTimeInterval kStill = 0.3, kLongestWait = 15;
@@ -46,6 +46,14 @@ static bool is_web(NSURL *url) { return [@[ @"http", @"https", @"mailto" ] conta
 + (NSArray *)_features;
 - (void)_setEnabled:(BOOL)on forFeature:(id)feature;
 @end
+
+// What the page's process holds, or 0 when that cannot be told.
+double megabytes_of(WKWebView *view) {
+    struct rusage_info_v4 use;
+    pid_t pid = [view respondsToSelector:@selector(_webProcessIdentifier)] ? view._webProcessIdentifier : 0;
+    if (pid <= 0 || proc_pid_rusage(pid, RUSAGE_INFO_V4, (rusage_info_t *)&use) != 0) return 0;
+    return use.ri_phys_footprint / 1048576.0;
+}
 
 // WebKit draws pages at about 60 frames a second whatever the display can do, unless told not to.
 static void draw_at_full_speed(WKPreferences *preferences) {
@@ -81,6 +89,7 @@ static NSTimeInterval g_moved;
 @property (nonatomic) NSString *section;  // To go to once the page is there.
 @property (nonatomic) NSString *covered;  // Says how much of the page lies under the sidebar and the toolbar.
 @property (nonatomic) NSTimeInterval wait;
+@property (nonatomic) CGFloat scale;  // What it paints at, when that is not the display's own.
 @property (nonatomic) NSUInteger jobs;
 @property (nonatomic) NSTimer *asking;
 @property (nonatomic) NSTimeInterval asked;  // When the question that is still open was put, or 0.
@@ -187,13 +196,16 @@ static NSTimeInterval g_moved;
 // Ends a page that takes too much. The server then draws what it was drawing one by one, so only
 // the component that did it goes without a picture.
 - (void)weigh {
-    struct rusage_info_v4 use;
-    pid_t pid = [self.view respondsToSelector:@selector(_webProcessIdentifier)] ? self.view._webProcessIdentifier : 0;
-    if (pid <= 0 || proc_pid_rusage(pid, RUSAGE_INFO_V4, (rusage_info_t *)&use) != 0) return;
-    double megabytes = use.ri_phys_footprint / 1048576.0;
+    double megabytes = megabytes_of(self.view);
     if (megabytes < kMostMegabytes) return;
     note([NSString stringWithFormat:@"%@ took %.0f MB and starts over", self.url.path, megabytes]);
     [self startOver];
+}
+
+- (void)paintAt:(CGFloat)scale {
+    if (scale == self.scale || ![self.view respondsToSelector:@selector(_setOverrideDeviceScaleFactor:)]) return;
+    self.scale = scale;
+    [self.view _setOverrideDeviceScaleFactor:scale];
 }
 
 // Whether the page has any reason not to answer: it is out of sight, or not there yet.
@@ -265,6 +277,8 @@ static NSTimeInterval g_moved;
     if (now - g_moved < kStill && now - asked < kLongestWait) return later(kStill / 3, ^{ [self draw:m since:asked]; });
     if ([m[@"type"] isEqual:@"snaps"]) snaps(self.view, m);
     if ([m[@"type"] isEqual:@"size"]) {
+        // At 1 the page takes a quarter of the memory. Only pictures an agent looks at need 2.
+        [self paintAt:[m[@"scale"] isEqual:@1] ? 1 : kShotScale];
         [self.hidden setContentSize:NSMakeSize(MAX(1, [m[@"width"] doubleValue]), MAX(1, [m[@"height"] doubleValue]))];
         [self.view evaluateJavaScript:@"window.easelSized()" completionHandler:nil];
     }
@@ -381,7 +395,7 @@ void easel_render(void) {
     w.collectionBehavior = NSWindowCollectionBehaviorStationary | NSWindowCollectionBehaviorIgnoresCycle | NSWindowCollectionBehaviorCanJoinAllSpaces;
     w.contentView = g_render.view;
     g_render.hidden = w;
-    if ([g_render.view respondsToSelector:@selector(_setOverrideDeviceScaleFactor:)]) [g_render.view _setOverrideDeviceScaleFactor:kShotScale];
+    [g_render paintAt:kShotScale];
     if ([g_render.view respondsToSelector:@selector(_setWindowOcclusionDetectionEnabled:)]) [g_render.view _setWindowOcclusionDetectionEnabled:NO];
     [w orderBack:nil];
     [g_render load];

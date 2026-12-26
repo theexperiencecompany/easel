@@ -26,8 +26,15 @@ priv fn serve() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.
 /// Runs until AppKit ends the process.
 priv fn app() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Clock, Native } {
     let dir = easel.core.state_dir()
+    let unmade = ""
+    std.sys.Fs.make_dir_all("$dir/shots") catch { std.sys.IoError { path, kind } => unmade = "cannot make $path: $kind" }
+    // One Easel for each folder. A second would take the first one's pictures and tabs away.
+    if Native.claim(dir) == 0 {
+        Native.forward(dir)
+        return 0
+    }
     Native.start(dir, easel.core.base_url())
-    std.sys.Fs.make_dir_all("$dir/shots") catch { std.sys.IoError { path, kind } => Native.note("cannot make $path: $kind") }
+    if !unmade.is_empty() { Native.note(unmade) }
 
     let s = State {}
     refresh(mut s, dir)

@@ -1,5 +1,5 @@
 // Taking pictures of designs. One look at the page is cut into pieces, and each piece is written as
-// a 2x PNG with small JPEG copies beside it, on all performance cores at once.
+// three JPEG copies, and as a 2x PNG too if one was asked for, on all performance cores at once.
 #import "easel.h"
 #import <Accelerate/Accelerate.h>
 #import <ImageIO/ImageIO.h>
@@ -8,7 +8,8 @@
 #include <sys/mman.h>
 #include <sys/sysctl.h>
 
-// The copies of a 2x picture: the page's own size, half and an eighth of it, each made from the last.
+// The copies: the page's own size, half and an eighth of it, each made from the last. The first is
+// made from the 2x picture, or is the picture itself when the page was painted at 1x.
 static NSString *const kCopies[] = {@"l", @"m", @"s"};
 static const vImagePixelCount kShrink[] = {2, 2, 4};
 static const double kJpegQuality = 0.85;
@@ -92,24 +93,28 @@ static size_t size_of_copies(size_t w, size_t h) {
     return all;
 }
 
+// The most that any step of the way down can need.
 static size_t size_of_work(size_t w, size_t h) {
     ssize_t most = 0;
-    vImage_Buffer from = {.width = w, .height = h, .rowBytes = w * 4};
-    for (int i = 0; i < 3; i++) {
-        vImage_Buffer to = {.width = MAX(1u, from.width / kShrink[i]), .height = MAX(1u, from.height / kShrink[i])};
-        to.rowBytes = to.width * 4;
-        most = MAX(most, vImageScale_ARGB8888(&from, &to, NULL, kvImageDoNotTile | kvImageGetTempBufferSize));
-        from = to;
+    for (size_t step = 1; step <= 4; step *= 2) {
+        vImage_Buffer from = {.width = MAX(1u, w / step), .height = MAX(1u, h / step)};
+        from.rowBytes = from.width * 4;
+        for (size_t by = 2; by <= 4; by *= 2) {
+            vImage_Buffer to = {.width = MAX(1u, from.width / by), .height = MAX(1u, from.height / by)};
+            to.rowBytes = to.width * 4;
+            most = MAX(most, vImageScale_ARGB8888(&from, &to, NULL, kvImageDoNotTile | kvImageGetTempBufferSize));
+        }
     }
     return (size_t)most;
 }
 
 // Writes one piece. The full picture goes last: once it is there, all are.
-static NSString *write_piece(const vImage_Buffer *full, NSString *path, bool small, Room room) {
+static NSString *write_piece(const vImage_Buffer *full, bool twice, NSString *path, bool small, Room room) {
     NSString *stem = path.stringByDeletingPathExtension, *wrong = nil;
     vImage_Buffer from = *full;
     uint8_t *work = room.at + size_of_copies(full->width, full->height), *next = room.at;
-    for (int i = 0; i < 3 && !wrong; i++) {
+    if (!twice) wrong = write_image(full, true, [stem stringByAppendingFormat:@".%@.jpg", kCopies[0]], UTTypeJPEG);
+    for (int i = twice ? 0 : 1; i < 3 && !wrong; i++) {
         vImage_Buffer to = {.data = next, .width = MAX(1u, from.width / kShrink[i]), .height = MAX(1u, from.height / kShrink[i])};
         to.rowBytes = to.width * 4;
         next += to.rowBytes * to.height;
@@ -117,7 +122,7 @@ static NSString *write_piece(const vImage_Buffer *full, NSString *path, bool sma
         from = to;
         wrong = failed ? @"could not shrink the picture" : write_image(&to, true, [stem stringByAppendingFormat:@".%@.jpg", kCopies[i]], UTTypeJPEG);
     }
-    if (wrong || small) return wrong;
+    if (wrong || small || !twice) return wrong;
     return write_image(full, is_solid(full), path, UTTypePNG);
 }
 
@@ -166,7 +171,7 @@ static NSString *write_pieces(CGImageRef image, CGFloat scale, NSArray<EaselPiec
         for (size_t i; (i = atomic_fetch_add(&next, 1)) < pieces.count;) @autoreleasepool {
             size_t top = MIN(h - 1, (size_t)lround(pieces[i].y * scale)), rows = MAX(1u, MIN(h - top, (size_t)lround(pieces[i].height * scale)));
             vImage_Buffer piece = {.data = px + top * row, .width = w, .height = MIN(rows, tallest), .rowBytes = row};
-            NSString *wrong = write_piece(&piece, pieces[i].path, pieces[i].small, room);
+            NSString *wrong = write_piece(&piece, scale > 1.5, pieces[i].path, pieces[i].small, room);
             if (wrong) @synchronized(wrongs) { [wrongs addObject:wrong]; }
         }
         munmap(room.at, room.size);
@@ -177,8 +182,9 @@ static NSString *write_pieces(CGImageRef image, CGFloat scale, NSArray<EaselPiec
 
 // ---- answering the page
 
+// The page also hears how many megabytes it holds, to start over before it is too many.
 static void answer(WKWebView *view, NSString *job, NSString *error) {
-    NSString *js = [NSString stringWithFormat:@"window.easelSnapped(%@, %@)", js_string(job), error ? js_string(error) : @"null"];
+    NSString *js = [NSString stringWithFormat:@"window.easelSnapped(%@, %@, %.0f)", js_string(job), error ? js_string(error) : @"null", megabytes_of(view)];
     [view evaluateJavaScript:js completionHandler:nil];
 }
 

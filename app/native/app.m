@@ -1,6 +1,7 @@
 // Starting, the run loop, the menu bar, the server.
 #import "easel.h"
 #include <fcntl.h>
+#include <sys/file.h>
 #include <unistd.h>
 
 NSString *g_state, *g_base;
@@ -56,6 +57,44 @@ void easel_start(const uint8_t *state, size_t state_len, const uint8_t *base, si
         if (NSApp.active) post(@"files");
     }];
     clock.tolerance = 20;
+}
+
+// ---- one Easel for each state folder
+
+// Claims the folder for as long as this process lives, however it ends. 0 when another Easel has it:
+// the same app opened again, or a copy of it from somewhere else.
+uint32_t easel_claim(const uint8_t *state, size_t len) {
+    NSString *path = [text_of(state, len) stringByAppendingString:@"/app.lock"];
+    // Closed in every program this one starts, or the server would hold the claim after the app is gone.
+    int fd = open(path.fileSystemRepresentation, O_RDWR | O_CREAT | O_CLOEXEC, 0644);
+    // Without the file nobody can tell, and an app that does not open is worse than two.
+    if (fd < 0) return 1;
+    if (flock(fd, LOCK_EX | LOCK_NB) != 0) {
+        close(fd);
+        return 0;
+    }
+    NSData *pid = [@(getpid()).stringValue dataUsingEncoding:NSUTF8StringEncoding];
+    ftruncate(fd, 0);
+    pwrite(fd, pid.bytes, pid.length, 0);
+    return 1;
+}
+
+// Brings the Easel that has the folder to the front, if this one was opened to be there itself:
+// `open -g` leaves both where they are.
+void easel_forward(const uint8_t *state, size_t len) {
+    NSString *path = [text_of(state, len) stringByAppendingString:@"/app.lock"];
+    [NSApplication sharedApplication];
+    [NSApp finishLaunching];
+    NSDate *until = [NSDate dateWithTimeIntervalSinceNow:0.5];
+    while (!NSApp.active && until.timeIntervalSinceNow > 0) {
+        NSEvent *e = [NSApp nextEventMatchingMask:NSEventMaskAny untilDate:until inMode:NSDefaultRunLoopMode dequeue:YES];
+        if (e) [NSApp sendEvent:e];
+    }
+    pid_t pid = [NSString stringWithContentsOfFile:path encoding:NSUTF8StringEncoding error:nil].intValue;
+    NSRunningApplication *other = [NSRunningApplication runningApplicationWithProcessIdentifier:pid];
+    if (!NSApp.active || !other) return;
+    [NSApp yieldActivationToApplication:other];
+    [other activateFromApplication:NSRunningApplication.currentApplication options:NSApplicationActivateAllWindows];
 }
 
 // Runs the app until there is news, and puts one line of it in `out`.

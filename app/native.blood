@@ -3,6 +3,10 @@
 namespace easel.app
 
 pub extern service Native {
+    /// Claims the state folder until this process ends; 0 when another Easel has it.
+    fn claim(state: [u8]) -> u32 = "easel_claim"
+    /// Brings the Easel that has the state folder to the front.
+    fn forward(state: [u8]) = "easel_forward"
     /// Gets the app ready. `state` is Easel's folder and `base` the server's address.
     fn start(state: [u8], base: [u8]) = "easel_start"
     /// Runs the app until there is news, puts one line of it in `out` and answers its length.

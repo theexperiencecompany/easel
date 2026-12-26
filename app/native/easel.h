@@ -114,5 +114,7 @@ NSString *js_string(NSString *s);
 - (void)drop;
 @end
 
+double megabytes_of(WKWebView *view);
+
 // Answers a page's `snaps` message: takes the pictures, writes them and tells the page.
 void snaps(WKWebView *view, NSDictionary *message);
