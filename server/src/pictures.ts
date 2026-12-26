@@ -132,7 +132,7 @@ export class Pictures {
     const items = drawn.flatMap((item) => ("error" in item ? [] : [{ ...item, path: pictureFile(project, item.frame) }]));
     if (drawn.length > 0 && items.length === 0) return this.finished(job.id, broken);
     this.#broken = broken;
-    const url = frame === COVER ? `/canvas/${project.id}?cover` : `/frame/${project.id}/${settings.component ? GALLERY : frame}?theme=${settings.theme}`;
+    const url = frame === COVER ? `/canvas/${project.id}?cover` : `/frame/${project.id}/${settings.component ? GALLERY : frame}?theme=${settings.theme}&still`;
     this.#hub.send(RENDERER, { job: job.id, url, frame, width: settings.width, height: settings.height, path: file, items: settings.component ? items : null, png: job.png });
     setTimeout(() => this.#fail(job, `No picture after ${TIMEOUT_MS / 1000} s`), TIMEOUT_MS).unref();
   }

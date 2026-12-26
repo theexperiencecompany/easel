@@ -1,5 +1,7 @@
 // Starting, the run loop, the menu bar, the server.
 #import "easel.h"
+#include <fcntl.h>
+#include <unistd.h>
 
 NSString *g_state, *g_base;
 static NSMutableArray<NSString *> *g_news;
@@ -15,6 +17,16 @@ void post(NSString *line) {
     // `stop` takes hold after the next event, and there may be none for hours.
     [NSApp postEvent:[NSEvent otherEventWithType:NSEventTypeApplicationDefined location:NSZeroPoint modifierFlags:0 timestamp:0
                                     windowNumber:0 context:nil subtype:0 data1:0 data2:0] atStart:YES];
+}
+
+void note(NSString *line) {
+    NSString *path = [g_state stringByAppendingString:@"/app.log"];
+    NSString *when = [NSISO8601DateFormatter stringFromDate:NSDate.date timeZone:NSTimeZone.localTimeZone formatOptions:NSISO8601DateFormatWithInternetDateTime];
+    NSData *bytes = [[NSString stringWithFormat:@"%@ %@\n", when, line] dataUsingEncoding:NSUTF8StringEncoding];
+    int fd = open(path.fileSystemRepresentation, O_WRONLY | O_APPEND | O_CREAT | O_CLOEXEC, 0644);
+    if (fd < 0) return;
+    (void)write(fd, bytes.bytes, bytes.length);
+    close(fd);
 }
 
 @interface EaselApp : NSObject <NSApplicationDelegate>

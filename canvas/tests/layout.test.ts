@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { type Canvas, chooseLive, fit, type Frame, inView, layout, zoomAt } from "../src/layout.ts";
+import { type Canvas, type Frame, layout, zoomAt } from "../src/layout.ts";
 import { sizeFor } from "../src/pictures.ts";
 
 /** Repeatable random numbers, so a failure can be run again. */
@@ -58,16 +58,6 @@ test("zooming keeps the point under the pointer still", () => {
   const after = zoomAt(before, at, 1.6);
   assert.ok(Math.abs((at.x - before.x) / before.zoom - (at.x - after.x) / after.zoom) < 1e-9);
   assert.ok(Math.abs((at.y - before.y) / before.zoom - (at.y - after.y) / after.zoom) < 1e-9);
-});
-
-test("only a few designs run however many are on screen, and none when zoomed far out", () => {
-  const frames = new Map(Array.from({ length: 400 }, (_, i) => [`f${i}`, { x: (i % 20) * 200, y: Math.floor(i / 20) * 200, width: 180, height: 180 }]));
-  const view = { width: 1600, height: 1000 };
-  const close = { x: 0, y: 0, zoom: 1 };
-  assert.equal(chooseLive(inView(frames, close, view), close).length, 2);
-  const far = fit({ x: 0, y: 0, width: 4000, height: 4000 }, view, 80);
-  assert.equal(inView(frames, far, view).length, 400);
-  assert.deepEqual(chooseLive(inView(frames, far, view), far), []);
 });
 
 test("the picture size follows the zoom", () => {

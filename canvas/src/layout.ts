@@ -3,7 +3,7 @@ export type Frame = { width: number; height: number | null; theme: Theme; label?
 /** `sharp` when it also exists at twice the size. */
 export type Picture = { at: number; ratio: number; sharp: boolean };
 export type Section = { title: string; group?: string; note?: string; columns: string[][] };
-export type Comment = { n: number; state: "draft" | "sent" | "taken" | "done"; frame: string | null; text: string; replies: { from: "you" | "agent"; text: string }[] };
+export type Comment = { n: number; state: "draft" | "sent" | "taken" | "done"; frame: string | null; element: string | null; text: string; replies: { from: "you" | "agent"; text: string }[] };
 export type Canvas = {
   id: string; title: string; api: string;
   sections: Section[];
@@ -18,16 +18,16 @@ export type Canvas = {
   comments: Comment[];
 };
 export type Rect = { x: number; y: number; width: number; height: number };
-export type Box = Rect & { title: string; note?: string; group?: string };
-export type Placed = { frames: Map<string, Rect>; boxes: Box[]; groups: { title: string; x: number; y: number }[]; bounds: Rect };
+export type Box = Rect & { title: string; note?: string };
+export type Placed = { frames: Map<string, Rect>; boxes: Box[]; groups: (Rect & { title: string })[]; bounds: Rect };
 export type View = { width: number; height: number };
 
 const FRAME_GAP = 40;
-const LABEL = 32;
-const BOX_PADDING = 40;
-const BOX_TITLE = 56;
+export const LABEL = 32;
+export const BOX_PADDING = 40;
+export const BOX_TITLE = 56;
 const BOX_GAP = 64;
-const GROUP_TITLE = 140;
+export const GROUP_TITLE = 140;
 const GROUP_GAP = 240;
 const UNMEASURED_HEIGHT = 320;
 /** Rows wrap so a canvas stays about this much wider than tall, which is how windows are. */
@@ -43,25 +43,26 @@ export function layout(canvas: Pick<Canvas, "sections" | "frames" | "pictures">,
   const frames = new Map<string, Rect>();
   const boxes: Box[] = [];
   const groups: Placed["groups"] = [];
-  let y = 0;
-  let right = 0;
-  for (const run of runs(canvas.sections)) {
-    if (run.group !== undefined) {
-      groups.push({ title: run.group, x: 0, y });
-      y += GROUP_TITLE;
-    }
-    const drawn = run.sections.map((section) => arrange(section, canvas, measured));
-    const { places, width, height } = pack(drawn, BOX_GAP);
-    for (const [index, { frames: inside, width: boxWidth, height: boxHeight }] of drawn.entries()) {
+  const drawn = runs(canvas.sections).map((run) => {
+    const inside = run.sections.map((section) => arrange(section, canvas, measured));
+    const { places, width, height } = pack(inside, BOX_GAP);
+    const title = run.group === undefined ? 0 : GROUP_TITLE;
+    return { run, inside, places, title, width, height: height + title };
+  });
+  const { places: corners, width, height } = pack(drawn, GROUP_GAP);
+  for (const [position, { run, inside, places, title, height: groupHeight, width: groupWidth }] of drawn.entries()) {
+    const corner = corners[position] as { x: number; y: number };
+    if (run.group !== undefined) groups.push({ title: run.group, x: corner.x, y: corner.y, width: groupWidth, height: groupHeight });
+    for (const [index, { frames: own, width: boxWidth, height: boxHeight }] of inside.entries()) {
       const at = places[index] as { x: number; y: number };
-      const { title, note, group } = run.sections[index] as Section;
-      boxes.push({ x: at.x, y: y + at.y, width: boxWidth, height: boxHeight, title, ...(note && { note }), ...(group && { group }) });
-      for (const [name, rect] of inside) frames.set(name, { ...rect, x: at.x + rect.x, y: y + at.y + rect.y });
+      const x = corner.x + at.x;
+      const y = corner.y + title + at.y;
+      const { title: name, note } = run.sections[index] as Section;
+      boxes.push({ x, y, width: boxWidth, height: boxHeight, title: name, ...(note && { note }) });
+      for (const [frame, rect] of own) frames.set(frame, { ...rect, x: x + rect.x, y: y + rect.y });
     }
-    right = Math.max(right, width);
-    y += height + GROUP_GAP;
   }
-  return { frames, boxes, groups, bounds: { x: 0, y: 0, width: Math.max(right, 1), height: Math.max(y - GROUP_GAP, 1) } };
+  return { frames, boxes, groups, bounds: { x: 0, y: 0, width: Math.max(width, 1), height: Math.max(height, 1) } };
 }
 
 /** Neighbouring sections of one group go together. A section without a group stands alone. */
@@ -156,9 +157,3 @@ export function inView(frames: Map<string, Rect>, camera: Camera, view: View): s
   }
   return found.sort((a, b) => a.distance - b.distance).map(({ name }) => name);
 }
-
-const LIVE_ZOOM = 0.5;
-const LIVE_LIMIT = 2;
-
-/** The frames worth running: big enough to use, nearest the middle. The rest are pictures until the pointer reaches them. */
-export const chooseLive = (visible: string[], camera: Camera) => (camera.zoom < LIVE_ZOOM ? [] : visible.slice(0, LIVE_LIMIT));

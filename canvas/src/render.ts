@@ -48,11 +48,14 @@ async function drawTogether(pages: Pages, { job, url, width, height, png }: Job,
     const tall = Math.min(full, MAX_HEIGHT);
     if (height === null) await size(frame, width, tall);
     await onScreen();
-    const { pieces, redo, failed } = gallery.pieces();
+    const { pieces: found, redo, failed } = gallery.pieces();
+    // The page can grow once more after it was measured. What is not fully inside it now gets the page to itself.
+    const pieces = found.filter(({ y, height: piece }) => batch.length === 1 || (y >= 0 && y + piece <= tall));
+    for (const { frame: name } of found) if (!pieces.some((piece) => piece.frame === name)) redo.push(name);
     for (const [name, error] of Object.entries(failed)) results[name] = { error };
     const paths = new Map(batch.map((item) => [item.frame, item.path]));
     if (pieces.length > 0) {
-      const cut = pieces.map(({ frame: name, y, height: piece }) => ({ y, height: height ?? Math.min(piece, tall - y), path: paths.get(name) ?? "" }));
+      const cut = pieces.map(({ frame: name, y, height: piece }) => ({ y, height: height ?? Math.max(1, Math.min(piece, tall - y)), path: paths.get(name) ?? "" }));
       const error = await snapPieces(`${job}/${queue.length}`, width, tall, cut, png);
       for (const [index, { frame: name }] of pieces.entries()) results[name] = error ? { error } : { height: cut[index]?.height ?? 1 };
     }

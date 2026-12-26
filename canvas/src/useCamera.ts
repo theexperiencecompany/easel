@@ -14,7 +14,9 @@ type Options = {
   saveAs: string | null;
   focused: string | null;
   onMove(camera: Camera): void; onSettle(camera: Camera): void; /** The canvas itself was clicked, not dragged. */
-  onPick(x: number, y: number): void; onUnfocus(): void; /** Whether anything is on screen with this camera. */
+  onPick(x: number, y: number): void; onUnfocus(): void; /** Whether Agentation has comments on the canvas that must follow it. */
+  hasMarkers(): boolean;
+  /** Whether anything is on screen with this camera. */
   sees(camera: Camera): boolean; bounds(): Rect; frameRect(name: string): Rect | undefined;
 };
 /** WebKit's trackpad pinch. Not in TypeScript's DOM types. */
@@ -39,8 +41,8 @@ export function useCamera(options: Options) {
         const { x, y, zoom } = camera.current;
         world.current.style.transform = `translate(${x}px, ${y}px) scale(${zoom})`;
         latest.current.onMove(camera.current);
-        // Agentation moves its markers when the page scrolls, and to it this is a scroll.
-        document.dispatchEvent(new Event("scroll"));
+        // Agentation moves its markers when the page scrolls, and to it this is a scroll. It is slow, so only when there are any.
+        if (latest.current.hasMarkers()) document.dispatchEvent(new Event("scroll"));
       });
     }
     clearTimeout(settling.current);

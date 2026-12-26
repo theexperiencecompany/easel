@@ -67,7 +67,7 @@ async function handle(req: IncomingMessage, res: ServerResponse) {
     case "canvas": case "render": return file(res, path.join(PAGES, "index.html"));
     case "assets": return file(res, path.join(PAGES, "assets", path.basename(url.pathname)), true);
     case "shots": return file(res, path.join(path.dirname(pictureFile(getProject(id), "")), path.basename(rest[0] ?? "")), true);
-    case "frame": return frame(res, getProject(id), rest[0] ?? "", url.searchParams.get("theme") === "light" ? "light" : "dark");
+    case "frame": return frame(res, getProject(id), rest[0] ?? "", url.searchParams.get("theme") === "light" ? "light" : "dark", url.searchParams.has("still"));
     case "data": return data(req, res, getProject(id), url);
     case "agentation": return agentation(req, res, getProject(id), rest);
     case "api": return api(req, res, method, id, rest);
@@ -157,11 +157,11 @@ function freshnessOf(project: Project): Freshness {
 
 const missingOf = (project: Project) => Object.fromEntries([...(missing.get(project.id) ?? [])].map(([name, calls]) => [name, [...calls]]));
 
-async function frame(res: ServerResponse, project: Project, name: string, theme: string) {
+async function frame(res: ServerResponse, project: Project, name: string, theme: string, still: boolean) {
   if (name !== GALLERY && !existsSync(sourceFile(project, name, readCanvas(project).frames[name]))) throw new UserError(404, `No design ${name}.tsx in ${project.dir}`);
   missing.get(project.id)?.delete(name);
   res.writeHead(200, { "content-type": "text/html", "cache-control": "no-store" });
-  res.end(await framePage(open(project), project, name, theme));
+  res.end(await framePage(open(project), project, name, theme, still));
 }
 
 /** Everything a design's page loads: `f` is a file as code, `a` a file as it is, `lib` a package, `public` the app's public folder. */

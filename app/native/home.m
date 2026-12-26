@@ -149,7 +149,9 @@ static const int kPictureSize = 640;  // Pixels along the longer side; a card is
     scroll.documentView = self.grid;
     scroll.hasVerticalScroller = YES;
     scroll.drawsBackground = NO;
-    self.view = scroll;
+    scroll.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+    self.view = [NSView new];
+    [self.view addSubview:scroll];
     [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(reload) name:kProjectsChanged object:nil];
     [self reload];
 }

@@ -1,22 +1,26 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { CommentBox } from "./CommentBox.tsx";
 import { FrameView } from "./FrameView.tsx";
-import { type Camera, type Canvas, chooseLive, fit, inView, layout } from "./layout.ts";
+import { type Camera, type Canvas, fit, inView, layout } from "./layout.ts";
 import { onDesignMessage } from "./messages.ts";
 import { frameAt, missingNote, onScreen, Painter, type Scene } from "./painter.ts";
 import { needsSharp } from "./pictures.ts";
 import { useCamera } from "./useCamera.ts";
 
 const COVER_PADDING = 48;
-/** A few designs keep running after they stop being near, so going back and forth does not restart them. */
-const KEEP_LIVE = 3;
+/** The design in use, and the one before it so going back is instant. The rest are pictures: they look the same and cost nothing. */
+const KEEP_LIVE = 2;
+/** A design starts once the pointer has rested on it. Starting takes a moment, and must never happen while the canvas moves. */
+const REST_MS = 160;
+/** Small designs are looked at, not used. */
+const LIVE_ZOOM = 0.35;
+const MOST_WANTED = 300;
 /** With the app out of sight this long, nothing runs. */
 const HIDDEN_MS = 60_000;
 
 const BOX_GAP = 12;
 const BOX_MARGIN = 16;
 
-const same = (a: string[], b: string[]) => a.length === b.length && a.every((name, index) => name === b[index]);
 
 /** One project's canvas: a painted surface with the few running designs laid over it. */
 export function Board({ canvas, cover, dataVersion }: { canvas: Canvas; cover: boolean; dataVersion: number }) {
@@ -37,8 +41,8 @@ export function Board({ canvas, cover, dataVersion }: { canvas: Canvas; cover: b
   const viewSize = () => ({ width: view.current?.clientWidth ?? 0, height: view.current?.clientHeight ?? 0 });
   const asked = useRef(false);
   const box = useRef<HTMLFormElement>(null);
-  const paint = useCallback((camera: Camera) => {
-    painter.current?.draw(scene.current, camera);
+  const resting = useRef<ReturnType<typeof setTimeout>>(undefined);
+  const follow = useCallback((camera: Camera) => {
     const rect = scene.current.focused && scene.current.placed.frames.get(scene.current.focused);
     if (!box.current || !rect) return;
     // Under the design, but never off the window.
@@ -48,6 +52,16 @@ export function Board({ canvas, cover, dataVersion }: { canvas: Canvas; cover: b
     const y = Math.min(Math.max(at.y + at.height + BOX_GAP, BOX_MARGIN), height - box.current.offsetHeight - BOX_MARGIN);
     box.current.style.transform = `translate(${Math.round(x)}px, ${Math.round(y)}px)`;
   }, []);
+  const paint = useCallback((camera: Camera) => {
+    painter.current?.paint(scene.current, camera, viewSize());
+    follow(camera);
+  }, [follow]);
+  const move = useCallback((camera: Camera) => {
+    clearTimeout(resting.current);
+    painter.current?.move(scene.current, camera, viewSize());
+    follow(camera);
+  }, [follow]);
+  const wake = useCallback((name: string) => setLive((before) => (before[0] === name ? before : [name, ...before.filter((other) => other !== name)].slice(0, KEEP_LIVE))), []);
   const focusOn = useCallback((name: string, typing: boolean) => {
     setFocused(name);
     if (typing) box.current?.querySelector("textarea")?.focus({ preventScroll: true });
@@ -60,22 +74,22 @@ export function Board({ canvas, cover, dataVersion }: { canvas: Canvas; cover: b
     const visible = inView(scene.current.placed.frames, camera, viewSize());
     const old = new Set(scene.current.canvas.stale);
     const sharp = needsSharp(camera.zoom * devicePixelRatio);
-    const wanted = visible.filter((name) => old.has(name) || (sharp && scene.current.canvas.pictures[name]?.sharp === false));
+    const wanted = visible.filter((name) => old.has(name) || (sharp && scene.current.canvas.pictures[name]?.sharp === false)).slice(0, MOST_WANTED);
     // Pictures are only taken of what someone is looking at, however many designs there are.
     if (wanted.length > 0 || asked.current) void fetch(`/api/projects/${scene.current.canvas.id}/view`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ frames: wanted, sharp }) });
     asked.current = wanted.length > 0;
     if (wanted.length === 0) setHeights(scene.current.canvas.pictures);
-    const near = chooseLive(visible, camera);
-    setLive((before) => {
-      const next = [...near, ...before.filter((name) => !near.includes(name))].filter((name) => scene.current.placed.frames.has(name)).slice(0, KEEP_LIVE);
-      return same(before, next) ? before : next;
-    });
   }, [cover, paint]);
 
   const { camera, attachFrame, show } = useCamera({
     view, world, saveAs: cover ? null : canvas.id, focused,
-    onMove: paint, onSettle: settle, onUnfocus: () => setFocused(null),
-    onPick: (x, y) => setFocused(frameAt(scene.current.placed, camera.current, x, y)),
+    onMove: move, onSettle: settle, onUnfocus: () => setFocused(null),
+    onPick: (x, y) => {
+      const name = frameAt(scene.current.placed, camera.current, x, y);
+      setFocused(name);
+      if (name) wake(name);
+    },
+    hasMarkers: () => scene.current.canvas.comments.some(({ element, state }) => element !== null && state !== "done"),
     sees: (camera) => inView(scene.current.placed.frames, camera, viewSize()).length > 0,
     bounds: () => scene.current.placed.bounds, frameRect: (name) => scene.current.placed.frames.get(name),
   });
@@ -137,10 +151,11 @@ export function Board({ canvas, cover, dataVersion }: { canvas: Canvas; cover: b
     return () => { clearTimeout(timer); document.removeEventListener("visibilitychange", change); };
   }, [settle, camera]);
 
-  // A picture comes alive when the pointer reaches it, so it is running by the time it is clicked.
+  // A picture comes alive when the pointer rests on it, so it is running by the time it is used.
   const hover = ({ clientX, clientY }: { clientX: number; clientY: number }) => {
     const name = frameAt(placed, camera.current, clientX, clientY);
-    if (name) setLive((before) => (before.includes(name) ? before : [name, ...before].slice(0, KEEP_LIVE)));
+    clearTimeout(resting.current);
+    if (name && camera.current.zoom >= LIVE_ZOOM) resting.current = setTimeout(() => wake(name), REST_MS);
     if (view.current) view.current.style.cursor = name ? "pointer" : "";
     const note = name && missingNote(canvas.missing[name]);
     if (view.current) view.current.title = name ? [canvas.frames[name]?.component?.file.concat(` (${name})`) ?? name, canvas.frames[name]?.label, note, canvas.failed[name]].filter(Boolean).join("\n") : "";
@@ -152,7 +167,7 @@ export function Board({ canvas, cover, dataVersion }: { canvas: Canvas; cover: b
       <canvas ref={surface} />
       <div ref={world} className="world">
         {/* In name order, because moving an iframe in the page reloads it. */}
-        {live.toSorted().map((name) => {
+        {live.filter((name) => placed.frames.has(name)).toSorted().map((name) => {
           const rect = placed.frames.get(name);
           return rect && (
             <FrameView

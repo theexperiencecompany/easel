@@ -4,8 +4,11 @@
 static const NSTimeInterval kFirstRetry = 0.1, kLastRetry = 5;
 // While Home is on screen the canvas gives its page back after this. It comes back in a moment, where it was.
 static const NSTimeInterval kDropAfter = 30;
-// How long after its last picture the picture page starts over, to give back what the designs left.
-static const NSTimeInterval kFreshAfter = 30;
+// How long after its last message the picture page starts over, to give back what the designs left.
+// The server gives up on a job after 40 s, so none can still be under way by then.
+static const NSTimeInterval kFreshAfter = 60;
+// How long after its last message the picture page may sleep again.
+static const NSTimeInterval kRestAfter = 5;
 static const NSSize kRenderSize = {1440, 900};
 static const CGFloat kShotScale = 2;
 
@@ -41,17 +44,19 @@ static bool is_web(NSURL *url) { return [@[ @"http", @"https", @"mailto" ] conta
 @property (nonatomic) NSString *section;  // To go to once the page is there.
 @property (nonatomic) NSString *covered;  // Says how much of the page lies under the lists and the toolbar.
 @property (nonatomic) NSTimeInterval wait;
-@property (nonatomic) NSUInteger snaps;
+@property (nonatomic) NSUInteger jobs;
+@property (nonatomic) id<NSObject> awake;  // Held while the picture page works, or macOS puts an app in the background to sleep.
 @end
 
 @implementation EaselPage
 
-- (instancetype)initWithPath:(NSString *)path {
+- (instancetype)initWithPath:(NSString *)path sleeps:(BOOL)sleeps {
     self = [super init];
     _url = [NSURL URLWithString:[g_base stringByAppendingString:path]];
     WKWebViewConfiguration *conf = [WKWebViewConfiguration new];
     [conf.userContentController addScriptMessageHandler:self name:@"easel"];
     [conf.preferences setValue:@YES forKey:@"developerExtrasEnabled"];
+    conf.preferences.inactiveSchedulingPolicy = sleeps ? WKInactiveSchedulingPolicySuspend : WKInactiveSchedulingPolicyNone;
     _view = [[EaselWebView alloc] initWithFrame:(NSRect){NSZeroPoint, kRenderSize} configuration:conf];
     _view.navigationDelegate = self;
     _view.UIDelegate = self;
@@ -112,17 +117,30 @@ static bool is_web(NSURL *url) { return [@[ @"http", @"https", @"mailto" ] conta
     if (self.loaded) [self.view evaluateJavaScript:[NSString stringWithFormat:@"window.easelGo(%@)", js_string(title)] completionHandler:nil];
 }
 
-- (void)webViewWebContentProcessDidTerminate:(WKWebView *)view { [self load]; }
-
+// Something was asked for: stay awake until a while after the last such time, then start over.
 // Hundreds of designs leave hundreds of megabytes in the page's process, which WebKit keeps.
-- (void)freshenLater {
-    NSUInteger now = ++self.snaps;
+- (void)work {
+    NSUInteger now = ++self.jobs;
+    if (!self.awake) self.awake = [NSProcessInfo.processInfo beginActivityWithOptions:NSActivityUserInitiatedAllowingIdleSystemSleep reason:@"Taking pictures of designs"];
+    later(kRestAfter, ^{
+        if (now != self.jobs || !self.awake) return;
+        [NSProcessInfo.processInfo endActivity:self.awake];
+        self.awake = nil;
+    });
     later(kFreshAfter, ^{
-        if (now != self.snaps || ![self.view respondsToSelector:@selector(_killWebContentProcessAndResetState)]) return;
+        if (now != self.jobs || ![self.view respondsToSelector:@selector(_killWebContentProcessAndResetState)]) return;
+        note(@"the picture page starts over to free its memory");
         [self.view _killWebContentProcessAndResetState];
         [self.hidden setContentSize:kRenderSize];
         [self load];
     });
+}
+
+// WebKit's own name for this, which unlike the public one says why: 0 too much memory, 1 too much
+// processor time, 2 asked for by the app, 3 a crash, 4 too many crashes in a row.
+- (void)_webView:(WKWebView *)view webContentProcessDidTerminateWithReason:(NSInteger)reason {
+    note([NSString stringWithFormat:@"the process of %@ ended, reason %ld", self.url.path, (long)reason]);
+    if (reason != 2) [self load];
 }
 
 - (void)webView:(WKWebView *)view decidePolicyForNavigationAction:(WKNavigationAction *)action
@@ -146,10 +164,8 @@ static bool is_web(NSURL *url) { return [@[ @"http", @"https", @"mailto" ] conta
 - (void)userContentController:(WKUserContentController *)c didReceiveScriptMessage:(WKScriptMessage *)message {
     NSDictionary *m = message.body;
     if (![m isKindOfClass:NSDictionary.class]) return;
-    if ([m[@"type"] isEqual:@"snaps"]) {
-        snaps(self.view, m);
-        if (self.hidden) [self freshenLater];
-    }
+    if (self.hidden) [self work];
+    if ([m[@"type"] isEqual:@"snaps"]) snaps(self.view, m);
     if ([m[@"type"] isEqual:@"size"] && self.hidden) {
         [self.hidden setContentSize:NSMakeSize(MAX(1, [m[@"width"] doubleValue]), MAX(1, [m[@"height"] doubleValue]))];
         [self.view evaluateJavaScript:@"window.easelSized()" completionHandler:nil];
@@ -189,7 +205,7 @@ void go_to_section(NSString *title) { [g_canvas.web goToSection:title]; }
     if (self.web && [ident isEqualToString:self.ident]) return;
     self.ident = ident;
     if (self.web) return [self.web show:ident path:path];
-    self.web = [[EaselPage alloc] initWithPath:path];
+    self.web = [[EaselPage alloc] initWithPath:path sleeps:YES];
     NSView *page = self.web.view;
     page.translatesAutoresizingMaskIntoConstraints = NO;
     [self.view addSubview:page];
@@ -245,7 +261,7 @@ static EaselPage *g_render;
 // Opens the hidden page. Its window is ordered in, because WebKit stops painting a page whose
 // window is not, but it is fully clear, far off every screen, and takes neither clicks nor focus.
 void easel_render(void) {
-    g_render = [[EaselPage alloc] initWithPath:@"/render"];
+    g_render = [[EaselPage alloc] initWithPath:@"/render" sleeps:NO];
     NSPanel *w = [[NSPanel alloc] initWithContentRect:(NSRect){{-30000, -30000}, kRenderSize}
         styleMask:NSWindowStyleMaskBorderless | NSWindowStyleMaskNonactivatingPanel backing:NSBackingStoreBuffered defer:NO];
     w.releasedWhenClosed = NO;

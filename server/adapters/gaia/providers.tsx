@@ -1,13 +1,15 @@
 // @ts-nocheck: these imports resolve inside the codebase being drawn, not here.
 import { ThemeProvider } from "@openuidev/react-ui/ThemeProvider";
 import { QueryClientProvider } from "@tanstack/react-query";
-import { domMax, LazyMotion } from "motion/react";
+import { domMax, LazyMotion, MotionGlobalConfig } from "motion/react";
 import { NextIntlClientProvider } from "next-intl";
 import { defaultFont, getAllFontVariables } from "@/app/fonts";
 import { gaiaOpenUITheme } from "@/config/openui/theme";
 import { HeroUIProvider } from "@/layouts/HeroUIProvider";
 import { getQueryClient } from "@/lib/queryClient";
 
+// Pictures show where animations end, not a frame from their middle.
+MotionGlobalConfig.skipAnimations = __EASEL__.still;
 document.documentElement.classList.add(...getAllFontVariables().split(" "));
 document.body.classList.add(defaultFont.className);
 

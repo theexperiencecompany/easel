@@ -8,6 +8,8 @@
 
 // Hands one line to Blood, which hears it when the event at hand is done.
 void post(NSString *line);
+// Adds a line to ~/.easel/app.log.
+void note(NSString *line);
 NSString *text_of(const uint8_t *bytes, size_t len);
 // Starts the server unless a start is under way.
 void start_server(void);
@@ -103,7 +105,7 @@ NSString *js_string(NSString *s);
 @interface EaselPage : NSObject
 @property (nonatomic, readonly) WKWebView *view;
 @property (nonatomic) NSWindow *hidden;  // Set for the page that draws pictures.
-- (instancetype)initWithPath:(NSString *)path;
+- (instancetype)initWithPath:(NSString *)path sleeps:(BOOL)sleeps;  // Whether it stops while it is out of sight.
 - (void)load;
 - (void)show:(NSString *)ident path:(NSString *)path;
 - (void)goToSection:(NSString *)title;

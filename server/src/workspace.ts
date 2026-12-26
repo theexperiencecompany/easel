@@ -74,10 +74,13 @@ export class Workspaces {
 /** The gallery's name in addresses. No frame can have it: frame names are lower case. */
 export const GALLERY = "GALLERY";
 
+/** For pictures: everything is where its animation ends. */
+const STILL = "<style>*,*::before,*::after{animation-duration:0s!important;animation-delay:0s!important;transition:none!important;caret-color:transparent!important}</style>";
+
 /** The page a design runs in. A frame as tall as its content must not show a scroll bar while it grows. */
-export async function framePage(workspace: Workspace, project: Project, frame: string, theme: string): Promise<string> {
+export async function framePage(workspace: Workspace, project: Project, frame: string, theme: string, still: boolean): Promise<string> {
   const { compiler, adapter } = workspace;
-  const settings = JSON.stringify({ project: project.id, frame, code: workspace.key, madeAt: Date.now(), publicFiles: `${compiler.base}public`, env: {}, api: `/data/${project.id}${adapter.apiPrefix}/` });
+  const settings = JSON.stringify({ project: project.id, frame, code: workspace.key, madeAt: Date.now(), still, publicFiles: `${compiler.base}public`, env: {}, api: `/data/${project.id}${adapter.apiPrefix}/` });
   const known = readCanvas(project).frames[frame];
   // The page asks for its styles once, so they must know a new design's classes before it loads.
   if (known && !known.component) await compiler.styles.read(designFile(project, frame));
@@ -86,7 +89,7 @@ export async function framePage(workspace: Workspace, project: Project, frame: s
 <html lang="en" class="${theme}"${fits ? ' style="overflow:hidden"' : ""}>
 <head><meta charset="utf-8"><title>${frame}</title>
 <script>window.__EASEL__ = ${settings}; __EASEL__.api = location.origin + __EASEL__.api</script>
-<script>${BOOT}</script></head>
+<script>${BOOT}</script>${still ? STILL : ""}</head>
 <body><script type="module" src="${compiler.base}entry/${project.id}/${frame}.js" onerror="__EASEL__.failed()"></script></body>
 </html>`;
 }
