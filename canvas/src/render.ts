@@ -41,15 +41,26 @@ export function startRenderer(root: HTMLElement) {
     last = last.then(() => run(job));
   });
 
-  async function run(job: Job) {
-    let results: Results;
+  const explain = (error: unknown) => {
+    pages.clear();
+    return { error: error instanceof Error ? error.message : String(error) };
+  };
+
+  /** Together, and when that fails as a whole each on its own: one can take the page away from all, or it is not their fault at all. */
+  async function drawAll(job: Job, items: Item[]): Promise<Results> {
+    const attempt = (some: Item[]) => pages.whileOpen((isFirst) => drawTogether(pages, job, some, isFirst));
     try {
-      results = job.items ? await pages.whileOpen((isFirst) => drawTogether(pages, job, job.items ?? [], isFirst)) : { [job.frame]: await drawAlone(pages, job) };
+      return await attempt(items);
     } catch (error) {
-      pages.clear();
-      const text = error instanceof Error ? error.message : String(error);
-      results = Object.fromEntries((job.items ?? [job]).map(({ frame }) => [frame, { error: text }]));
+      log(`a batch of ${items.length} is drawn one by one: ${explain(error).error}`);
     }
+    const results: Results = {};
+    for (const item of items) Object.assign(results, await attempt([item]).catch((error: unknown) => ({ [item.frame]: explain(error) })));
+    return results;
+  }
+
+  async function run(job: Job) {
+    const results = job.items ? await drawAll(job, job.items) : { [job.frame]: await drawAlone(pages, job).catch(explain) };
     waiting--;
     drawn += job.items?.length ?? 1;
     // The server is told first, so it sends nothing more, and the page only goes once it has nothing left to do.
