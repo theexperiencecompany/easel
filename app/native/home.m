@@ -2,14 +2,23 @@
 #import "easel.h"
 #import <ImageIO/ImageIO.h>
 
-static const CGFloat kCardMin = 184, kCardGap = 24, kEdge = 24, kWords = 48;
-static const CGFloat kRing = 4;       // Between a selected picture and the ring around it.
-static const int kPictureSize = 640;  // Pixels along the longer side; a card is at most 300 points wide.
+static const CGFloat kCardMin = 260, kCardGap = 24, kEdge = 24, kWords = 48;
+static const CGFloat kRing = 4;        // Between a picture chosen with the keyboard and the ring around it.
+static const int kPictureSize = 1280;  // Pixels along the longer side; a card is at most 540 points wide.
+static const CGFloat kEdgeAtRest = 0.1, kEdgeUnderPointer = 0.3;
 
 @interface EaselCardView : NSView
+@property (nonatomic, weak) CALayer *edge;
 @end
 
 @implementation EaselCardView
+- (void)updateTrackingAreas {
+    [super updateTrackingAreas];
+    for (NSTrackingArea *old in self.trackingAreas) [self removeTrackingArea:old];
+    [self addTrackingArea:[[NSTrackingArea alloc] initWithRect:NSZeroRect options:NSTrackingMouseEnteredAndExited | NSTrackingActiveInActiveApp | NSTrackingInVisibleRect owner:self userInfo:nil]];
+}
+- (void)mouseEntered:(NSEvent *)e { self.edge.borderColor = [NSColor colorWithWhite:1 alpha:kEdgeUnderPointer].CGColor; }
+- (void)mouseExited:(NSEvent *)e { self.edge.borderColor = [NSColor colorWithWhite:1 alpha:kEdgeAtRest].CGColor; }
 - (void)resetCursorRects { [self addCursorRect:self.bounds cursor:NSCursor.pointingHandCursor]; }
 @end
 
@@ -23,7 +32,7 @@ static const int kPictureSize = 640;  // Pixels along the longer side; a card is
 @implementation EaselCard
 
 - (void)loadView {
-    NSView *v = [EaselCardView new];
+    EaselCardView *v = [EaselCardView new];
     self.ring = [NSView new];
     self.picture = [NSView new];
     self.blank = [NSImageView imageViewWithImage:[NSImage imageWithSystemSymbolName:@"rectangle.on.rectangle" accessibilityDescription:nil]];
@@ -42,9 +51,10 @@ static const int kPictureSize = 640;  // Pixels along the longer side; a card is
     self.picture.layer.cornerRadius = 10;
     self.picture.layer.masksToBounds = YES;
     self.picture.layer.contentsGravity = kCAGravityResizeAspectFill;
-    // The hairline every picture has in Finder and Photos: a design may be as dark as the window.
-    self.picture.layer.borderWidth = 0.5;
-    self.picture.layer.borderColor = NSColor.separatorColor.CGColor;
+    // A whole point: on a display with one pixel for each, half a point only shows in the corners.
+    self.picture.layer.borderWidth = 1;
+    self.picture.layer.borderColor = [NSColor colorWithWhite:1 alpha:kEdgeAtRest].CGColor;
+    v.edge = self.picture.layer;
     self.picture.layer.backgroundColor = [NSColor.whiteColor colorWithAlphaComponent:0.05].CGColor;
     for (NSView *part in @[ self.ring, self.picture, self.blank, self.name, self.when, self.branch ]) {
         part.translatesAutoresizingMaskIntoConstraints = NO;
@@ -70,7 +80,7 @@ static const int kPictureSize = 640;  // Pixels along the longer side; a card is
     self.when.stringValue = p.when;
     self.branch.stringValue = p.branch;
     self.view.accessibilityLabel = p.title;
-    NSString *want = p.cover.length ? [NSString stringWithFormat:@"%@/shots/%@/cover.m.jpg", g_state, p.ident] : @"";
+    NSString *want = p.cover.length ? [NSString stringWithFormat:@"%@/shots/%@/cover.l.jpg", g_state, p.ident] : @"";
     NSString *version = [want stringByAppendingString:p.cover];
     if ([version isEqualToString:self.shown]) return;
     self.shown = version;
@@ -104,9 +114,16 @@ static const int kPictureSize = 640;  // Pixels along the longer side; a card is
     NSIndexPath *at = self.selectionIndexPaths.anyObject;
     if (at && at.item < (NSInteger)g_projects.count) post([@"open " stringByAppendingString:g_projects[(NSUInteger)at.item].ident]);
 }
-- (void)mouseDown:(NSEvent *)e {
-    [super mouseDown:e];
-    if (e.clickCount == 2 && [self indexPathForItemAtPoint:[self convertPoint:e.locationInWindow fromView:nil]]) [self openSelected];
+- (NSIndexPath *)under:(NSEvent *)e { return [self indexPathForItemAtPoint:[self convertPoint:e.locationInWindow fromView:nil]]; }
+// One click opens, as in the list beside it. Choosing without opening is what the arrow keys are for.
+- (void)mouseDown:(NSEvent *)e { [self.window makeFirstResponder:self]; }
+- (void)mouseUp:(NSEvent *)e {
+    NSIndexPath *at = [self under:e];
+    if (at && at.item < (NSInteger)g_projects.count) post([@"open " stringByAppendingString:g_projects[(NSUInteger)at.item].ident]);
+}
+- (NSMenu *)menuForEvent:(NSEvent *)e {
+    NSIndexPath *at = [self under:e];
+    return at && at.item < (NSInteger)g_projects.count ? project_menu(g_projects[(NSUInteger)at.item].ident) : nil;
 }
 - (void)keyDown:(NSEvent *)e {
     if ([e.charactersIgnoringModifiers isEqualToString:@"\r"]) [self openSelected];

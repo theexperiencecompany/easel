@@ -20,6 +20,9 @@
 body { margin: 0; }
 body, .view { overflow: hidden; overscroll-behavior: none; }
 .view { position: fixed; inset: 0; user-select: none; -webkit-user-select: none; cursor: default; }
+/* A little lighter than the window it is shown in, or a card would be an outline around nothing. */
+:root[data-cover] { --ground: #29292d; }
+
 .layers { position: absolute; inset: 0; }
 .layers canvas { position: absolute; top: 0; left: 0; width: 100%; height: 100%; }
 .world { position: absolute; transform-origin: 0 0; }

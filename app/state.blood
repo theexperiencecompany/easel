@@ -43,6 +43,8 @@ pub enum Act {
     Tabs
     /// Open the project's folder in Finder.
     Reveal { dir: str }
+    /// Put the project's designs in the Trash and take it off the list.
+    Remove { id: str, dir: str }
     ServerUp
     ServerFailed { why: str }
     Quit
@@ -113,6 +115,8 @@ pub fn State.hear(mut s: State, line: str) -> Act {
             if n < s.tabs.len() { s.show(s.tabs[n].clone()) } else { .Nothing }
         }
         "reveal" => if s.project(rest) is .Some(i) { .Reveal { dir: s.projects[i].dir.clone() } } else { .Nothing }
+        // The person was asked before this line was sent.
+        "remove" => if s.project(rest) is .Some(i) { .Remove { id: rest.clone(), dir: s.projects[i].dir.clone() } } else { .Nothing }
         "sidebar" => { s.sidebar = rest == "shown"; .Nothing }
         "sections" => { s.sections = rest == "shown"; .Nothing }
         "server" => if rest == "up" { .ServerUp } else {

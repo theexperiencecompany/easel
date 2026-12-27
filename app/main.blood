@@ -58,6 +58,13 @@ priv fn app() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Clock, Native } {
                 look(dir)
             }
             .Tabs => show_tabs(s)
+            .Remove { id, dir: designs } => {
+                if Native.trash(designs) == 1 {
+                    easel.core.forget(dir, id) catch { std.sys.IoError { path, kind } => Native.note("cannot remove $path: $kind") }
+                    refresh(mut s, dir)
+                    show_tabs(s)
+                }
+            }
             .Reveal { dir } => Native.reveal(dir)
             .ServerUp => Native.server_problem("")
             .ServerFailed { why } => Native.server_problem(why)

@@ -70,7 +70,10 @@ NSColor *ground(void);  // The one background, in the window and on every page.
 @end
 
 @interface EaselList : NSTableView
+@property (nonatomic, copy) NSMenu * (^menuForRow)(NSInteger row);
 @end
+// What can be done with a project, wherever it is listed. nil when there is no such project.
+NSMenu *project_menu(NSString *ident);
 void point_at_rows(NSTableView *list);
 NSScrollView *scroll_of(NSView *document);
 

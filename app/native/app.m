@@ -111,6 +111,13 @@ uint64_t easel_run(uint8_t *out, size_t cap) {
 
 void easel_quit(void) { [NSApp terminate:nil]; }
 
+uint32_t easel_trash(const uint8_t *path, size_t len) {
+    NSError *why;
+    if ([NSFileManager.defaultManager trashItemAtURL:[NSURL fileURLWithPath:text_of(path, len)] resultingItemURL:nil error:&why]) return 1;
+    [NSApp presentError:why];
+    return 0;
+}
+
 void easel_reveal(const uint8_t *path, size_t len) {
     [NSWorkspace.sharedWorkspace selectFile:nil inFileViewerRootedAtPath:text_of(path, len)];
 }

@@ -3,7 +3,7 @@ import { CommentBox } from "./CommentBox.tsx";
 import { cameraMoved } from "./FrameMeter.tsx";
 import { isPlaying } from "./film.ts";
 import { FrameView } from "./FrameView.tsx";
-import { type Camera, type Canvas, type Section, fit, inView, layout, nearestFirst } from "./layout.ts";
+import { type Camera, type Canvas, type Placed, type Section, type View, fit, inView, layout, nearestFirst } from "./layout.ts";
 import { onDesignMessage } from "./messages.ts";
 import { frameAt, onScreen, Painter, type Scene } from "./painter.ts";
 import { stress } from "./stress.ts";
@@ -11,6 +11,9 @@ import { needsSharp } from "./pictures.ts";
 import { useCamera } from "./useCamera.ts";
 
 const COVER_PADDING = 48;
+/** On the home page a design takes at least this share of the width. When all of them would be smaller, only the first ones are shown, this wide. */
+const COVER_LEAST = 0.1;
+const COVER_SHARE = 0.24;
 /** The design in use, and the one before it so going back is instant. The rest are pictures: they look the same and cost nothing. */
 const KEEP_LIVE = 2;
 /** A design starts once the pointer has rested on it. Starting takes a moment, and must never happen while the canvas moves. */
@@ -34,6 +37,16 @@ function drawable(sections: Section[], frames: Canvas["frames"], failed: Canvas[
     const columns = section.columns.map((column) => column.filter((name) => !(failed[name] && frames[name]?.made))).filter((column) => column.length > 0);
     return columns.length > 0 ? [{ ...section, columns }] : [];
   });
+}
+
+/** All of it while its designs can be told apart, else the first of them, at a size where they can. */
+function coverCamera({ bounds, frames }: Placed, view: View): Camera {
+  const whole = fit(bounds, view, COVER_PADDING);
+  const widths = [...frames.values()].map(({ width }) => width).sort((a, b) => a - b);
+  const usual = widths[widths.length >> 1] ?? view.width;
+  if ((usual * whole.zoom) / view.width > COVER_LEAST) return whole;
+  const zoom = Math.min(1, (view.width * COVER_SHARE) / usual);
+  return { zoom, x: COVER_PADDING - bounds.x * zoom, y: COVER_PADDING - bounds.y * zoom };
 }
 
 /** One project's canvas: a painted surface with the few running designs laid over it. */
@@ -122,7 +135,7 @@ export function Board({ canvas, cover, dataVersion }: { canvas: Canvas; cover: b
     };
     const made = new Painter(layers.current, { scene: () => scene.current, camera: () => camera.current, view: viewSize });
     painter.current = made;
-    if (cover) camera.current = fit(scene.current.placed.bounds, viewSize(), COVER_PADDING);
+    if (cover) camera.current = coverCamera(scene.current.placed, viewSize());
     made.move();
     announceCover();
     return () => {

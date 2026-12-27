@@ -17,6 +17,8 @@ static NSString *const kHeading = @"heading";
     self.list.delegate = self;
     self.list.target = self;
     self.list.action = @selector(choose);
+    __weak EaselSidebar *me = self;
+    self.list.menuForRow = ^(NSInteger row) { return project_menu(me.rows[(NSUInteger)row]); };
     self.view = scroll_of(self.list);
     for (NSNotificationName name in @[ kProjectsChanged, kTabsChanged ]) {
         [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(reload) name:name object:nil];

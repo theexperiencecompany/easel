@@ -49,6 +49,14 @@ test "stepping through tabs goes round, and from Home starts at an end" {
     assert s.active == "a"
 }
 
+test "only a project that exists can be removed, and hearing so changes nothing yet" {
+    let s = with_tabs("b")
+    assert s.hear("remove b") is .Remove { id: "b", dir: "/r/.easel/b" }
+    assert s.projects.len() == 4 && s.tabs.len() == 3
+    assert s.hear("remove gone") is .Nothing
+    assert s.hear("remove home") is .Nothing
+}
+
 test "a tab number with no tab does nothing" {
     let s = with_tabs("a")
     assert s.hear("tab 9") is .Nothing

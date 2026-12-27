@@ -282,7 +282,9 @@ static void run(NSString *line) {
         // The menu a right click there would open, and with a third word, the item to choose from it.
         NSEvent *e = [NSEvent mouseEventWithType:NSEventTypeRightMouseDown location:at(x, y) modifierFlags:0 timestamp:0 windowNumber:window().windowNumber
                                          context:nil eventNumber:0 clickCount:1 pressure:1];
-        NSMenu *menu = [[window().contentView.superview hitTest:at(x, y)] menuForEvent:e];
+        // A view without a menu passes the click on to what it lies in.
+        NSMenu *menu = nil;
+        for (NSView *v = [window().contentView.superview hitTest:at(x, y)]; v && !menu; v = v.superview) menu = [v menuForEvent:e];
         [menu update];
         for (NSMenuItem *item in menu.itemArray) fprintf(stderr, "menu %s %s\n", item.title.UTF8String, item.enabled ? "" : "(off)");
         if (w.count > 3) [menu performActionForItemAtIndex:arg(3).intValue];
@@ -354,6 +356,16 @@ static void run(NSString *line) {
         fprintf(stderr, "pids app %d canvas %d render %d gpu %d network %d\n", getpid(), web(0)._webProcessIdentifier, web(1)._webProcessIdentifier,
                 [any respondsToSelector:@selector(_gpuProcessIdentifier)] ? any._gpuProcessIdentifier : 0,
                 [any respondsToSelector:@selector(_networkProcessIdentifier)] ? any._networkProcessIdentifier : 0);
+    } else if ([what isEqual:@"sheet"]) {
+        // Presses the button with this title in the question that is open.
+        NSMutableArray *all = [NSMutableArray arrayWithObject:window().attachedSheet.contentView ?: [NSView new]];
+        for (NSUInteger i = 0; i < all.count; i++) {
+            NSView *v = all[i];
+            if ([v isKindOfClass:NSTextField.class] && ((NSTextField *)v).stringValue.length) fprintf(stderr, "sheet says %s\n", ((NSTextField *)v).stringValue.UTF8String);
+            if ([v isKindOfClass:NSButton.class] && [((NSButton *)v).title isEqual:[line substringFromIndex:6]]) { [(NSButton *)v performClick:nil]; return; }
+            [all addObjectsFromArray:v.subviews];
+        }
+        fprintf(stderr, "sheet: no such button\n");
     } else if ([what isEqual:@"quit"]) [NSApp terminate:nil];
 }
 

@@ -9,4 +9,9 @@ addEventListener("unhandledrejection", ({ reason }) => log(reason instanceof Err
 
 const root = document.getElementById("root") as HTMLElement;
 if (location.pathname === "/render") startRenderer(root);
-else createRoot(root).render(<App cover={location.search === "?cover"} />);
+else {
+  const cover = location.search === "?cover";
+  // Before anything reads its colours.
+  if (cover) document.documentElement.dataset.cover = "";
+  createRoot(root).render(<App cover={cover} />);
+}

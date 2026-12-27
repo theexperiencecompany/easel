@@ -354,6 +354,11 @@ pub fn Project.delete(p: Project, state: str) needs { std.sys.Fs } fails { std.s
     if std.sys.Fs.exists(entry_path(state, p.id))? { std.sys.Fs.remove(entry_path(state, p.id))? }
 }
 
+/// Takes a project off the list and drops its pictures. Its designs are somebody else's to deal with.
+pub fn forget(state: str, id: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    for path in ["$state/shots/$id", entry_path(state, id)] { if std.sys.Fs.exists(path)? { std.sys.Fs.remove_tree(path)? } }
+}
+
 /// The project a command means: `wanted` by folder name or id, else the only one in the
 /// worktree at `root`. Never a guess between several.
 pub fn choose(state: str, root: Option<str>, wanted: Option<str>) -> Project needs { std.sys.Fs } fails { Problem, std.sys.IoError, std.Malformed } {

@@ -127,11 +127,54 @@ NSView *message_view(NSString *symbol, NSString *title, NSString *text, NSString
     else [super keyDown:e];
 }
 
+- (NSMenu *)menuForEvent:(NSEvent *)e {
+    NSInteger row = [self rowAtPoint:[self convertPoint:e.locationInWindow fromView:nil]];
+    return row >= 0 && self.menuForRow ? self.menuForRow(row) : nil;
+}
+
 - (void)resetCursorRects {
     [super resetCursorRects];
     point_at_rows(self);
 }
 @end
+
+@interface EaselProjectMenu : NSObject
+@end
+
+@implementation EaselProjectMenu
+- (void)open:(NSMenuItem *)i { post([@"open " stringByAppendingString:i.representedObject]); }
+- (void)reveal:(NSMenuItem *)i { post([@"reveal " stringByAppendingString:i.representedObject]); }
+
+- (void)remove:(NSMenuItem *)i {
+    NSString *ident = i.representedObject;
+    NSAlert *ask = [NSAlert new];
+    ask.messageText = [NSString stringWithFormat:@"Remove “%@”?", project_of(ident).title];
+    ask.informativeText = @"Its designs go to the Trash. Your app’s own code is not touched.";
+    [ask addButtonWithTitle:@"Move to Trash"].hasDestructiveAction = YES;
+    [ask addButtonWithTitle:@"Cancel"];
+    [ask beginSheetModalForWindow:NSApp.mainWindow ?: NSApp.windows.firstObject completionHandler:^(NSModalResponse answer) {
+        if (answer == NSAlertFirstButtonReturn) post([@"remove " stringByAppendingString:ident]);
+    }];
+}
+@end
+
+NSMenu *project_menu(NSString *ident) {
+    static EaselProjectMenu *does;
+    does = does ?: [EaselProjectMenu new];
+    if (!project_of(ident)) return nil;
+    NSMenu *menu = [NSMenu new];
+    void (^add)(NSString *, NSString *, SEL) = ^(NSString *title, NSString *symbol, SEL action) {
+        NSMenuItem *i = [menu addItemWithTitle:title action:action keyEquivalent:@""];
+        i.target = does;
+        i.representedObject = ident;
+        i.image = [NSImage imageWithSystemSymbolName:symbol accessibilityDescription:nil];
+    };
+    add(@"Open", @"rectangle.on.rectangle", @selector(open:));
+    add(@"Show in Finder", @"folder", @selector(reveal:));
+    [menu addItem:NSMenuItem.separatorItem];
+    add(@"Remove…", @"trash", @selector(remove:));
+    return menu;
+}
 
 void point_at_rows(NSTableView *list) {
     NSRange rows = [list rowsInRect:list.visibleRect];
