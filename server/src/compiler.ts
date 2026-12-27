@@ -9,7 +9,7 @@ import { transform } from "oxc-transform";
 import type { Adapter } from "./adapter.ts";
 import { Barrels } from "./barrels.ts";
 import { writeOutGlobs } from "./glob.ts";
-import { isPackage, readClause } from "./imports.ts";
+import { isPackage, readClause, readImports } from "./imports.ts";
 import { Libraries } from "./libraries.ts";
 import { HOME } from "./paths.ts";
 import { UserError } from "./projects.ts";
@@ -243,6 +243,50 @@ export class Compiler {
         return error instanceof Error ? error.message.replaceAll(`${this.#root}/`, "") : String(error);
       }
       queue.push(...(this.#modules.get(file)?.imports ?? []));
+    }
+    return this.#missing([...seen]);
+  }
+
+  /** The first import of something its file or package does not export. A browser says that such a thing is there, but not where. */
+  async #missing(files: string[]): Promise<string | null> {
+    const codes = new Map<string, Promise<string | null>>();
+    const read = (address: string) => {
+      let code = codes.get(address);
+      if (!code) codes.set(address, (code = address.startsWith(`${this.base}lib/`) ? Libraries.read(this.base, this.standIns, address.slice(this.base.length + 4)) : address.startsWith(`${this.base}f/`) ? this.script(address.slice(this.base.length + 1).replace(/\?t=\d+$/, "")) : Promise.resolve(null)));
+      return code;
+    };
+    /** Null when it cannot be told. */
+    const namesAt = async (address: string, seen = new Set<string>()): Promise<Set<string> | null> => {
+      const code = await read(address);
+      if (code === null || seen.has(address)) return code === null ? null : new Set();
+      seen.add(address);
+      const names = new Set<string>();
+      for (const each of parse(code)[1]) {
+        if (each.type !== "reexport-all") { names.add(each.name); continue; }
+        const more = await namesAt(new URL(each.from, `http://x${address}`).pathname, seen);
+        if (!more) return null;
+        for (const name of more) if (name !== "default") names.add(name);
+      }
+      return names;
+    };
+    await init();
+    for (const file of files.filter((each) => SCRIPT.test(each))) {
+      const code = await this.script(file);
+      const source = await readFile(file, "utf8");
+      for (const { type, specifier, importStart, start } of parse(code)[0]) {
+        if (type !== "static" || typeof specifier !== "string" || !specifier.startsWith(this.base)) continue;
+        const { names } = readClause(code.slice(importStart, start - 1).replace(/^(import|export)\s*/, "").replace(/\s*from\s*$/, ""));
+        const known = names.length > 0 ? await namesAt(specifier) : null;
+        const lacking = known && names.find((name) => !known.has(name));
+        if (!known || !lacking) continue;
+        const [, inside = specifier] = specifier.match(/\/f(\/[^?]*)/) ?? [];
+        // As it is written in the file, which says more than an address.
+        const written = readImports(source).find(({ from, names: wanted }) => wanted.includes(lacking) && (path.basename(inside).startsWith(path.basename(from).replace(/\.\w+$/, "")) || specifier.includes(`/${from.replace(/[^\w]+/g, "_")}.js`)))?.from;
+        const target = specifier.includes("/lib/") ? `the package ${written ?? path.basename(specifier, ".js")}` : path.relative(this.#root, inside);
+        const line = written ? source.slice(0, source.search(new RegExp(`["']${written.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}["']`))).split("\n").length : null;
+        const has = [...known].slice(0, 12).join(", ");
+        return `${path.relative(this.#root, file)}${line ? `:${line}` : ""}\nImports ${lacking === "default" ? "a default export" : `"${lacking}"`} from ${target}, which ${lacking === "default" ? "has none" : "does not export it"}.${has ? ` It exports ${has}` : ""}`;
+      }
     }
     return null;
   }
