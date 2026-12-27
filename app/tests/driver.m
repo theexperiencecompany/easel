@@ -190,6 +190,86 @@ static void shot(NSString *path) {
     CGImageRelease(cg);
 }
 
+enum { kLine = 120 };
+typedef struct { double left, right, top, bottom; } Found;
+
+// Where a magenta mark in a live design is, which the page draws, and the blue ring around the design, which the canvas draws.
+static bool look(uint32_t number, Found of[2]) {
+    CaptureFn capture = (CaptureFn)dlsym(RTLD_DEFAULT, "CGWindowListCreateImage");
+    CGImageRef cg = capture(CGRectNull, kCGWindowListOptionIncludingWindow, number, kCGWindowImageBoundsIgnoreFraming | kCGWindowImageBestResolution);
+    if (!cg) return false;
+    const size_t w = CGImageGetWidth(cg), h = CGImageGetHeight(cg);
+    uint8_t *px = malloc(w * h * 4);
+    CGColorSpaceRef space = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+    CGContextRef c = CGBitmapContextCreate(px, w, h, 8, w * 4, space, (CGBitmapInfo)kCGImageAlphaNoneSkipLast);
+    CGContextDrawImage(c, CGRectMake(0, 0, w, h), cg);
+    // Only long straight lines count: a design may have a blue dot of its own.
+    int *across[2] = {calloc(w, sizeof(int)), calloc(w, sizeof(int))}, *down[2] = {calloc(h, sizeof(int)), calloc(h, sizeof(int))};
+    for (size_t r = 0; r < h; r++) for (size_t q = 0; q < w; q++) {
+        const uint8_t *p = px + (r * w + q) * 4;
+        const int which = p[0] > 220 && p[1] < 60 && p[2] > 220 ? 0 : p[0] < 40 && abs(p[1] - 132) < 14 && p[2] > 235 ? 1 : -1;
+        if (which < 0) continue;
+        across[which][q]++;
+        down[which][r]++;
+    }
+    for (int which = 0; which < 2; which++) {
+        of[which] = (Found){1e9, -1, 1e9, -1};
+        for (size_t q = 0; q < w; q++) if (across[which][q] > kLine) { of[which].left = MIN(of[which].left, q); of[which].right = MAX(of[which].right, q); }
+        for (size_t r = 0; r < h; r++) if (down[which][r] > kLine) { of[which].top = MIN(of[which].top, r); of[which].bottom = MAX(of[which].bottom, r); }
+        free(across[which]);
+        free(down[which]);
+    }
+    CGContextRelease(c); CGColorSpaceRelease(space); CGImageRelease(cg); free(px);
+    return of[0].right > 0 && of[0].bottom > 0 && of[1].right > 0 && of[1].bottom > 0;
+}
+
+// How far the two are apart along one side, against how far they are at rest. A design that is late covers an edge of its ring, so the edge
+// that can be seen counts: `low` is on the near side of the mark or it is not that edge.
+static double off_by(double markLow, double markHigh, double low, double high, double restLow, double restHigh) {
+    if (low < markLow) return (markLow - low) - restLow;
+    return restHigh - (high - markHigh);
+}
+
+// Two fingers go round, and all the while the window is looked at.
+static void circle(double x, double y, double seconds, double speed) {
+    static dispatch_source_t timer;
+    __block int i = 0;
+    __block bool moving = true;
+    const int most = (int)(seconds * 120);
+    const uint32_t number = (uint32_t)window().windowNumber;
+    const double scale = window().backingScaleFactor;
+    Found rest[2];
+    if (!look(number, rest)) { fprintf(stderr, "circle: no mark or no ring\n"); return; }
+    const double l = rest[0].left - rest[1].left, r = rest[1].right - rest[0].right, t = rest[0].top - rest[1].top, b = rest[1].bottom - rest[0].bottom;
+    timer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, DISPATCH_TIMER_STRICT, dispatch_get_main_queue());
+    dispatch_source_set_timer(timer, DISPATCH_TIME_NOW, NSEC_PER_SEC / 120, 0);
+    dispatch_source_set_event_handler(timer, ^{
+        if (i > most) { moving = false; return dispatch_source_cancel(timer); }
+        const double turn = i / 120.0 * 2 * M_PI;
+        CGEventRef cg = CGEventCreateScrollWheelEvent(NULL, kCGScrollEventUnitPixel, 2, (int)lround(sin(turn) * speed), (int)lround(cos(turn) * speed));
+        CGEventSetIntegerValueField(cg, kCGScrollWheelEventIsContinuous, 1);
+        CGEventSetIntegerValueField(cg, kCGScrollWheelEventScrollPhase, i == 0 ? 1 : i == most ? 4 : 2);
+        post_cg(cg, x, y);
+        i++;
+    });
+    dispatch_resume(timer);
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        int seen = 0, apart = 0;
+        double worst = 0, sum = 0;
+        usleep(150000);
+        while (moving) @autoreleasepool {
+            Found of[2];
+            if (!look(number, of)) continue;
+            const double dx = off_by(of[0].left, of[0].right, of[1].left, of[1].right, l, r) / scale, dy = off_by(of[0].top, of[0].bottom, of[1].top, of[1].bottom, t, b) / scale, off = hypot(dx, dy);
+            seen++;
+            sum += off;
+            worst = MAX(worst, off);
+            if (off > 1) apart++;
+        }
+        fprintf(stderr, "circle %.0f: %d pictures, apart in %d, %.1f points on average, %.1f at most\n", speed, seen, apart, seen ? sum / seen : 0, worst);
+    });
+}
+
 // Milliseconds since the process was started.
 static double age(void) {
     struct kinfo_proc p;
@@ -247,6 +327,8 @@ static void run(NSString *line) {
         wheel(x, y, 0, 1);
         for (int i = 0; i < 5; i++) wheel(x, y, arg(3).intValue / 5, 2);
         wheel(x, y, 0, 4);
+    } else if ([what isEqual:@"circle"]) {
+        circle(x, y, arg(3).doubleValue, arg(4).doubleValue ?: 8);
     } else if ([what isEqual:@"notch"]) {
         // A mouse wheel, one notch.
         CGEventRef cg = CGEventCreateScrollWheelEvent(NULL, kCGScrollEventUnitLine, 1, arg(3).intValue);

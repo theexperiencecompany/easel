@@ -24,6 +24,7 @@ body { overflow: hidden; overscroll-behavior: none; }
 .world iframe.light { background: #ffffff; }
 
 .empty { display: grid; place-content: center; height: 100vh; margin: 0; padding: 32px; color: var(--quiet); text-align: center; white-space: pre-wrap; }
+[data-moving] .status { opacity: 0; }
 .status { position: fixed; top: calc(var(--covered-top) + 16px); left: calc(50% + var(--covered-left) / 2); max-width: 60ch; transform: translateX(-50%); pointer-events: none; }
 .status span { display: block; padding: 8px 14px; border-radius: 18px; background: var(--chip); box-shadow: 0 4px 20px rgb(0 0 0 / 0.16); }
 

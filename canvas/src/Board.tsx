@@ -71,7 +71,10 @@ export function Board({ canvas, dataVersion }: { canvas: Canvas; dataVersion: nu
   }, [camera, placed, round, canvas.id]);
 
   useEffect(() => {
-    window.easelRested = setCamera;
+    // What stands still in the window would go along with the canvas, so it hides until that has stopped.
+    const moving = (is: boolean) => { for (const root of [document.documentElement, ...document.querySelectorAll("agentation-toolbar")]) root.toggleAttribute("data-moving", is); };
+    window.easelLeaves = () => moving(true);
+    window.easelRested = (at) => { moving(false); setCamera(at); };
     window.easelPicked = (name) => {
       setFocused(name);
       if (!name || window.easelPicturesOnly) return;
@@ -131,9 +134,9 @@ export function Board({ canvas, dataVersion }: { canvas: Canvas; dataVersion: nu
       box.current.style.visibility = at.x > innerWidth || at.y > innerHeight || at.x + at.width < 0 || at.y + at.height < 0 ? "hidden" : "";
     }
     const report = () => {
-      const { boxes, isOn } = agentation();
+      const { boxes, marks, isOn } = agentation();
       const own = box.current?.style.visibility === "hidden" ? undefined : box.current?.getBoundingClientRect();
-      claim(running.flatMap((name) => placed.frames.get(name) ?? []), [...boxes, ...(own ? [own] : [])], isOn);
+      claim(running.flatMap((name) => placed.frames.get(name) ?? []), [...boxes, ...(own ? [own] : [])], isOn, running.length > 0 || own !== undefined || marks || isOn);
     };
     report();
     // Agentation moves its markers when the page scrolls, and to it this is a scroll.

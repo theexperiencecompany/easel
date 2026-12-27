@@ -1,6 +1,7 @@
 // The view of the canvas. Fingers move it and a thread of its own draws it, in the display's rhythm.
 #import "canvas.h"
 #import <QuartzCore/QuartzCore.h>
+#import <IOSurface/IOSurface.h>
 #include <mach/mach.h>
 #include <mach/mach_time.h>
 #include <pthread.h>
@@ -16,7 +17,7 @@ static const double kGlide = 0.070, kGlideLeast = 0.15, kGlideFresh = 0.050, kGl
 static const double kNotch = 0.045;   // A mouse wheel moves in notches. Each is walked over about this long, or the canvas jumps.
 static const double kFlight = 0.38;   // Going somewhere by name takes this long.
 static const double kRest = 0.110;
-enum { kReports = 32 };
+enum { kReports = 32, kUntilShown = 3, kSheets = 3 };
 
 typedef struct { double at, x, y, zoom; } Report;
 
@@ -26,6 +27,17 @@ static Camera zoom_at(Camera c, CGPoint p, double factor) {
     return (Camera){p.x - (p.x - c.x) * change, p.y - (p.y - c.y) * change, zoom};
 }
 static bool same(Camera a, Camera b) { return a.x == b.x && a.y == b.y && a.zoom == b.zoom; }
+
+// A picture of the canvas that Core Animation shows like any other.
+@interface Sheet : NSObject {
+    @public
+    IOSurfaceRef surface;
+    id<MTLTexture> texture;
+}
+@end
+@implementation Sheet
+- (void)dealloc { if (surface) CFRelease(surface); }
+@end
 
 @interface EaselSurface () <CAMetalDisplayLinkDelegate>
 @end
@@ -53,6 +65,9 @@ static bool same(Camera a, Camera b) { return a.x == b.x && a.y == b.y && a.zoom
     // The drawing thread's own.
     EaselDrawing *_drawing;
     CAMetalDisplayLink *_link;
+    CALayer *_layer, *_over;  // The view's own. Only the main thread may ask the view for it.
+    NSMutableArray<Sheet *> *_sheets;
+    int _after;  // Frames drawn the plain way since the last one that went with the page.
     CFRunLoopRef _loop;
     uint64_t _frame;
     double _movedAt;
@@ -73,6 +88,14 @@ static bool same(Camera a, Camera b) { return a.x == b.x && a.y == b.y && a.zoom
     self.wantsLayer = YES;
     self.layerContentsRedrawPolicy = NSViewLayerContentsRedrawNever;
     CAMetalLayer *m = (CAMetalLayer *)self.layer;
+    _layer = m;
+    _over = [CALayer layer];
+    _over.hidden = YES;
+    _over.actions = @{@"contents" : NSNull.null, @"bounds" : NSNull.null, @"position" : NSNull.null, @"hidden" : NSNull.null, @"contentsScale" : NSNull.null};
+    _after = kUntilShown;
+    _over.anchorPoint = CGPointZero;
+    [m addSublayer:_over];
+    _sheets = [NSMutableArray new];
     m.device = chip();
     m.pixelFormat = MTLPixelFormatBGRA8Unorm;
     m.framebufferOnly = YES;
@@ -117,6 +140,8 @@ static bool same(Camera a, Camera b) { return a.x == b.x && a.y == b.y && a.zoom
     CAMetalLayer *m = (CAMetalLayer *)self.layer;
     m.contentsScale = scale;
     m.drawableSize = size;
+    _over.bounds = m.bounds;
+    _over.contentsScale = scale;
     [self wake];
 }
 
@@ -217,7 +242,7 @@ static NSString *remembered(NSString *ident) { return [@"camera/" stringByAppend
     CATransform3D t = CATransform3DMakeAffineTransform(CGAffineTransformMake(by, 0, 0, by, x + (by - 1) * s.width / 2, y + (by - 1) * s.height / 2));
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
-    glass.sublayerTransform = same(from, to) ? CATransform3DIdentity : t;
+    glass.sublayerTransform = same(from, to) || !self.slides ? CATransform3DIdentity : t;
     [CATransaction commit];
 }
 
@@ -415,11 +440,36 @@ static Report between(Report a, Report b, double at) {
     return moves || !same(before, _camera);
 }
 
+- (Sheet *)freeSheet:(CGSize)size {
+    if (_sheets.count && (_sheets[0]->texture.width != size.width || _sheets[0]->texture.height != size.height)) [_sheets removeAllObjects];
+    for (NSUInteger i = 0; i < _sheets.count; i++) {
+        Sheet *next = _sheets[i];
+        if (IOSurfaceIsInUse(next->surface) && !(i == 0 && _sheets.count == kSheets)) continue;
+        // To the back, so the one shown longest ago comes first.
+        [_sheets removeObjectAtIndex:i];
+        [_sheets addObject:next];
+        return next;
+    }
+    Sheet *s = [Sheet new];
+    s->surface = IOSurfaceCreate((__bridge CFDictionaryRef)@{(id)kIOSurfaceWidth : @(size.width), (id)kIOSurfaceHeight : @(size.height), (id)kIOSurfaceBytesPerElement : @4, (id)kIOSurfacePixelFormat : @((uint32_t)'BGRA')});
+    CGColorSpaceRef space = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+    CFTypeRef list = CGColorSpaceCopyPropertyList(space);
+    IOSurfaceSetValue(s->surface, kIOSurfaceColorSpace, list);
+    CFRelease(list);
+    CGColorSpaceRelease(space);
+    MTLTextureDescriptor *d = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm width:(NSUInteger)size.width height:(NSUInteger)size.height mipmapped:NO];
+    d.usage = MTLTextureUsageRenderTarget;
+    s->texture = [chip() newTextureWithDescriptor:d iosurface:s->surface plane:0];
+    [_sheets addObject:s];
+    return s;
+}
+
 - (void)metalDisplayLink:(CAMetalDisplayLink *)link needsUpdate:(CAMetalDisplayLinkUpdate *)update {
     const double at = update.targetPresentationTimestamp, began = CACurrentMediaTime();
     id<CAMetalDrawable> drawable = update.drawable;
     os_unfair_lock_lock(&_lock);
     const bool moves = [self step:at];
+    const bool leaves = moves && _rested;
     if (moves) { _movedAt = at; _rested = false; }
     const bool moving = at - _movedAt < kRest;
     const Camera camera = _camera, page = _page;
@@ -438,11 +488,34 @@ static Report between(Report a, Report b, double at) {
 
     if (!scene || !drawing) { link.paused = YES; return; }
     id<MTLCommandBuffer> commands = [chip_queue() commandBuffer];
-    const bool more = [drawing draw:scene camera:camera look:look into:drawable.texture with:commands];
-    if (moves) [self watch:drawable commands:commands follows:_askedAt != 0];
-    [commands presentDrawable:drawable];
-    [commands commit];
-    if (moves) [self moveGlassFrom:page to:camera];
+    // The canvas and the page over it get to the screen by different ways, and a design in use would trail two frames behind its place.
+    // So then the canvas is a picture that goes in one transaction with where the page is. Back only at rest, where the change cannot be seen.
+    const bool together = self.slides || (_after < kUntilShown && moving);
+    if (together) _after = 0;
+    else if (_after < kUntilShown) _after++;
+    Sheet *sheet = together ? [self freeSheet:look.size] : nil;
+    const bool more = [drawing draw:scene camera:camera look:look into:sheet ? sheet->texture : drawable.texture with:commands];
+    if (moves) [self watch:sheet ? nil : drawable commands:commands follows:_askedAt != 0];
+    if (sheet) {
+        [commands commit];
+        [commands waitUntilCompleted];
+        [CATransaction begin];
+        [CATransaction setDisableActions:YES];
+        _over.contents = (__bridge id)sheet->surface;
+        _over.hidden = NO;
+        if (moves) [self moveGlassFrom:page to:camera];
+        [CATransaction commit];
+    } else {
+        [commands presentDrawable:drawable];
+        [commands commit];
+        // The layer below has the same picture by now.
+        if (_after == kUntilShown && _sheets.count) {
+            _over.hidden = YES;
+            _over.contents = nil;
+            [_sheets removeAllObjects];
+        }
+    }
+    if (leaves && self.slides) dispatch_async(dispatch_get_main_queue(), ^{ [self.owner leaves]; });
     os_unfair_lock_lock(&_lock);
     if (moves) {
         if (_askedAt) _asked = MAX(_asked, began - _askedAt);
@@ -453,7 +526,7 @@ static Report between(Report a, Report b, double at) {
     os_unfair_lock_unlock(&_lock);
     if (rests) dispatch_async(dispatch_get_main_queue(), ^{ [self restAt:camera]; });
     // Asleep until something happens. The last picture stays.
-    if (!moving && !dirty && !more && !rests) link.paused = YES;
+    if (!moving && !dirty && !more && !rests && (together || _after == kUntilShown)) link.paused = YES;
 }
 
 - (void)restAt:(Camera)camera {

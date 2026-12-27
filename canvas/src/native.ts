@@ -8,7 +8,7 @@ type Message =
   | { type: "size"; width: number; height: number; scale: 1 | 2 }
   | { type: "restart" }
   | ({ type: "scene" } & Told)
-  | { type: "claim"; designs: number[][]; boxes: number[][]; all: boolean }
+  | { type: "claim"; designs: number[][]; boxes: number[][]; all: boolean; slides: boolean }
   | { type: "scrolls"; on: boolean };
 
 declare global {
@@ -18,6 +18,8 @@ declare global {
     /** The canvas came to rest here. */
     easelRested?: (camera: Camera) => void;
     /** A design was clicked, or the canvas beside them. */
+    /** The canvas begins to move, and takes the page along. */
+    easelLeaves?: () => void;
     easelPicked?: (name: string | null) => void;
     /** Designs stay pictures, whatever is clicked. */
     easelPicturesOnly?: boolean;

@@ -111,6 +111,7 @@ typedef struct { double fps, worst; int late, frames; double asked, made, chip; 
 
 @protocol EaselSurfaceOwner
 - (void)moved;                                     // The person moves it right now.
+- (void)leaves;                                    // The canvas begins to move, and the page with it.
 - (void)rested:(Camera)camera;                     // The canvas stopped here.
 - (void)picked:(NSString *)name;                   // A design was clicked, or nil: the canvas beside them.
 - (void)measured:(Smoothness)how;                  // How the last movement was, as it really was on screen.
@@ -119,6 +120,7 @@ typedef struct { double fps, worst; int late, frames; double asked, made, chip; 
 @interface EaselSurface : NSView
 @property (nonatomic, weak) id<EaselSurfaceOwner> owner;
 @property (nonatomic) CALayer *glass;              // Moves with the canvas until the page has caught up.
+@property (nonatomic) bool slides;                 // The page has something that belongs to a place on the canvas.
 @property (nonatomic, readonly) Camera camera;
 @property (nonatomic) NSEdgeInsets covered;        // What lies over it: the sidebar and the toolbar.
 @property (nonatomic, readonly) EaselScene *scene;

@@ -390,6 +390,7 @@ static NSArray<NSValue *> *rects_of(NSArray *told) {
     self.ident = ident;
     [self loadViewIfNeeded];
     self.glass.designs = self.glass.boxes = @[];
+    self.surface.slides = false;
     self.glass.all = NO;
     if (self.web) return [self.web show:ident path:path];
     self.web = [[EaselPage alloc] initWithPath:path sleeps:YES];
@@ -418,10 +419,13 @@ static NSArray<NSValue *> *rects_of(NSArray *told) {
         self.glass.designs = rects_of(m[@"designs"]);
         self.glass.boxes = rects_of(m[@"boxes"]);
         self.glass.all = [m[@"all"] boolValue];
+        self.surface.slides = [m[@"slides"] boolValue];
     } else if ([type isEqual:@"scrolls"]) ((EaselWebView *)self.web.view).scrolls = [m[@"on"] boolValue];
 }
 
 // ---- what the person did
+
+- (void)leaves { [self.web.view evaluateJavaScript:@"window.easelLeaves?.()" completionHandler:nil]; }
 
 - (void)rested:(Camera)c {
     WKWebView *page = self.web.view;
@@ -441,8 +445,9 @@ static NSArray<NSValue *> *rects_of(NSArray *told) {
 }
 
 - (void)measured:(Smoothness)how {
-    note([NSString stringWithFormat:@"%@ on %@: %.0f pictures a second on screen, slowest %.0f ms, %d of %d late. At most %.1f ms until the next was asked for, %.1f ms to make it, %.1f ms on the chip",
-        self.ident, self.view.window.screen.localizedName, how.fps, how.worst, how.late, how.frames, how.asked, how.made, how.chip]);
+    // With a design in use nobody tells when a picture was on screen.
+    NSString *shown = how.fps ? [NSString stringWithFormat:@"%.0f pictures a second on screen, slowest %.0f ms, %d of %d late", how.fps, how.worst, how.late, how.frames] : [NSString stringWithFormat:@"%d pictures with the page", how.frames];
+    note([NSString stringWithFormat:@"%@ on %@: %@. At most %.1f ms until the next was asked for, %.1f ms to make it, %.1f ms on the chip", self.ident, self.view.window.screen.localizedName, shown, how.asked, how.made, how.chip]);
 }
 
 - (void)zoomBy:(double)factor { [self.surface zoomBy:factor]; }

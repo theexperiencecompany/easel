@@ -29,7 +29,7 @@ export function tell(canvas: Canvas, placed: Placed, focused: string | null, lab
 export const showScene = (told: Told) => send({ type: "scene", ...told });
 
 /** Where this page lies over the canvas and wants the mouse: `designs` on the canvas, `boxes` on the page. `all` while the person points at things to comment on. */
-export const claim = (designs: Rect[], boxes: Rect[], all: boolean) => send({ type: "claim", designs: designs.map(corners), boxes: boxes.map(corners), all });
+export const claim = (designs: Rect[], boxes: Rect[], all: boolean, slides: boolean) => send({ type: "claim", designs: designs.map(corners), boxes: boxes.map(corners), all, slides });
 
 /** Whether the design under the pointer scrolls itself right now. Everything else moves the canvas. */
 export const scrolls = (on: boolean) => send({ type: "scrolls", on });
@@ -40,7 +40,11 @@ export const onScreen = (rect: Rect, camera: Camera): Rect => ({
 
 /** Its dot pulses for as long as an agent could listen, and that alone keeps a page that shows nothing new painting. */
 const pulseOnce = new CSSStyleSheet();
-pulseOnce.replaceSync("* { animation-iteration-count: 1 !important }");
+pulseOnce.replaceSync(`
+  * { animation-iteration-count: 1 !important }
+  [class*="toolbarContainer"] { transition: opacity 0.12s }
+  :host([data-moving]) [class*="toolbarContainer"] { opacity: 0 !important }
+`);
 
 export function agentationRoots(): ShadowRoot[] {
   const roots = [...document.querySelectorAll("agentation-toolbar")].flatMap(({ shadowRoot }) => shadowRoot ?? []);
@@ -48,12 +52,13 @@ export function agentationRoots(): ShadowRoot[] {
   return roots;
 }
 
-/** Agentation's own parts on the page, and whether it is on. It says so only by how its button looks. */
-export function agentation(): { boxes: Rect[]; isOn: boolean } {
+/** Agentation's own parts on the page, whether one of them marks a place on the canvas, and whether it is on. It says so only by how its button looks. */
+export function agentation(): { boxes: Rect[]; marks: boolean; isOn: boolean } {
   const hosts = [...document.querySelectorAll<HTMLElement>("agentation-toolbar, [data-agentation-root]")];
   const roots: ParentNode[] = [document, ...hosts.map(({ shadowRoot }) => shadowRoot).filter((root) => root !== null)];
   const parts = roots.flatMap((root) => [...root.querySelectorAll<HTMLElement>('[class*="toolbarContainer"], [data-annotation-popup], [data-annotation-marker], [data-agentation-settings-panel]')]);
   const bar = parts.find(({ className }) => String(className).includes("toolbarContainer"));
   const boxes = parts.map((part) => part.getBoundingClientRect()).filter(({ width }) => width > 0).map(({ x, y, width, height }) => ({ x, y, width, height }));
-  return { boxes, isOn: bar !== undefined && !String(bar.className).includes("collapsed") };
+  const marks = parts.some((part) => part.matches("[data-annotation-popup], [data-annotation-marker]"));
+  return { boxes, marks, isOn: bar !== undefined && !String(bar.className).includes("collapsed") };
 }
