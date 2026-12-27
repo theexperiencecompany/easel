@@ -282,7 +282,10 @@ class Person:
         v, _ = until("(document.querySelector('.status')?.innerText??'').includes('Click the design to compare')", 2)
         if not v: bad('asking for a comparison said nothing'); return 'compare'
         other = rnd.choice([f for f in FRAMES if f != self.chosen]); there = self.where(other); s = self.spot(other)
-        if not s: self.escape(); return 'compare, given up'
+        if not s or rnd.random() < .2:
+            self.escape()
+            if 'Click the design to compare' in (js("document.querySelector('.status')?.innerText") or ''): bad(f'Escape did not end the comparison {dump()}')
+            return 'compare, given up'
         send(f'click {s[0]:.0f} {s[1]:.0f}'); v, ms = until("document.querySelectorAll('.compare iframe').length===2", 4)
         if not v:
             if (self.where(other) or [0])[:2] == there[:2]: bad(f'{self.chosen} and {other} were not put beside each other {dump()}')

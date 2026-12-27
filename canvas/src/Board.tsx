@@ -95,6 +95,16 @@ export function Board({ canvas, dataVersion, agent, thread, onThread, onRewrite,
     setPair([one, name]);
     return true;
   });
+  useEffect(() => {
+    if (first === null) return;
+    const press = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      event.stopPropagation();
+      setFirst(null);
+    };
+    addEventListener("keydown", press, true);
+    return () => removeEventListener("keydown", press, true);
+  }, [first]);
   const closePair = useCallback(() => setPair(null), []);
 
   // Tells the app what is on the canvas. At once when the person did something, else gathered.
@@ -285,7 +295,7 @@ export function Board({ canvas, dataVersion, agent, thread, onThread, onRewrite,
   }, []);
 
   const beside = focused ? canvas.sections.find(({ columns }) => columns.some((column) => column.includes(focused)))?.columns.flat() ?? [] : [];
-  const status = <Status canvas={canvas} agent={agent} note={first ? "Click the design to compare it with" : note} onGo={onGo} news={news} onNext={goToNews} onSeen={() => see(news)} />;
+  const status = <Status canvas={canvas} agent={agent} note={first ? "Click the design to compare it with, or press Esc" : note} onGo={onGo} news={news} onNext={goToNews} onSeen={() => see(news)} />;
   if (placed.frames.size === 0) return <>{status}<p className="empty">Nothing here yet. Designs appear as the agent adds them.</p></>;
   if (pair) {
     const pickIn = (name: string) => {
@@ -323,7 +333,7 @@ export function Board({ canvas, dataVersion, agent, thread, onThread, onRewrite,
       </div>
       {/* The app watches this one move, which it does in the very frame the page shows itself in the new place. */}
       <i className="turn" style={{ transform: `translateX(${camera?.turn ?? 0}px)` }} />
-      {focused && placed.frames.has(focused) && <CommentBox key={focused} project={canvas.id} frame={focused} label={frames[focused]?.label ?? focused} comments={canvas.comments} agent={agent} thread={thread} onThread={onThread} box={box} isOpen={isOpen} onOpen={openBox} onRewrite={onRewrite} onClose={() => setFocused(null)} hasOthers={beside.length > 1} onCompare={() => setFirst(focused)} />}
+      {focused && placed.frames.has(focused) && <CommentBox key={focused} project={canvas.id} frame={focused} label={frames[focused]?.label ?? focused} comments={canvas.comments} agent={agent} thread={thread} onThread={onThread} box={box} isOpen={isOpen} onOpen={openBox} onRewrite={onRewrite} onClose={() => setFocused(null)} hasOthers={beside.length > 1} onCompare={() => setFirst(first === null ? focused : null)} />}
     </>
   );
 }
