@@ -18,6 +18,8 @@ static const NSTimeInterval kAskEvery = 2, kRenderPatience = 6, kCanvasPatience 
 // at while it works, and the most it may have.
 static const NSTimeInterval kWeighEvery = 0.25;
 static const double kMostMegabytes = 900;
+static const NSTimeInterval kSlimAfter = 15;  // The canvas page with no design in use starts over after this long,
+static const double kSlimFrom = 140;          // when it holds more megabytes than this. New it has about 60.
 static const NSSize kRenderSize = {1440, 900};
 static const CGFloat kShotScale = 2;  // Unless the page asks for less.
 // Pictures wait while the person moves the canvas, which halves its frames otherwise: until it has
@@ -358,7 +360,7 @@ NSString *const kPicturesOnly = @"picturesOnly";
 @property (nonatomic) EaselPictures *pictures;
 @property (nonatomic) EaselPage *web;
 @property (nonatomic) NSView *message;
-@property (nonatomic) NSUInteger visits, turn, shown;  // `turn` counts the places the page was sent to, `shown` is the last it is at.
+@property (nonatomic) NSUInteger claims, visits, turn, shown;  // `turn` counts the places the page was sent to, `shown` is the last it is at.
 @property (nonatomic) Camera turned;
 @property (nonatomic) CALayer *marker;
 @end
@@ -444,7 +446,14 @@ static NSArray<NSValue *> *rects_of(NSArray *told) {
         self.glass.designs = rects_of(m[@"designs"]);
         self.glass.boxes = rects_of(m[@"boxes"]);
         self.glass.all = [m[@"all"] boolValue];
-        self.surface.slides = [m[@"slides"] boolValue];
+        const bool slides = [m[@"slides"] boolValue];
+        if (slides != self.surface.slides) {
+            self.surface.slides = slides;
+            // It draws another way now, and lets go of what it had for the first.
+            [self.surface wake];
+        }
+        const NSUInteger now = ++self.claims;
+        if (!slides) later(kSlimAfter, ^{ if (now == self.claims) [self slim]; });
     } else if ([type isEqual:@"scrolls"]) {
         NSArray *r = m[@"room"];
         ((EaselWebView *)self.web.view).room = NSEdgeInsetsMake([r[0] doubleValue], [r[1] doubleValue], [r[2] doubleValue], [r[3] doubleValue]);
@@ -452,6 +461,17 @@ static NSArray<NSValue *> *rects_of(NSArray *told) {
 }
 
 // ---- what the person did
+
+// The designs that were used are gone, but WebKit keeps what they took. A new page has nothing to show either, so nobody sees the change.
+- (void)slim {
+    if (!self.web.loaded || self.surface.slides) return;
+    const NSUInteger now = self.claims;
+    if (CACurrentMediaTime() - g_moved < kSlimAfter) return later(kSlimAfter, ^{ if (now == self.claims) [self slim]; });
+    const double megabytes = megabytes_of(self.web.view);
+    if (megabytes < kSlimFrom) return;
+    note([NSString stringWithFormat:@"%@ holds %.0f MB with no design in use, and starts over", self.ident, megabytes]);
+    [self.web startOver];
+}
 
 - (void)leaves { [self.web.view evaluateJavaScript:@"window.easelLeaves?.()" completionHandler:nil]; }
 

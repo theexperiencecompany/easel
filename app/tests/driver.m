@@ -197,10 +197,11 @@ enum { kLine = 50 };
 typedef struct { double left, right, top, bottom; } Found;
 
 // Where a magenta mark in a live design is, which the page draws, and the blue ring around the design, which the canvas draws.
+static size_t g_hidden;  // How much of the left the sidebar covers. It has blue of its own.
 static bool find(const uint8_t *px, size_t w, size_t h, Found of[2]) {
     // Only long straight lines count: a design may have a blue dot of its own.
     int *across[2] = {calloc(w, sizeof(int)), calloc(w, sizeof(int))}, *down[2] = {calloc(h, sizeof(int)), calloc(h, sizeof(int))};
-    for (size_t r = 0; r < h; r++) for (size_t q = 0; q < w; q++) {
+    for (size_t r = 0; r < h; r++) for (size_t q = g_hidden; q < w; q++) {
         const uint8_t *p = px + (r * w + q) * 4;
         const int which = p[0] > 200 && p[1] < 70 && p[2] > 200 ? 0 : p[2] - p[0] > 36 && p[0] < 90 && (p[2] - p[0]) * 4 > (p[1] - p[0]) * 7 && (p[2] - p[0]) * 4 < (p[1] - p[0]) * 10 ? 1 : -1;
         if (which < 0) continue;
@@ -211,7 +212,7 @@ static bool find(const uint8_t *px, size_t w, size_t h, Found of[2]) {
         of[which] = (Found){1e9, -1, 1e9, -1};
         for (size_t q = 0; q < w; q++) if (across[which][q] > kLine) { of[which].left = MIN(of[which].left, q); of[which].right = MAX(of[which].right, q); }
         // Its upper and lower edge are as long as it is wide, which nothing else is.
-        const double wide = (of[which].right - of[which].left) * 0.7;
+        const double wide = (of[which].right - of[which].left) * 0.85;
         for (size_t r = 0; r < h; r++) if (down[which][r] > MAX(kLine, wide)) { of[which].top = MIN(of[which].top, r); of[which].bottom = MAX(of[which].bottom, r); }
         free(across[which]);
         free(down[which]);
@@ -239,6 +240,7 @@ static void play(double x, double y, NSArray<NSString *> *w, NSString *name) {
     typedef struct { double dx, dy, zoom; int kind, pan, pinch; } Tick;
     NSMutableData *ticks = [NSMutableData new];
     Eye before = eye();
+    g_hidden = (size_t)[[surface() valueForKey:@"covered"] edgeInsetsValue].left;
     __block double sumX = 0, sumY = 0, sumZoom = 0;
     __block bool pinched = false;  // Then where it ends depends on the order too.
     for (NSUInteger i = 0; i < w.count;) {
@@ -326,7 +328,7 @@ static void play(double x, double y, NSArray<NSString *> *w, NSString *name) {
             const double ringW = of[1].right - of[1].left, markW = of[0].right - of[0].left, ringH = of[1].bottom - of[1].top, markH = of[0].bottom - of[0].top;
             const double dx = (of[0].left + of[0].right - of[1].left - of[1].right) / 2, dy = (of[0].top + of[0].bottom - of[1].top - of[1].bottom) / 2;
             // Cut off by the window's edge it says nothing.
-            if (of[1].left < 3 || of[1].top < 3 || ringH < ringW * 1.9) { gone++; continue; }
+            if (of[1].left < g_hidden + 3 || of[1].top < 3 || ringH < ringW * 1.7) { gone++; continue; }
             if (isnan(restX)) { restX = dx; restY = dy; restWide = ringW - markW / 0.76; }
             const double grown = markW - (ringW - restWide) * 0.76, off = MAX(hypot(dx - restX, dy - restY), fabs(grown));
             seen++;
@@ -413,6 +415,22 @@ static void run(NSString *line) {
     } else if ([what isEqual:@"look-at"]) {
         // Puts the canvas where a test starts: look-at <x> <y> <zoom>
         ((void (*)(id, SEL, Eye))objc_msgSend)(surface(), NSSelectorFromString(@"flyTo:"), (Eye){x, y, arg(3).doubleValue});
+    } else if ([what isEqual:@"drag"]) {
+        // drag <x> <y> <dx> <dy>: the mouse button held, in twenty steps.
+        const double dx = arg(3).doubleValue / 20, dy = arg(4).doubleValue / 20;
+        mouse(NSEventTypeLeftMouseDown, x, y, 1);
+        for (int i = 1; i <= 20; i++) {
+            CGEventRef cg = CGEventCreateMouseEvent(NULL, kCGEventLeftMouseDragged, CGPointZero, kCGMouseButtonLeft);
+            CGEventSetIntegerValueField(cg, kCGMouseEventDeltaX, (int64_t)round(dx * i) - (int64_t)round(dx * (i - 1)));
+            CGEventSetIntegerValueField(cg, kCGMouseEventDeltaY, (int64_t)round(dy * i) - (int64_t)round(dy * (i - 1)));
+            post_cg(cg, x + dx * i, y + dy * i);
+        }
+        mouse(NSEventTypeLeftMouseUp, x + dx * 20, y + dy * 20, 1);
+    } else if ([what isEqual:@"twice"]) {
+        for (int n = 1; n <= 2; n++) { mouse(NSEventTypeLeftMouseDown, x, y, n); mouse(NSEventTypeLeftMouseUp, x, y, n); }
+    } else if ([what isEqual:@"eye"]) {
+        Eye e = eye();
+        fprintf(stderr, "eye %.1f %.1f %.4f\n", e.x, e.y, e.zoom);
     } else if ([what isEqual:@"rest"]) {
         // The pointer stays there, as the canvas itself is told.
         NSEvent *e = [NSEvent mouseEventWithType:NSEventTypeMouseMoved location:at(x, y) modifierFlags:0 timestamp:NSProcessInfo.processInfo.systemUptime

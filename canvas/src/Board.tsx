@@ -11,6 +11,8 @@ import { agentation, agentationRoots, claim, onScreen, scrolls, showScene, tell 
 /** The design in use, and the one before it so going back is instant. The rest are pictures: they look the same and cost nothing. */
 const KEEP_LIVE = 2;
 const WAKE_MS = 80;
+/** A design nobody uses any more is a picture again after this. It takes a hundred megabytes. */
+const LEFT_MS = 3 * 60_000;
 /** Points on screen that a design needs for a spinner with words. */
 const ROOMY = 170;
 
@@ -134,6 +136,14 @@ export function Board({ canvas, dataVersion }: { canvas: Canvas; dataVersion: nu
     return () => { clearTimeout(timer); document.removeEventListener("visibilitychange", change); };
   }, []);
 
+  const usedAt = useRef(0);
+  useEffect(() => {
+    if (focused || live.length === 0) return;
+    usedAt.current = Date.now();
+    const timer = setInterval(() => { if (Date.now() - usedAt.current > LEFT_MS) setLive((before) => (before.every(isPlaying) ? before : before.filter(isPlaying))); }, LEFT_MS / 12);
+    return () => clearInterval(timer);
+  }, [focused, live]);
+
   const running = live.filter((name) => placed.frames.has(name)).toSorted();
   // A video has nothing to load before it plays.
   const loaded = warm && !running.includes(warm) && placed.frames.has(warm) && !frames[warm]?.media ? [...running, warm].toSorted() : running;
@@ -172,7 +182,10 @@ export function Board({ canvas, dataVersion }: { canvas: Canvas; dataVersion: nu
     if (!inside) return () => {};
     let was = "0,0,0,0", under: Element | null = null;
     const say = (room: Room) => { if (String(room) !== was) { was = String(room); scrolls(room); } };
-    const look = ({ target }: Event) => say(roomOf((under = target as Element | null)));
+    const look = ({ target }: Event) => {
+      usedAt.current = Date.now();
+      say(roomOf((under = target as Element | null)));
+    };
     // What is left of the way changes as it scrolls, without the pointer moving.
     const scrolled = () => say(roomOf(under));
     const leave = () => { under = null; say(NO_ROOM); };
