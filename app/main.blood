@@ -165,14 +165,14 @@ priv fn written(path: str) -> i64 needs { std.sys.Fs } {
 
 /// Comments nobody has dealt with. A file being replaced right now counts none until it is there.
 priv fn open_comments(path: str) -> u64 needs { std.sys.Fs } {
-    count_open(std.sys.Fs.read_text(path) ?? "[]") ?? 0
+    count_open(std.sys.Fs.read_text(path) ?? "{}") ?? 0
 }
 
 pub fn count_open(text: str) -> u64 fails { std.json.Bad } {
-    let c = std.json.Cursor.new(text)
     let n: u64 = 0
-    while c.next_elem()? is .Some(one) {
-        if one.str_or("status", "")? == "open" { n += 1 }
+    let .Some(all) = std.json.Cursor.new(text).opt_field("entries")? else { return n }
+    while all.next_elem()? is .Some(one) {
+        if one.str_or("state", "")? != "done" { n += 1 }
     }
     n
 }

@@ -69,14 +69,14 @@ It has two halves. `serve/` is always on and does everything that is not compili
 | Call | Answer |
 |---|---|
 | `GET /api/health` | `{ "ok": true }` |
-| `GET /api/projects/:id/comments` | `[Comment]`, all of them |
+| `GET /api/projects/:id/comments` | `[Comment]`, all that were sent. `?all` has those the person holds back as well, for the canvas |
 | `GET /api/projects/:id/wait` | Blocks up to 50 s. `200 [Comment]` that the person sent since the last call, `204` on timeout: call again. Comments sent while nobody was waiting are kept and answer the next call at once. `?by=Claude` says who waits, and the canvas shows that name |
 | `POST /api/projects/:id/comments/:n/done` `{ "note" }` | `200` |
 | `POST /api/projects/:id/comments/:n/reply` `{ "text" }` | `200` |
 | `POST /api/projects/:id/catalog` `{ "folder": "apps/web/src/features/todo", "variations": 4 }` | `{ "components": [{ "group": "todo", "name": "TodoItem", "file", "export", "width": 480, "height": null, "variations": [{ "seed": 0, "label": "completed" }] }], "skipped": [{ "file", "reason" }] }`. Reads types, writes nothing. Can take a minute the first time |
 | `POST /api/projects/:id/shot` `{ "frames": ["v1"] }` | Empty list means every frame. `[{ "frame", "path", "error": null or text, "notes": ["No sample data for GET /user/me"] }]`. Notes also name the calls that were answered with made-up data, and those that had not come after ten seconds. `503` when no app is there to take pictures. While the picture page starts anew it waits up to 8 s for that |
 
-`Comment`: `{ "n": 3, "status": "open"|"done", "state": "sent"|"taken"|"done", "frame": "v1"|null, "text", "element": "button \"Add\""|null, "component": "TodoSidebar > Button", "source": "apps/web/src/.../TodoSidebar.tsx:41"|null, "replies": [{ "from": "you"|"agent", "text" }] }`. `element` is null when the comment is on the whole design. `n` counts up from 1 in each project. Errors are `{ "error": "text" }` with a 4xx or 5xx status.
+`Comment`: `{ "n": 3, "status": "open"|"done", "state": "draft"|"sent"|"taken"|"done", "frame": "v1"|null, "text", "element": "button \"Add\""|null, "component": "TodoSidebar > Button", "source": "apps/web/src/.../TodoSidebar.tsx:41"|null, "replies": [{ "from": "you"|"agent", "text" }] }`. `element` is null when the comment is on the whole design. `n` counts up from 1 in each project. Errors are `{ "error": "text" }` with a 4xx or 5xx status.
 
 `/data/<id>/@<frame>/...` is the app's API for one design. The frame is in the address because a browser gives one answer to all who ask for the same address at once.
 
@@ -129,6 +129,8 @@ The person picks one design of a section over the others with `POST /api/project
 
 The canvas has `saved`: when each design's own files were last saved, in milliseconds. The page keeps in its `localStorage` when the person last looked at each, and what was saved since is marked. `POST /api/projects/:id/near` `{ "frames": [...] }` says what lies before the person, so that the compiler is up and has read it when they click.
 
-The person changes and deletes comments with `POST /api/projects/:id/comments/:n/edit` `{ "text": "…" }` and `…/remove`. One that an agent had already, or closed, is `sent` again with `"changed": true`.
+What the person says is a `draft` until `POST /api/projects/:id/send` `{ "only": [3] }`, or `{}` for all of it. That goes for new words, answers and picks too. No agent sees a draft. `POST /api/projects/:id/auto` `{ "on": true }` sends everything as it is written, on every canvas; it is kept in `~/.easel/settings.json` and off at first.
+
+The person changes and deletes comments with `POST /api/projects/:id/comments/:n/edit` `{ "text": "…" }` and `…/remove`. One that an agent had already, or closed, goes to it again with `"changed": true`.
 
 `drive.sh` runs a test copy as `EaselTest`, with its own data (`~/.easel-test`), port (4877) and name, beside the Easel the person uses. Never close or update theirs for a test.

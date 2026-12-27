@@ -4,7 +4,7 @@ import { CommentBox } from "./CommentBox.tsx";
 import { Compare } from "./Compare.tsx";
 import { FrameView } from "./FrameView.tsx";
 import { Status } from "./Status.tsx";
-import { type Agent, change, pick, pickOf, stageOf } from "./comments.ts";
+import { type Agent, change, count, pick, pickOf, stageOf } from "./comments.ts";
 import { isPlaying, playOrPause } from "./film.ts";
 import type { Room } from "./native.ts";
 import { type Camera, type Canvas, type Comment, drawable, inView, layout, nearestFirst } from "./layout.ts";
@@ -333,7 +333,7 @@ export function Board({ canvas, dataVersion, agent, thread, onThread, onRewrite,
       </div>
       {/* The app watches this one move, which it does in the very frame the page shows itself in the new place. */}
       <i className="turn" style={{ transform: `translateX(${camera?.turn ?? 0}px)` }} />
-      {focused && placed.frames.has(focused) && <CommentBox key={focused} project={canvas.id} frame={focused} label={frames[focused]?.label ?? focused} comments={canvas.comments} agent={agent} thread={thread} onThread={onThread} box={box} isOpen={isOpen} onOpen={openBox} onRewrite={onRewrite} onClose={() => setFocused(null)} hasOthers={beside.length > 1} onCompare={() => setFirst(first === null ? focused : null)} />}
+      {focused && placed.frames.has(focused) && <CommentBox key={focused} project={canvas.id} frame={focused} label={frames[focused]?.label ?? focused} comments={canvas.comments} agent={agent} thread={thread} onThread={onThread} box={box} isOpen={isOpen} onOpen={openBox} onRewrite={onRewrite} onClose={() => setFocused(null)} hasOthers={beside.length > 1} auto={canvas.auto} held={count(canvas.comments, "draft")} onCompare={() => setFirst(first === null ? focused : null)} />}
     </>
   );
 }

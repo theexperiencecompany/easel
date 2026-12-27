@@ -384,6 +384,10 @@ struct Say { frame: str = "", text: str = "", pick: bool = false }
 @derive(std.Json)
 struct Look { frames: Vec<str> = [], sharp: bool = false }
 @derive(std.Json)
+struct Sending { only: Vec<u64> = [] }
+@derive(std.Json)
+struct Switch { on: bool }
+@derive(std.Json)
 struct Near { frames: Vec<str> = [] }
 @derive(std.Json)
 struct ShotAsk { frames: Vec<str> = [] }
@@ -430,7 +434,25 @@ priv fn Server.api(mut s: Server, i: u64, r: Request) needs { std.sys.Fs, std.sy
         "GET why" | "POST catalog" => s.pass(i, r, "")
         "GET comments" => {
             s.comments(at)?
-            s.reply(i, s.comments_json(at))
+            s.reply(i, if r.query == "all" { s.comments_json(at) } else { std.json.encode(s.open[at].comments[0].sent()) })
+        }
+        "POST send" => {
+            let which = read_body<Sending>(r)?
+            s.comments(at)?
+            s.open[at].comments[0].send(which.only)
+            s.comments_changed(at)?
+            if s.open[at].comments[0].has_sent() { s.wake_agents(at)? }
+            s.reply(i, ok)
+        }
+        "POST auto" => {
+            // One setting for every canvas. What is held back already stays so.
+            s.settings.send_at_once = read_body<Switch>(r)?.on
+            std.sys.Fs.write_atomic("${s.state}/settings.json", std.json.encode(s.settings)) catch { e => fail refused(500, "${e.path}: ${std.sys.IoKind.message(e.kind)}") }
+            for k in 0..s.open.len() {
+                for c in mut s.open[k].comments { c.auto = s.settings.send_at_once }
+                s.net.tell(s.open[k].project.id.clone(), "{\"type\":\"auto\",\"auto\":${s.settings.send_at_once}}")
+            }
+            s.reply(i, ok)
         }
         "GET wait" => {
             s.comments(at)?
@@ -452,7 +474,7 @@ priv fn Server.api(mut s: Server, i: u64, r: Request) needs { std.sys.Fs, std.sy
                 s.open[at].comments[0].pick(said.frame, others)
             } else { s.open[at].comments[0].say(said.frame, said.text.trim()) }
             s.comments_changed(at)?
-            s.wake_agents(at)?
+            if s.open[at].comments[0].has_sent() { s.wake_agents(at)? }
             s.reply(i, ok)
         }
         "POST view" => {
@@ -499,11 +521,15 @@ priv fn Server.api(mut s: Server, i: u64, r: Request) needs { std.sys.Fs, std.sy
                 return
             }
             if r.part(5) == "done" {
-                c.saved.entries[k].state = "done"
-                c.saved.entries[k].changed = false
+                // The person has something new to say on it, and has not sent that yet.
+                let is_held = c.saved.entries[k].state == "draft"
+                if !is_held {
+                    c.saved.entries[k].state = "done"
+                    c.saved.entries[k].changed = false
+                }
                 if closing.note is .Some(note) && !note.is_empty() { c.reply(k, note) }
                 said = closing.note ?? "Done"
-                if !c.saved.entries[k].annotation.is_null() { s.net.tell("agentation/$id", "{\"type\":\"annotation.updated\",\"payload\":${c.saved.entries[k].resolved("agent")}}", "annotation.updated") }
+                if !is_held && !c.saved.entries[k].annotation.is_null() { s.net.tell("agentation/$id", "{\"type\":\"annotation.updated\",\"payload\":${c.saved.entries[k].resolved("agent")}}", "annotation.updated") }
             } else if r.part(5) == "reply" && !(closing.text ?? "").is_empty() {
                 said = closing.text ?? ""
                 c.reply(k, said)

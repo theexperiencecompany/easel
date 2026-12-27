@@ -168,8 +168,8 @@ test "times read as a person would say them" {
 }
 
 test "only comments that are open count" {
-    assert count_open("[{\"n\":1,\"status\":\"open\"},{\"n\":2,\"status\":\"done\"},{\"n\":3,\"status\":\"open\"}]")? == 2
-    assert count_open("[]")? == 0
+    assert count_open("{\"next\":4,\"entries\":[{\"n\":1,\"state\":\"draft\"},{\"n\":2,\"state\":\"done\"},{\"n\":3,\"state\":\"taken\"}]}")? == 2
+    assert count_open("{}")? == 0
 }
 
 test "sections come with their group, when they have one" {

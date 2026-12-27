@@ -1,7 +1,7 @@
 import { Agentation, type Annotation } from "agentation";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Board } from "./Board.tsx";
-import { type Agent, count } from "./comments.ts";
+import { type Agent, count, UNKNOWN } from "./comments.ts";
 import type { Comment } from "./layout.ts";
 import { findOrigin } from "./origin.ts";
 import { agentation, agentationRoots, goTo } from "./surface.ts";
@@ -61,7 +61,7 @@ export function App() {
   if (problem) return <p className="empty">{problem}</p>;
   if (!canvas || canvas.id !== id) return null;
   const { waiting: isListening, comments } = canvas;
-  const agent: Agent = { name: canvas.agent || "The agent", isListening, isBusy: count(comments, "working") > 0 };
+  const agent: Agent = { name: canvas.agent || UNKNOWN, isListening, isBusy: count(comments, "working") > 0 };
   return (
     <>
       <Board key={`${id}/${shows}`} canvas={canvas} dataVersion={dataVersion} agent={agent} thread={thread} onThread={setThread} onRewrite={rewrite} note={note?.text ?? null} onGo={go} />

@@ -5,7 +5,7 @@ export type Frame = { width: number; height: number | null; theme: Theme; label?
 /** `sharp` when it also exists at twice the size. */
 export type Picture = { at: number; ratio: number; sharp: boolean };
 export type Section = { title: string; group?: string; note?: string; columns: string[][] };
-export type Comment = { n: number; state: "sent" | "taken" | "done"; frame: string | null; element: string | null; text: string; replies: { from: "you" | "agent"; text: string }[]; /** The words changed after an agent had it. */ changed: boolean; /** The person chose this design over the others of its section. */ pick: boolean };
+export type Comment = { n: number; /** A draft is held back until the person sends it. */ state: "draft" | "sent" | "taken" | "done"; frame: string | null; element: string | null; text: string; replies: { from: "you" | "agent"; text: string }[]; /** The words changed after an agent had it. */ changed: boolean; /** The person chose this design over the others of its section. */ pick: boolean };
 export type Canvas = {
   id: string; title: string; api: string;
   sections: Section[];
@@ -25,6 +25,8 @@ export type Canvas = {
   /** Goes up when it is time to ask for pictures again: all that were asked for are taken, or some became old. */
   round?: number;
   comments: Comment[];
+  /** Comments go to the agent as they are written, instead of when the person sends them. */
+  auto: boolean;
 };
 export type Rect = { x: number; y: number; width: number; height: number };
 /** `unit` is how big the texts around the frames are. */

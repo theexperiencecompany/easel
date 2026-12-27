@@ -33,6 +33,8 @@ pub fn serve() -> u8 needs { std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Uni
     }
     // Measuring the canvas needs quiet: without this, pictures are drawn in the background all along.
     s.pictures.off = std.sys.Env.var("EASEL_PICTURES") == .Some("off")
+    // The first time there is no such file, and one that cannot be read must not send what the person holds back.
+    s.settings = std.json.decode<Settings>(std.sys.Fs.read_text("${s.state}/settings.json") ?? "{}") catch { std.json.Bad { .. } => Settings {} }
     let _ = s.adopt(move listener, .Listener)
     s.after(TIDY_MS, .Tidy)
     std.sys.Stdio.eprintln("Easel is on ${s.origin}")

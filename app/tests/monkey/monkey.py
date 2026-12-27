@@ -87,7 +87,7 @@ def worker():
                 text = re.sub(r'(<h2 id="title">)[^<]*', rf'\g<1>v{version[f]}', open(p).read()); open(p, 'w').write(text)
             elif what == 'shot': easel('shot', a.choice(FRAMES))
             elif what in ('reply', 'done'):
-                mine = [c for c in api('comments') if c['state'] == 'taken']
+                mine = [c for c in api('comments?all') if c['state'] == 'taken']
                 if mine:
                     c = a.choice(mine); easel(what, str(c['n']), 'Which of the two?' if what == 'reply' else 'Did it')
             elif what == 'add':
@@ -99,7 +99,7 @@ def worker():
 
 # ---- the person
 class Person:
-    chosen = None; folded = False; draft = {}; serial = 0; pointing = False; thread = None
+    chosen = None; folded = False; draft = {}; serial = 0; pointing = False; thread = None; auto = False
     def where(self, name):
         out = ask(f'where {name}', f'where {name} ')
         if out == 'none': return None
@@ -158,7 +158,7 @@ class Person:
         answering = js("!!document.querySelector('.comment li.open')")
         began = time.time(); send('key  36'); end = time.time() + 4; ok = False
         while time.time() < end and not ok:
-            ok = any(any(r['text'] == text for r in c['replies']) if answering else c['text'] == text for c in api('comments')); time.sleep(.02)
+            ok = any(any(r['text'] == text for r in c['replies']) if answering else c['text'] == text for c in api('comments?all')); time.sleep(.02)
         took('sending', (time.time() - began) * 1000)
         if not ok: bad(f'{text!r} was sent and the server does not have it'); return 'enter'
         v, _ = until("document.querySelector('.comment .new textarea')?.value===''", 3)
@@ -185,7 +185,7 @@ class Person:
         if not v: bad(f'changing a comment: typed {word}, has {js("document.querySelector(\'.comment .edit textarea\')?.value")!r}, keyboard at {js(DEEP)}')
         if rnd.random() < .3: send('key  53'); time.sleep(.2); return 'edit, cancelled'
         send('key  36'); end = time.time() + 3; ok = False
-        while time.time() < end and not ok: ok = any(c['text'].lower() == (before + word).strip().lower() for c in api('comments')); time.sleep(.03)
+        while time.time() < end and not ok: ok = any(c['text'].lower() == (before + word).strip().lower() for c in api('comments?all')); time.sleep(.03)
         if not ok and v: bad(f'the changed comment {before + word!r} did not reach the server')
         return 'edit'
     def fold(self):
@@ -249,7 +249,7 @@ class Person:
                 v, _ = until(f"document.querySelector('agentation-toolbar').shadowRoot.querySelector('[data-annotation-popup] textarea')?.value.toLowerCase()==={json.dumps((old + word).lower())}", 3)
                 if not v: bad(f'typed {word} into the popup on {name}, keyboard at {js(DEEP)}')
                 send('key  36'); end = time.time() + 3; ok = False
-                while time.time() < end and not ok: ok = any(c['text'].lower() == (old + word).lower() for c in api('comments')); time.sleep(.03)
+                while time.time() < end and not ok: ok = any(c['text'].lower() == (old + word).lower() for c in api('comments?all')); time.sleep(.03)
                 if not ok: bad(f'the note {old + word!r} on {name} did not reach the server')
         time.sleep(.3); send('click 1473 910'); time.sleep(.5); self.pointing = js("!document.querySelector('agentation-toolbar').shadowRoot.querySelector('[class*=collapsed]')")
         self.chosen = self.ringed(); return f'point at {name}'
@@ -273,7 +273,7 @@ class Person:
         if not self.tap('.comment [aria-label="Pick this one"], .comment button.picked'): return 'pick (not offered)'
         v, ms = until(f"!!document.querySelector('.comment button.picked')!=={json.dumps(was)}", 3); took('picking', ms)
         if not v: bad(f'{self.chosen}: picking changed nothing')
-        picked = [c['frame'] for c in api('comments') if c['pick']]
+        picked = [c['frame'] for c in api('comments?all') if c['pick']]
         if (self.chosen in picked) == was: bad(f'{self.chosen} was {"taken back" if was else "picked"} and the server has {picked}')
         for section in (['plain', 'grabs', 'dialog', 'list'], ['ticks', 'crash', 'heavy', 'tall', 'extra1', 'extra2', 'extra3']):
             if sum(f in section for f in picked) > 1: bad(f'two picked in one section: {picked}')
@@ -315,11 +315,30 @@ class Person:
         while time.time() < end and not v: v = self.ringed() == name; time.sleep(.02)
         if not v: bad(f'{name} was chosen in the search and did not come {dump()}')
         time.sleep(.5); self.chosen = name; self.thread = None; return f'search {name}'
+    def send_held(self):
+        """Sends what is held back, or some of it, or switches to sending at once and back. No agent may have had it before."""
+        if self.pointing: return 'send (pointing)'
+        held = [c['n'] for c in api('comments?all') if c['state'] == 'draft']
+        if rnd.random() < .15:
+            was = js("document.querySelector('.status input')?.checked")
+            if was is None and not (self.tap('.status .held button') or self.tap('.status .head')): return 'switch (no list)'
+            v, _ = until("!!document.querySelector('.status input')", 2); time.sleep(.06)
+            if not v: bad('the list with the switch did not open'); return 'switch'
+            was = js("document.querySelector('.status input').checked"); self.tap('.status input'); v, _ = until(f"document.querySelector('.status input')?.checked!=={json.dumps(was)}", 2)
+            if not v: bad('the switch did nothing')
+            self.auto = not was; send('key  53'); time.sleep(.2); return f'switch to {"at once" if self.auto else "held"}'
+        if not held: return 'send (nothing held)'
+        if any(c['n'] in held for c in api('comments')): bad('an agent can see what is held back')
+        if not (self.tap('.comment button.held') if self.bar() == 'open' and rnd.random() < .5 else self.tap('.status .held .send')): return 'send (no button)'
+        end = time.time() + 3; left = held
+        while time.time() < end and left: left = [c['n'] for c in api('comments?all') if c['state'] == 'draft' and c['n'] in held]; time.sleep(.02)
+        if left: bad(f'{left} of {held} were not sent')
+        return f'send {len(held)}'
     def quiet(self): send('choose Pictures Only'); time.sleep(.4); n = js("document.querySelectorAll('iframe').length"); send('choose Pictures Only'); time.sleep(.2); return 'pictures only' + ('' if n == 0 else bad('Pictures Only left designs running') or '')
     def size(self): send(f'size {rnd.choice([1100, 1300, 1512])} {rnd.choice([760, 949])}'); time.sleep(.3); send('size 1512 949'); time.sleep(.5); return 'resize'
     def list(self):
         b = js("(()=>{const e=document.querySelector('.status .head');if(!e)return null;const b=e.getBoundingClientRect();return [b.x+b.width/2,b.y+b.height/2]})()")
-        if not b or not api('comments'): return 'list (empty)'
+        if not b or not api('comments?all'): return 'list (empty)'
         send(f'click {b[0]:.0f} {b[1]:.0f}'); v, _ = until("!!document.querySelector('.status .all')", 2)
         if not v: bad(f'the list of comments did not open: click at {b}, {dump()}'); return 'list'
         time.sleep(.06)  # Nobody clicks sooner in what has just opened.
@@ -352,7 +371,7 @@ def main():
     send('click 89 620'); time.sleep(.2)
     if 'EaselList' in ask('under', 'under '): send('click 173 26'); time.sleep(.6); send('choose Show Everything'); time.sleep(.6)
     for t in (listener, worker): threading.Thread(target=t, daemon=True).start()
-    p = Person(); acts = [(p.click, 8), (p.type, 7), (p.enter, 4), (p.open_thread, 3), (p.edit, 2), (p.fold, 1), (p.escape, 1), (p.nowhere, 2), (p.use, 5), (p.move, 6), (p.fit, 2), (p.point, 2), (p.leave, 1), (p.quiet, 1), (p.size, 1), (p.list, 2), (p.pick, 3), (p.compare, 3), (p.news, 2), (p.search, 2)]
+    p = Person(); acts = [(p.click, 8), (p.type, 7), (p.enter, 4), (p.open_thread, 3), (p.edit, 2), (p.fold, 1), (p.escape, 1), (p.nowhere, 2), (p.use, 5), (p.move, 6), (p.fit, 2), (p.point, 2), (p.leave, 1), (p.quiet, 1), (p.size, 1), (p.list, 2), (p.pick, 3), (p.compare, 3), (p.news, 2), (p.search, 2), (p.send_held, 5)]
     everything = [a for a, n in acts for _ in range(n)]
     try:
         for i in range(ACTS):

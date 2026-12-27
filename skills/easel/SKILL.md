@@ -13,7 +13,7 @@ What agents get wrong most:
 
 - Import the real components. Never redraw one that exists.
 - Run `easel shot` and look at the pictures before the person does.
-- After `easel open`, run `easel wait` and keep going back to it. Comments come one at a time, and you are finished when they say so.
+- After `easel open`, run `easel wait` and keep going back to it. They send comments when they are ready, and you are finished when they say so.
 - Never start a second Easel, and never quit the one they have open.
 - Designs stay in `.easel/`, which git ignores. Change the app's own files only when they pick a version or ask for it.
 

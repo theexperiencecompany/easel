@@ -34,7 +34,7 @@ Designs live in `.easel/`, which git ignores.
 ## What it does
 
 - **Runs the real thing.** Your components, styles, fonts and icons, compiled from your working tree. Click a design and it is live: type, click, scroll.
-- **Takes comments two ways.** A field under every design, and [Agentation](https://github.com/benjitaylor/agentation) for pointing at one element. Both reach the agent at once. Change one it already had, or was done with, and it comes back to the agent.
+- **Takes comments two ways.** A field under every design, and [Agentation](https://github.com/benjitaylor/agentation) for pointing at one element. They wait until you press Send, or go out as you write them if you switch that on. Change one it already had, or was done with, and it comes back to the agent.
 - **Shows what changed.** A green dot on every design an agent touched since you last looked, and a button that takes you from one to the next.
 - **Helps you choose.** Put two designs beside each other, both running, at the same size. Pick one, and the agent goes on with it.
 - **Finds anything.** Command K searches every project, section and design.

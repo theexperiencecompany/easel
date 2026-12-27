@@ -76,7 +76,7 @@ typedef struct { float u0, v0, u1, v1, width, height; } Word;
     CGRect rect;
     double unit, version;
     bool sharp, made;
-    int mark;  // Where its comments are: waiting, working, answered, or -1 for none that is open.
+    int mark;  // Where its comments are: waiting, working, answered, not sent, or -1 for none that is open.
     bool news;  // It changed since the person looked.
     NSString *name, *label, *note, *problem;
     EaselPicture *picture;

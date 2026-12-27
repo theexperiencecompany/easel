@@ -10,6 +10,7 @@ type Event =
   | { type: "missing"; missing: Canvas["missing"] }
   | { type: "waiting"; waiting: boolean; agent: string }
   | { type: "comments"; comments: Canvas["comments"] }
+  | { type: "auto"; auto: boolean }
   | { type: "data" }
   | { type: "note"; about: string; text: string };
 
@@ -49,6 +50,7 @@ export function useProject(id: string) {
         case "missing": return change({ missing: event.missing });
         case "waiting": return change({ waiting: event.waiting, agent: event.agent });
         case "comments": return change({ comments: event.comments });
+        case "auto": return change({ auto: event.auto });
         case "data": return setDataVersion((version) => version + 1);
         case "note": return setNote({ key: Date.now(), text: `“${event.about}”: ${event.text}` });
       }

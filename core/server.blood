@@ -13,7 +13,7 @@ pub struct Comment {
     pub n: u64
     /// `open` or `done`.
     pub status: str
-    /// `sent` until an agent asks, `taken` once `wait` returned it, or `done`.
+    /// `draft` while the person holds it back, `sent` until an agent asks, `taken` once `wait` returned it, or `done`.
     pub state: str
     /// `.None` when it is about the canvas as a whole.
     pub frame: Option<str>

@@ -1,5 +1,5 @@
 import { type FormEvent, type KeyboardEvent, type RefObject, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { type Agent, change, lineOf, pick, pickOf, say, stageOf } from "./comments.ts";
+import { type Agent, change, lineOf, UNKNOWN, pick, pickOf, say, sendHeld, stageOf } from "./comments.ts";
 import { playOrPause } from "./film.ts";
 import type { Comment } from "./layout.ts";
 
@@ -15,6 +15,10 @@ type Props = {
   onRewrite(): void;
   /** Whether there are others beside it that it can be chosen over. */
   hasOthers: boolean;
+  /** Comments go out as they are written. */
+  auto: boolean;
+  /** How many the person holds back, on the whole canvas. */
+  held: number;
   onCompare(): void;
 };
 
@@ -22,7 +26,7 @@ type Props = {
 const unsent = new Map<string, string>();
 
 /** Under the design that was clicked: what was said about it, and one field, for a new comment or an answer. */
-export function CommentBox({ project, frame, label, comments, agent, box, isOpen, onOpen, onClose, thread, onThread, onRewrite, hasOthers, onCompare }: Props) {
+export function CommentBox({ project, frame, label, comments, agent, box, isOpen, onOpen, onClose, thread, onThread, onRewrite, hasOthers, onCompare, auto, held }: Props) {
   const field = useRef<HTMLTextAreaElement>(null);
   const list = useRef<HTMLUListElement>(null);
   const own = comments.filter((comment) => comment.frame === frame);
@@ -58,14 +62,20 @@ export function CommentBox({ project, frame, label, comments, agent, box, isOpen
   };
   const send = async (event?: FormEvent) => {
     event?.preventDefault();
-    if (!text.trim()) return;
+    if (!text.trim()) return false;
     const isSent = open ? await change(project, open.n, "answer", text) : await say(project, frame, text);
     setFailed(!isSent);
     if (isSent) type("");
+    return isSent;
+  };
+  const sendAll = async () => {
+    if (text.trim() && !(await send())) return;
+    setFailed(!(await sendHeld(project)));
   };
   const press = (event: KeyboardEvent) => {
     // Enter that picks a word in Japanese or Chinese input is not a send.
-    if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) void send();
+    if (event.key === "Enter" && event.metaKey) void sendAll();
+    else if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) void send();
     else if (event.key === "Escape") { if (open) onThread(null); else onClose(); }
     // The field has the keys after a click, and a video is played with the space bar.
     else if (event.key === " " && !text && playOrPause(frame)) {}
@@ -79,6 +89,8 @@ export function CommentBox({ project, frame, label, comments, agent, box, isOpen
     if (isKept && element !== null) onRewrite();
     return isKept;
   };
+  // What is still in the field goes along.
+  const goes = held + (text.trim() ? 1 : 0);
   const picked = pickOf(own, frame);
   const choose = async () => setFailed(!(await (picked ? change(project, picked.n, "remove") : pick(project, frame))));
   const stopEditing = () => {
@@ -98,7 +110,7 @@ export function CommentBox({ project, frame, label, comments, agent, box, isOpen
   }
   const hint = open ? `Answer ${stageOf(open) === "done" ? "and open it again" : agent.name}` : `Comment on ${label}`;
   return (
-    <form ref={box} className="comment" {...NOT_A_DESIGN} onSubmit={send}>
+    <form ref={box} className="comment" {...NOT_A_DESIGN} onSubmit={(event) => void send(event)}>
       {done.length > 0 && <button type="button" className="old" onClick={() => setShowsDone(!showsDone)}>{showsDone ? "Hide" : "Show"} {done.length} done</button>}
       {shown.length > 0 && (
         <ul ref={list}>
@@ -118,8 +130,9 @@ export function CommentBox({ project, frame, label, comments, agent, box, isOpen
                 {comment === open && (
                   <div className="thread">
                     {replies.map((reply, index) => <p key={index} className={reply.from}><b>{reply.from === "you" ? "You" : agent.name}</b> {reply.text}</p>)}
-                    {(stage === "waiting" || stage === "working" || (stage === "done" && replies.length === 0)) && <small className={stage}>{line}</small>}
+                    {(stage === "draft" || stage === "waiting" || stage === "working" || (stage === "done" && replies.length === 0)) && <small className={stage}>{line}</small>}
                     <div>
+                      {stage === "draft" && <button type="button" className="send" onClick={() => void sendHeld(project, n).then((is) => setFailed(!is))}>Send this one</button>}
                       {!comment.pick && <button type="button" onClick={() => setEditing(n)}>Edit</button>}
                       <button type="button" onClick={() => { onThread(null); void alter(comment, "remove"); }}>Delete</button>
                     </div>
@@ -139,8 +152,15 @@ export function CommentBox({ project, frame, label, comments, agent, box, isOpen
             <button type="button" className={picked ? "picked" : ""} aria-pressed={picked !== undefined} onClick={() => void choose()} aria-label={picked ? "Picked. Take it back" : "Pick this one"} title={picked ? "Picked. Click to take it back" : `Pick this one. ${agent.name} goes on with it`}><Icon path="M3.2 8.6l3.1 3.1 6.5-7" /></button>
           </>
         )}
-        <button type="submit" disabled={!text.trim()} aria-label={`Send to ${agent.name}`} title={`Send to ${agent.name} (Return)`}><Icon path="M8 13V3.5M3.8 7.4 8 3.2l4.2 4.2" /></button>
+        {auto
+          ? <button type="submit" disabled={!text.trim()} aria-label={`Send to ${agent.name}`} title={`Send to ${agent.name} (Return)`}><Icon path="M8 13V3.5M3.8 7.4 8 3.2l4.2 4.2" /></button>
+          : <button type="submit" className="add" disabled={!text.trim()} aria-label="Add the comment" title="Add it, and send it later (Return)"><Icon path="M8 3.2v9.6M3.2 8h9.6" /></button>}
       </div>
+      {held > 0 && (
+        <button type="button" className="held" onClick={() => void sendAll()} title="Send everything that waits (Command Return)">
+          <span>Send {goes === 1 ? "1 comment" : `${goes} comments`} to {agent.name === UNKNOWN ? "the agent" : agent.name}</span><kbd>⌘ Return</kbd>
+        </button>
+      )}
       {failed && <small className="failed" role="alert">Not saved. Easel's server did not answer, try again</small>}
     </form>
   );

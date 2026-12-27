@@ -80,8 +80,16 @@ struct Shown { id: str, frame: str }
 /// An agent waiting for comments.
 struct Waiter { client: u64, id: str }
 
+/// What the person set, for every project.
+@derive(std.Json)
+struct Settings {
+    /// Comments go to the agent as they are written, and not when the person sends them.
+    send_at_once: bool = false
+}
+
 struct Server {
     net: Sockets
+    settings: Settings = Settings {}
     state: str
     home: str
     origin: str
@@ -193,6 +201,7 @@ fn Server.stale(mut s: Server, i: u64, names: [str]) -> Vec<str> needs { std.sys
 fn Server.comments(mut s: Server, i: u64) needs { std.sys.Fs, std.sys.Random } fails { Refused } {
     if !s.open[i].comments.is_empty() { return }
     s.open[i].comments = [Comments.open(s.open[i].project) catch { _ => fail unreadable("${s.open[i].project.dir()}/comments.json") }]
+    s.open[i].comments[0].auto = s.settings.send_at_once
 }
 
 fn Server.is_waiting(s: Server, i: u64) -> bool {
@@ -229,6 +238,7 @@ fn Server.canvas_state(mut s: Server, i: u64) -> std.bytes.Bytes needs { std.sys
     }
     out.push_str("},\"failed\":${std.json.encode(s.open[i].fresh[0].taken.failed)}")
     out.push_str(",\"stale\":${std.json.encode(stale)},\"waiting\":${s.is_waiting(i)},\"agent\":${std.json.encode(s.open[i].agent)},\"missing\":${std.json.encode(s.open[i].missing)}")
+    out.push_str(",\"auto\":${s.settings.send_at_once}")
     out.push_str(",\"saved\":${std.json.encode(s.open[i].fresh[0].saved(s.open[i].project, s.open[i].canvas[0].layout.frames, names))}")
     out.push_str(",\"comments\":${s.comments_json(i)}}")
     out

@@ -1,11 +1,11 @@
 import { useEffect, useState } from "react";
-import { type Agent, count, lineOf, STAGES, type Stage, stageOf } from "./comments.ts";
+import { type Agent, count, lineOf, sendHeld, setAuto, STAGES, type Stage, stageOf } from "./comments.ts";
 import { NOT_A_DESIGN } from "./CommentBox.tsx";
 import type { Canvas, Comment } from "./layout.ts";
 
 const many = (n: number) => `${n} comment${n === 1 ? "" : "s"}`;
-const TITLES: Record<Stage, string> = { answered: "Your turn", working: "Being worked on", waiting: "Sent", done: "Done" };
-const ORDER: Stage[] = ["answered", "waiting", "working", "done"];
+const TITLES: Record<Stage, string> = { draft: "Not sent yet", answered: "Your turn", working: "Being worked on", waiting: "Sent", done: "Done" };
+const ORDER: Stage[] = ["draft", "answered", "waiting", "working", "done"];
 
 /** What matters most right now, in one line. */
 function headline(comments: Comment[], agent: Agent): { stage: Stage | null; text: string } | null {
@@ -15,7 +15,8 @@ function headline(comments: Comment[], agent: Agent): { stage: Stage | null; tex
   if (working > 0) return { stage: "working", text: `${agent.name} is working on ${many(working)}${waiting > 0 ? `, ${waiting} more sent` : ""}` };
   if (waiting > 0) return { stage: "waiting", text: `Sending ${many(waiting)} to ${agent.name}` };
   if (agent.isListening) return { stage: null, text: `${agent.name} is listening` };
-  return comments.length > 0 ? { stage: "done", text: `All ${many(comments.length)} done` } : null;
+  const done = count(comments, "done");
+  return done > 0 ? { stage: "done", text: `All ${many(done)} done` } : null;
 }
 
 type Props = { canvas: Canvas; agent: Agent; note: string | null; onGo(comment: Comment): void; /** Designs that changed since they were looked at. */ news: string[]; onNext(): void; onSeen(): void };
@@ -24,7 +25,7 @@ type Props = { canvas: Canvas; agent: Agent; note: string | null; onGo(comment: 
 export function Status({ canvas, agent, note, onGo, news, onNext, onSeen }: Props) {
   const [isOpen, setOpen] = useState(false);
   const { comments, frames } = canvas;
-  const head = headline(comments, agent);
+  const head = headline(comments, agent), held = count(comments, "draft");
   useEffect(() => {
     if (!isOpen) return;
     const press = ({ key }: KeyboardEvent) => { if (key === "Escape") setOpen(false); };
@@ -32,15 +33,21 @@ export function Status({ canvas, agent, note, onGo, news, onNext, onSeen }: Prop
     return () => removeEventListener("keydown", press);
   }, [isOpen]);
 
-  if (!head && !note && news.length === 0) return null;
+  if (!head && !note && news.length === 0 && held === 0) return null;
   return (
     <div className="status" {...NOT_A_DESIGN}>
       <div className="row">
-      {(head || note) && <button type="button" data-claims className="head" aria-expanded={isOpen} onClick={() => setOpen(!isOpen && comments.length > 0)}>
+      {(head || note) && <button type="button" data-claims className="head" aria-expanded={isOpen} onClick={() => setOpen(!isOpen)}>
         <i className={`dot ${note ? "" : head?.stage ?? "listening"}`} />
         <span role="status">{note ?? head?.text}</span>
-        {comments.length > 0 && <b>{comments.length}</b>}
+        {comments.length > held && <b>{comments.length - held}</b>}
       </button>}
+      {held > 0 && (
+        <span className="held" data-claims>
+          <button type="button" onClick={() => setOpen(!isOpen)} aria-expanded={isOpen} title="See them"><i className="dot draft" />{many(held)} not sent</button>
+          <button type="button" className="send" onClick={() => void sendHeld(canvas.id)} title="Send everything that waits">Send</button>
+        </span>
+      )}
       {news.length > 0 && (
         <span className="news" data-claims>
           <button type="button" onClick={onNext} title="Go to the next one that changed"><i className="dot listening" />{news.length} changed</button>
@@ -65,6 +72,10 @@ export function Status({ canvas, agent, note, onGo, news, onNext, onSeen }: Prop
               ))}
             </section>
           ))}
+          <label className="auto">
+            <span>Send comments right away<small>{canvas.auto ? `${agent.name} gets each one as you write it` : "They wait here until you press Send"}</small></span>
+            <input type="checkbox" role="switch" checked={canvas.auto} onChange={({ target }) => void setAuto(canvas.id, target.checked)} />
+          </label>
         </div>
       )}
     </div>

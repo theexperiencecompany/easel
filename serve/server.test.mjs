@@ -110,7 +110,8 @@ async function page(topic) {
 }
 const annotation = (name, comment, frame = "design") => ({ id: name, comment, element: "button", elementPath: "x", x: 0, y: 0, timestamp: 0, frame: { path: [{ index: 0, id: "f", url: url(`/frame/${id}/${frame}?theme=dark`) }] } });
 const agentation = (path) => url(`/agentation/${id}${path}`);
-const comments = async () => (await ask(api("/comments"))).body;
+const comments = async () => (await ask(api("/comments?all"))).body;
+const auto = (on) => post(api("/auto"), { on });
 
 afterEach(async () => { for (const socket of open) await new Promise((done) => { socket.once("close", done); socket.close(); }); });
 before(async () => {
@@ -207,6 +208,8 @@ test("a canvas page hears of a new layout and new sample data, once for each sav
 });
 
 test("a comment on an element waits a moment, and one on a design goes to the waiting agent at once, with what was gathered", async () => {
+  assert.equal((await ask(api("/canvas"))).body.auto, false, "off until it is switched on");
+  assert.equal((await auto(true)).status, 200);
   const canvas = await page(id);
   assert.equal((await post(agentation("/sessions/s/annotations"), annotation("a", "Still thinking"))).status, 201);
   const waiting = ask(api("/wait?by=Claude"));
@@ -292,6 +295,40 @@ test("one design of a section is picked at a time, and the agent hears which", a
   const [{ n }] = (await comments()).filter(({ pick }) => pick);
   assert.equal((await post(api(`/comments/${n}/remove`))).status, 200);
   assert.deepEqual(await picked(), []);
+});
+
+test("comments wait until the person sends them, and no agent sees them before", async () => {
+  await auto(false);
+  const canvas = await page(id);
+  const before = (await comments()).length;
+  const mine = async () => (await comments()).slice(before);
+  assert.equal((await ask(api("/canvas"))).body.auto, false, "it is off");
+  const waiting = ask(api("/wait?by=Claude"));
+  await post(api("/say"), { frame: "design", text: "One" });
+  await post(api("/say"), { frame: "tall", text: "Two" });
+  await post(agentation("/sessions/s/annotations"), annotation("held", "On the button"));
+  await sleep(1500);
+  const [one, two, three] = (await mine()).map(({ n }) => n);
+  assert.deepEqual((await mine()).map(({ state }) => state), ["draft", "draft", "draft"]);
+  assert.equal((await ask(api("/comments"))).body.length, before, "an agent that asks sees none of them");
+  // One of them, and then the rest.
+  assert.equal((await post(api("/send"), { only: [two] })).status, 200);
+  assert.deepEqual((await waiting).body.map(({ n, text }) => [n, text]), [[two, "Two"]]);
+  await post(api("/send"), {});
+  assert.deepEqual((await ask(api("/wait"))).body.map(({ n }) => n), [one, three]);
+  // New words and answers wait as well, and an agent that is done with it meanwhile does not take them away.
+  await post(api(`/comments/${one}/edit`), { text: "One, but smaller" });
+  await post(api(`/comments/${two}/answer`), { text: "The left one" });
+  await post(api(`/comments/${one}/done`), { note: "Did the old one" });
+  assert.deepEqual((await mine()).map(({ state }) => state), ["draft", "draft", "taken"]);
+  await post(api("/send"), {});
+  assert.deepEqual((await ask(api("/wait"))).body.map(({ n, text, changed }) => [n, text, changed]), [[one, "One, but smaller", true], [two, "Two", false]]);
+  for (const n of [one, two, three]) await post(api(`/comments/${n}/remove`));
+  // Switched on, it is told to the page and kept, and what is written goes out at once.
+  assert.equal((await auto(true)).status, 200);
+  assert.equal((await canvas.next("auto")).auto, true);
+  assert.deepEqual(JSON.parse(readFileSync(join(state, "settings.json"), "utf8")), { send_at_once: true });
+  await canvas.close();
 });
 
 test("a canvas knows when each design was last saved, but not a component's card", async () => {
