@@ -11,7 +11,11 @@
 // One image or video. Says the same things to the canvas as a design's page does.
 const { frame, src, still, kind, poster } = SETTINGS;
 const tell = (message) => parent.postMessage({ easel: true, frame, ...message }, location.origin);
-const sized = (element) => new ResizeObserver(() => tell({ type: "size", height: Math.ceil(element.getBoundingClientRect().height) })).observe(element);
+const sized = (element) => {
+  const height = () => Math.ceil(element.getBoundingClientRect().height);
+  window.__EASEL__ = { height };
+  new ResizeObserver(() => tell({ type: "size", height: height() })).observe(element);
+};
 const once = (target, good, bad = "error") => new Promise((resolve, reject) => { target.addEventListener(good, resolve, { once: true }); target.addEventListener(bad, reject, { once: true }); });
 
 /** What the player says, which is nothing for an image. */
@@ -37,6 +41,14 @@ async function image() {
   sized(element);
 }
 
+/** Resolves with the next picture of the film. Without someone waiting for one, WebKit reads the length of a film that comes slowly, and stops. */
+const painted = (video) => new Promise((resolve, reject) => {
+  video.requestVideoFrameCallback(resolve);
+  video.addEventListener("error", reject, { once: true });
+});
+/** How long to look for a better picture than the first. */
+const LOOK_MS = 5000;
+
 /** Films often start black, so a picture shows the first moment that is not. */
 async function firstPicture(video) {
   const canvas = document.createElement("canvas");
@@ -45,11 +57,16 @@ async function firstPicture(video) {
   const paint = canvas.getContext("2d");
   const small = Object.assign(document.createElement("canvas"), { width: 16, height: 16 }).getContext("2d", { willReadFrequently: true });
   const end = Number.isFinite(video.duration) ? video.duration : 10;
-  for (const at of [0, 0.3, 1, 2, 4, 8, end * 0.25, end * 0.5].filter((time) => time < end || time === 0)) {
-    const there = once(video, "seeked");
-    // Seeking to where it is already brings no news.
-    video.currentTime = at + 0.001;
-    await there;
+  // From far away each part takes a while. The start is better than nothing.
+  const enough = new Promise((resolve) => setTimeout(resolve, LOOK_MS, "enough"));
+  for (const at of [0, 1, 4, 10, end * 0.25, end * 0.5].filter((time) => time < end || time === 0)) {
+    if (at > 0) {
+      // It has read as much as it was told to, and may not go on for a new place without this.
+      video.preload = "auto";
+      const there = Promise.race([once(video, "seeked"), enough]);
+      video.currentTime = at;
+      if ((await there) === "enough") break;
+    }
     small.drawImage(video, 0, 0, 16, 16);
     paint.drawImage(video, 0, 0);
     if (small.getImageData(0, 0, 16, 16).data.some((value, index) => index % 4 !== 3 && value > 40)) break;
@@ -58,11 +75,12 @@ async function firstPicture(video) {
 }
 
 async function film() {
-  const video = Object.assign(document.createElement("video"), { controls: true, playsInline: true, preload: still ? "auto" : "metadata" });
-  const known = once(video, still ? "loadeddata" : "loadedmetadata");
+  const video = Object.assign(document.createElement("video"), { controls: true, playsInline: true, preload: "metadata" });
+  const known = still ? painted(video) : once(video, "loadedmetadata");
+  // With a time to start at, WebKit fetches the part around it and no more, however long the film is.
   // Until it plays it goes on showing the picture the canvas showed. Without one, a moment after the start, or WebKit shows nothing.
   if (!still && poster) video.poster = poster;
-  video.src = still || poster ? src : `${src}#t=0.001`;
+  video.src = !still && poster ? src : `${src}#t=0.001`;
   if (!still) document.body.append(video);
   await known;
   if (!still) return sized(video);
