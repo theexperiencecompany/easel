@@ -31,7 +31,7 @@ const comments = [
   { n: 1, status: "open", state: "sent", frame: "v1", text: "Bigger\\nplease", element: 'button "Add"', component: "Sidebar > Button", source: "src/Sidebar.tsx:41", replies: [{ from: "agent", text: "How big?" }] },
   { n: 2, status: "done", state: "done", frame: "v1", text: "Old", element: null, component: null, source: null, replies: [] },
   { n: 3, status: "open", state: "sent", frame: null, text: "Nice", element: null, component: null, source: null, replies: [] },
-  { n: 4, status: "open", state: "draft", frame: "v1", text: "Half a thought", element: "h1", component: null, source: null, replies: [] },
+  { n: 4, status: "open", state: "taken", frame: "v1", text: "Half a thought", element: "h1", component: null, source: null, replies: [] },
 ];
 createServer(async (req, res) => {
   let body = "";
@@ -40,7 +40,7 @@ createServer(async (req, res) => {
   if (req.url === "/api/health") return answer(200, { ok: true });
   appendFileSync(dir + "/asks", req.method + " " + req.url.replace(/.*projects\\//, "") + " " + body + "\\n");
   if (req.url.endsWith("/comments")) return answer(200, comments);
-  if (req.url.endsWith("/wait")) {
+  if (req.url.includes("/wait?by=")) {
     for (let i = 0; i < 10; i++) {
       if (existsSync(dir + "/send")) { rmSync(dir + "/send"); return answer(200, comments.filter((c) => c.state === "sent")); }
       await new Promise((r) => setTimeout(r, 100));
@@ -330,7 +330,7 @@ test("five commands at once start one server, and comments read well", async () 
      on button "Add" in Sidebar > Button
      src/Sidebar.tsx:41
      agent: How big?
-  #4 (not sent yet) Half a thought
+  #4 Half a thought
      on h1
 Whole canvas
   #3 Nice

@@ -11,7 +11,7 @@ struct Entry {
     source: Option<str>
     /// What Agentation keeps of a comment on one element. `null` for one on a whole design.
     annotation: std.json.Value
-    /// `draft` is not sent yet, `sent` waits for an agent, `taken` is with one, `done` is done.
+    /// `sent` waits for an agent, `taken` is with one, `done` is done.
     state: str
     /// An agent had it already, and the person changed the words since.
     changed: bool = false
@@ -43,6 +43,8 @@ fn Comments.open(p: easel.core.Project) -> Comments needs { std.sys.Fs, std.sys.
         (std.Uuid.v4() ?? std.Uuid.nil()).push_text(mut session)
         Saved { next: 1, session, entries: [] }
     }
+    // Comments once stayed with the person until they pressed Send.
+    for e in mut saved.entries { if e.state == "draft" { e.state = "sent" } }
     Comments { file, saved }
 }
 
@@ -120,7 +122,7 @@ fn Comments.put(mut c: Comments, annotation: std.json.Value) -> str {
         c.saved.entries[i].text = text
     } else {
         let origin = c.origins.remove(id) ?? Origin {}
-        c.add(frame_of(annotation), text, origin, move kept, "draft")
+        c.add(frame_of(annotation), text, origin, move kept, "sent")
     }
     shown
 }
@@ -152,6 +154,12 @@ fn Comments.change(mut c: Comments, i: u64, text: str) {
     if !c.saved.entries[i].annotation.is_null() { c.saved.entries[i].annotation = with_key(c.saved.entries[i].annotation, "comment", .Str(text.clone())) }
 }
 
+/// The person answers in the thread, and the agent hears it. One that was closed is open again.
+fn Comments.answer(mut c: Comments, i: u64, text: str) {
+    c.saved.entries[i].replies.push(easel.core.Reply { from: "you", text: text.clone() })
+    c.saved.entries[i].state = "sent"
+}
+
 fn Comments.drop(mut c: Comments, n: u64) { c.saved.entries.retain { e => e.n != n } }
 
 fn Comments.edit(mut c: Comments, id: str, change: std.json.Value) -> Option<str> {
@@ -177,11 +185,6 @@ fn Comments.reply(mut c: Comments, i: u64, text: str) { c.saved.entries[i].repli
 /// The annotation as Agentation should hear that an agent is done with it.
 fn Entry.resolved(e: Entry, by: str) -> str {
     with_key(with_key(e.annotation, "status", .Str("resolved")), "resolvedBy", .Str(by.clone())).encode()
-}
-
-/// The person pressed Send: every open comment goes to the agent, those it already had included.
-fn Comments.send(mut c: Comments) {
-    for e in mut c.saved.entries { if e.state != "done" { e.state = "sent" } }
 }
 
 fn Comments.has_sent(c: Comments) -> bool {

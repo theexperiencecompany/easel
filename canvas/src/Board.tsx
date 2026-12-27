@@ -2,11 +2,12 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, typ
 import { flushSync } from "react-dom";
 import { CommentBox } from "./CommentBox.tsx";
 import { FrameView } from "./FrameView.tsx";
+import { type Agent, stageOf } from "./comments.ts";
 import { isPlaying, playOrPause } from "./film.ts";
 import type { Room } from "./native.ts";
 import { type Camera, type Canvas, drawable, inView, layout, nearestFirst } from "./layout.ts";
 import { onDesignMessage } from "./messages.ts";
-import { agentation, agentationRoots, claim, onScreen, scrolls, showScene, tell } from "./surface.ts";
+import { agentation, agentationRoots, claim, onScreen, scrolls, showFocus, showScene, tell } from "./surface.ts";
 
 /** The design in use, and the one before it so going back is instant. The rest are pictures: they look the same and cost nothing. */
 const KEEP_LIVE = 2;
@@ -36,7 +37,9 @@ const ask = (project: string, frames: string[], sharp: boolean) => void fetch(`/
  * One project's canvas. The app draws it and moves it: this page only says what is where.
  * It lies over the canvas, see-through, with the design in use and the comments on it.
  */
-export function Board({ canvas, dataVersion, onRewrite }: { canvas: Canvas; dataVersion: number; onRewrite(): void }) {
+type Props = { canvas: Canvas; dataVersion: number; agent: Agent; thread: number | null; onThread(n: number | null): void; onRewrite(): void };
+
+export function Board({ canvas, dataVersion, agent, thread, onThread, onRewrite }: Props) {
   const [measured, setMeasured] = useState<Record<string, number>>({});
   const [live, setLive] = useState<string[]>([]);
   // Hidden or not, it stays that way, whatever is clicked next.
@@ -46,7 +49,6 @@ export function Board({ canvas, dataVersion, onRewrite }: { canvas: Canvas; data
     else localStorage.setItem(FOLDED, "1");
     setOpen(is);
   };
-  const [warm, setWarm] = useState<string | null>(null);
   const [focused, setFocused] = useState<string | null>(null);
   const [camera, setCamera] = useState<(Camera & { turn: number }) | null>(null);
   // New pictures bring real heights. They move everything after them, so they count once what is in view is complete.
@@ -58,16 +60,22 @@ export function Board({ canvas, dataVersion, onRewrite }: { canvas: Canvas; data
   const clicked = useRef<string | null>(null);
 
   // Tells the app what is on the canvas. At once when the person did something, else gathered.
-  const told = useRef({ at: 0, focused: null as string | null, placed });
+  const marks = canvas.comments.map((comment) => `${comment.frame} ${stageOf(comment)}`).join();
+  const told = useRef({ at: 0, placed, marks });
+  const chosen = useRef(focused);
   useLayoutEffect(() => {
-    const isUrgent = told.current.focused !== focused || told.current.placed !== placed;
+    chosen.current = focused;
+    showFocus(focused);
+  }, [focused]);
+  useLayoutEffect(() => {
+    const isUrgent = told.current.placed !== placed || told.current.marks !== marks;
     const timer = setTimeout(() => {
-      told.current = { at: performance.now(), focused, placed };
-      showScene(tell(canvas, placed, focused, true));
+      told.current = { at: performance.now(), placed, marks };
+      showScene(tell(canvas, placed, chosen.current, true));
     }, isUrgent ? 0 : Math.max(0, TELL_MS - (performance.now() - told.current.at)));
     return () => clearTimeout(timer);
-    // Not for all of `canvas`: it also changes with comments, which the app does not draw.
-  }, [placed, focused, frames, pictures, failed, missing]);
+    // Not for all of `canvas`: of the comments the app only draws where they are.
+  }, [placed, frames, pictures, failed, missing, marks]);
 
   // What is on screen first, then everything else, nearest first, so it is there before anyone scrolls to it.
   const asked = useRef(false);
@@ -97,12 +105,8 @@ export function Board({ canvas, dataVersion, onRewrite }: { canvas: Canvas; data
       clicked.current = name;
       setLive(withLive(name));
     };
-    // The pointer rests on it, so a click may come. Loading takes a second, and by then it is over.
-    window.easelNear = (name) => { if (!window.easelPicturesOnly) setWarm(name); };
     window.easelModeChanged = () => {
-      if (!window.easelPicturesOnly) return;
-      setLive([]);
-      setWarm(null);
+      if (window.easelPicturesOnly) setLive([]);
     };
   }, []);
 
@@ -137,7 +141,6 @@ export function Board({ canvas, dataVersion, onRewrite }: { canvas: Canvas; data
       clearTimeout(timer);
       if (document.hidden) timer = setTimeout(() => {
         setLive((before) => before.filter(isPlaying));
-        setWarm(null);
       }, HIDDEN_MS);
     };
     document.addEventListener("visibilitychange", change);
@@ -153,8 +156,6 @@ export function Board({ canvas, dataVersion, onRewrite }: { canvas: Canvas; data
   }, [focused, live]);
 
   const running = live.filter((name) => placed.frames.has(name)).toSorted();
-  // A video has nothing to load before it plays.
-  const loaded = warm && !running.includes(warm) && placed.frames.has(warm) && !frames[warm]?.media ? [...running, warm].toSorted() : running;
   // The comment box goes under its design, but never off the window. Then the app hears where this page wants the mouse.
   useLayoutEffect(() => {
     if (!camera) return;
@@ -182,7 +183,7 @@ export function Board({ canvas, dataVersion, onRewrite }: { canvas: Canvas; data
     let soon: ReturnType<typeof setTimeout>;
     const later = () => { clearTimeout(soon); soon = setTimeout(report, 60); };
     const changes = new MutationObserver(later);
-    for (const root of [document.body, ...agentationRoots()]) changes.observe(root, { subtree: true, childList: true, attributes: true, attributeFilter: ["class", "style"] });
+    for (const root of [document.body, ...agentationRoots()]) changes.observe(root, { subtree: true, childList: true, characterData: true, attributes: true, attributeFilter: ["class", "style"] });
     addEventListener("resize", later);
     // It grows with what is typed and said, and must not grow out of the window.
     const grows = new ResizeObserver(() => { put(); report(); });
@@ -220,7 +221,7 @@ export function Board({ canvas, dataVersion, onRewrite }: { canvas: Canvas; data
     <>
       <div className="world" style={camera ? { transform: `translate(${camera.x}px, ${camera.y}px) scale(${camera.zoom})`, "--zoom": camera.zoom } as CSSProperties : { display: "none" }}>
         {/* In name order, because moving an iframe in the page reloads it. */}
-        {loaded.map((name) => {
+        {running.map((name) => {
           const rect = placed.frames.get(name);
           return rect && (
             <FrameView
@@ -234,7 +235,7 @@ export function Board({ canvas, dataVersion, onRewrite }: { canvas: Canvas; data
               height={rect.height}
               hasPicture={pictures[name] !== undefined}
               dataVersion={dataVersion}
-              waits={!running.includes(name)}
+              isStale={stale.includes(name)}
               roomy={rect.width * (camera?.zoom ?? 1) > ROOMY}
               onFocus={focusOn}
               attach={attach}
@@ -244,7 +245,7 @@ export function Board({ canvas, dataVersion, onRewrite }: { canvas: Canvas; data
       </div>
       {/* The app watches this one move, which it does in the very frame the page shows itself in the new place. */}
       <i className="turn" style={{ transform: `translateX(${camera?.turn ?? 0}px)` }} />
-      {focused && placed.frames.has(focused) && <CommentBox key={focused} project={canvas.id} frame={focused} label={frames[focused]?.label ?? focused} comments={canvas.comments} box={box} isOpen={isOpen} onOpen={openBox} onRewrite={onRewrite} onClose={() => setFocused(null)} />}
+      {focused && placed.frames.has(focused) && <CommentBox key={focused} project={canvas.id} frame={focused} label={frames[focused]?.label ?? focused} comments={canvas.comments} agent={agent} thread={thread} onThread={onThread} box={box} isOpen={isOpen} onOpen={openBox} onRewrite={onRewrite} onClose={() => setFocused(null)} />}
     </>
   );
 }

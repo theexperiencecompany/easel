@@ -27,7 +27,7 @@ function randomCanvas(seed: number): { canvas: Canvas; measured: Record<string, 
   const names = Object.keys(frames);
   // Any links at all: circles, repeats, across sections.
   const links = Array.from({ length: names.length > 1 ? pick(8) : 0 }, () => ({ from: names[pick(names.length)] as string, to: names[pick(names.length)] as string }));
-  return { canvas: { id: "x", links, title: "x", api: "sample", sections, frames, pictures: {}, stale: [], failed: {}, missing: {}, waiting: false, comments: [] }, measured };
+  return { canvas: { id: "x", links, title: "x", api: "sample", sections, frames, pictures: {}, stale: [], failed: {}, missing: {}, waiting: false, agent: "", comments: [] }, measured };
 }
 
 function assertApart(rects: { x: number; y: number; width: number; height: number }[], seed: number) {

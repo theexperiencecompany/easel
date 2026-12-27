@@ -40,8 +40,30 @@ body { overflow: hidden; overscroll-behavior: none; }
 /* These keep their size and stay in the window, so they come back once the canvas has stopped, and not between two short moves. */
 .status, .comment { transition: opacity 0.14s 0.12s; }
 [data-moving] .status, [data-moving] .comment { opacity: 0; transition: opacity 0.06s; }
-.status { position: fixed; top: calc(var(--covered-top) + 16px); left: calc(50% + var(--covered-left) / 2); max-width: 60ch; transform: translateX(-50%); pointer-events: none; }
-.status span { display: block; padding: 8px 14px; border-radius: 18px; background: var(--chip); box-shadow: 0 4px 20px rgb(0 0 0 / 0.16); }
+.status { position: fixed; z-index: 1; top: calc(var(--covered-top) + 12px); left: calc(50% + var(--covered-left) / 2); display: grid; justify-items: center; gap: 8px; transform: translateX(-50%); pointer-events: none; }
+.status > * { pointer-events: auto; background: rgb(44 44 48 / 0.86); backdrop-filter: blur(24px) saturate(1.6); -webkit-backdrop-filter: blur(24px) saturate(1.6); box-shadow: 0 4px 20px rgb(0 0 0 / 0.3), inset 0 0.5px 0 rgb(255 255 255 / 0.14); }
+.status button { border: 0; font: inherit; color: var(--ink); cursor: pointer; }
+.status button:focus-visible { outline: 2px solid var(--accent); }
+.status .head { display: flex; align-items: center; gap: 8px; max-width: 60ch; padding: 7px 12px; border-radius: 17px; }
+.status .head:hover { background: rgb(58 58 63 / 0.9); }
+.status .head span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.status b { font-weight: 500; font-variant-numeric: tabular-nums; color: var(--quiet); }
+.status .all { width: 420px; max-height: min(60vh, 560px); padding: 8px; overflow: auto; overscroll-behavior: contain; border-radius: 20px; }
+.status h3 { margin: 0; padding: 8px 10px 4px; font-size: 12px; font-weight: 600; color: var(--quiet); }
+.status section button { display: flex; gap: 10px; width: 100%; padding: 8px 10px; border-radius: 12px; text-align: left; background: none; }
+.status section button:hover { background: rgb(255 255 255 / 0.08); }
+.status section button:disabled { opacity: 0.5; cursor: default; }
+.status section button > span { flex: 1; display: grid; gap: 1px; min-width: 0; }
+.status section span > span { display: -webkit-box; overflow: hidden; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+.status section small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; color: var(--quiet); }
+.status section small.said { color: var(--ink); opacity: 0.8; }
+
+/* The same colours as the dots the app draws on the designs. */
+.dot { flex: none; width: 8px; height: 8px; margin-top: 5px; border-radius: 50%; background: var(--quiet); }
+.head .dot { margin-top: 0; }
+.dot.listening, .dot.done { background: #5fd27f; }
+.dot.working { background: var(--accent); }
+.dot.answered { background: #f0a04b; }
 
 /* The comment box sits under its design and keeps its size at any zoom. */
 .comment {
@@ -51,13 +73,25 @@ body { overflow: hidden; overscroll-behavior: none; }
   user-select: text; -webkit-user-select: text;
 }
 .comment ul { display: grid; gap: 2px; max-height: 40vh; margin: 0; padding: 4px 0 6px; overflow: auto; overscroll-behavior: contain; list-style: none; }
-.comment li { display: flex; align-items: center; min-width: 0; padding: 4px 4px 4px 12px; border-radius: 14px; }
-.comment li:hover, .comment li:focus-within { background: rgb(255 255 255 / 0.06); }
-.comment li > div { flex: 1; min-width: 0; }
-.comment p { margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.comment li { min-width: 0; border-radius: 14px; }
+.comment li.open { background: rgb(255 255 255 / 0.06); }
+.comment button.row { display: flex; align-items: flex-start; gap: 9px; width: 100%; height: auto; padding: 6px 12px; border-radius: 14px; text-align: left; color: var(--ink); }
+.comment button.row:active { transform: none; }
+.comment .row > span { flex: 1; min-width: 0; }
+.comment .row span > span { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.comment li.open .row span > span { white-space: pre-wrap; overflow-wrap: anywhere; }
 .comment small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; color: var(--quiet); }
 .comment small.done { color: #5fd27f; }
+.comment small.answered { color: #f0a04b; }
 .comment small.failed { padding: 4px 12px 6px; white-space: normal; color: #ff8a80; }
+.comment .thread { display: grid; gap: 6px; padding: 0 12px 6px 29px; }
+.comment .thread p { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; color: var(--quiet); }
+.comment .thread p.agent { color: var(--ink); }
+.comment .thread p b { font-weight: 600; color: var(--ink); }
+.comment .thread p.agent b { color: #f0a04b; }
+.comment .thread > div { display: flex; gap: 4px; margin-left: -8px; }
+.comment .thread button, .comment button.old { width: auto; height: 26px; padding: 0 8px; font-size: 12px; }
+.comment button.old { margin: 2px 6px 0; }
 .comment .new { display: flex; align-items: flex-end; gap: 2px; }
 .comment textarea {
   flex: 1; min-width: 0; max-height: 160px; padding: 7px 4px; border: 0; outline: 0; resize: none; field-sizing: content;
@@ -73,10 +107,7 @@ body { overflow: hidden; overscroll-behavior: none; }
 .comment button[type="submit"], .comment button.save { color: #ffffff; background: var(--accent); }
 .comment button:active { transform: scale(0.94); }
 .comment button:disabled { opacity: 0.35; cursor: default; }
-/* There on every comment, but quiet until the pointer comes. */
-.comment li > button { width: 28px; height: 28px; opacity: 0.55; }
-.comment li:hover > button, .comment li > button:focus-visible { opacity: 1; }
-.comment .edit { align-items: flex-end; gap: 4px; padding-left: 8px; background: rgb(255 255 255 / 0.08); }
+.comment .edit { display: flex; align-items: flex-end; gap: 4px; padding-left: 8px; background: rgb(255 255 255 / 0.08); }
 .comment .edit > button { width: auto; height: 28px; padding: 0 10px; margin-bottom: 3px; opacity: 1; }
 .comment .edit > button:disabled { opacity: 0.35; }
 .comment.folded { width: auto; padding: 4px; overflow: visible; }

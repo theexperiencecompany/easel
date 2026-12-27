@@ -1,5 +1,6 @@
 import type { Room } from "./native.ts";
 import type { Camera, Canvas, Placed, Rect } from "./layout.ts";
+import { markOf } from "./comments.ts";
 import { send } from "./native.ts";
 
 /** What the app needs to draw the canvas. Lists, not objects: there can be thousands of designs. The order is that of scene.m. */
@@ -13,13 +14,14 @@ const corners = ({ x, y, width, height }: Rect) => [x, y, width, height];
 const missingNote = (missing: string[] | undefined) => (missing?.length ? `No sample data for ${missing.join(", ")}` : null);
 
 export function tell(canvas: Canvas, placed: Placed, focused: string | null, labels: boolean): Told {
+  const comments = Map.groupBy(canvas.comments, ({ frame }) => frame);
   return {
     project: canvas.id, focused, labels, bounds: corners(placed.bounds),
     frames: [...placed.frames].map(([name, rect]) => {
       const frame = canvas.frames[name];
       const picture = canvas.pictures[name];
       const failed = canvas.failed[name];
-      return [name, ...corners(rect), rect.unit, frame?.label ?? null, missingNote(canvas.missing[name]), picture?.at ?? 0, picture?.sharp ?? false, frame?.made !== undefined, failed && !picture ? `Could not draw: ${failed.split("\n")[0]}` : null];
+      return [name, ...corners(rect), rect.unit, frame?.label ?? null, missingNote(canvas.missing[name]), picture?.at ?? 0, picture?.sharp ?? false, frame?.made !== undefined, failed && !picture ? `Could not draw: ${failed.split("\n")[0]}` : null, markOf(comments.get(name) ?? [])];
     }),
     boxes: placed.boxes.map(({ unit, title, note, ...rect }) => [...corners(rect), unit, title, note ?? null]),
     groups: placed.groups.map(({ title, ...rect }) => [...corners(rect), title]),
@@ -27,6 +29,11 @@ export function tell(canvas: Canvas, placed: Placed, focused: string | null, lab
   };
 }
 
+/** Takes the canvas to a design. */
+export const goTo = (name: string) => send({ type: "go", name });
+
+/** Which design is chosen. Said on its own, because the whole scene can be thousands of designs. */
+export const showFocus = (name: string | null) => send({ type: "focus", name });
 export const showScene = (told: Told) => send({ type: "scene", ...told });
 
 /** Where this page lies over the canvas and wants the mouse: `designs` on the canvas, `boxes` on the page. `all` while the person points at things to comment on. */
@@ -57,7 +64,7 @@ export function agentationRoots(): ShadowRoot[] {
 export function agentation(): { boxes: Rect[]; marks: boolean; isOn: boolean } {
   const hosts = [...document.querySelectorAll<HTMLElement>("agentation-toolbar, [data-agentation-root]")];
   const roots: ParentNode[] = [document, ...hosts.map(({ shadowRoot }) => shadowRoot).filter((root) => root !== null)];
-  const parts = roots.flatMap((root) => [...root.querySelectorAll<HTMLElement>('[class*="toolbarContainer"], [data-annotation-popup], [data-annotation-marker], [data-agentation-settings-panel]')]);
+  const parts = roots.flatMap((root) => [...root.querySelectorAll<HTMLElement>('[class*="toolbarContainer"], [data-annotation-popup], [data-annotation-marker], [data-agentation-settings-panel], [data-claims]')]);
   const bar = parts.find(({ className }) => String(className).includes("toolbarContainer"));
   // Its settings are always there, and mostly out of sight. Claimed all the same, they would be a hole in the canvas.
   const boxes = parts.filter((part) => getComputedStyle(part).visibility !== "hidden").map((part) => part.getBoundingClientRect()).filter(({ width }) => width > 0).map(({ x, y, width, height }) => ({ x, y, width, height }));

@@ -206,34 +206,36 @@ test("a canvas page hears of a new layout and new sample data, once for each sav
   await canvas.close();
 });
 
-test("a comment on a design goes to the waiting agent at once, and unsent ones stay behind", async () => {
+test("a comment on an element waits a moment, and one on a design goes to the waiting agent at once, with what was gathered", async () => {
   const canvas = await page(id);
   assert.equal((await post(agentation("/sessions/s/annotations"), annotation("a", "Still thinking"))).status, 201);
-  const waiting = ask(api("/wait"));
-  assert.equal((await canvas.next("waiting")).waiting, true);
-  assert.equal((await ask(api("/canvas"))).body.waiting, true);
+  const waiting = ask(api("/wait?by=Claude"));
+  assert.deepEqual((({ waiting, agent }) => [waiting, agent])(await canvas.next("waiting")), [true, "Claude"]);
+  assert.deepEqual((({ waiting, agent }) => [waiting, agent])((await ask(api("/canvas"))).body), [true, "Claude"]);
   assert.equal((await post(api("/say"), { frame: "tall", text: "  Go with this " })).status, 200);
   const { status, body } = await waiting;
   assert.equal(status, 200);
-  assert.deepEqual(body, [{ n: 2, state: "taken", status: "open", frame: "tall", text: "Go with this", element: null, component: null, source: null, replies: [], changed: false }]);
+  assert.deepEqual(body[1], { n: 2, state: "taken", status: "open", frame: "tall", text: "Go with this", element: null, component: null, source: null, replies: [], changed: false });
+  assert.deepEqual(body.map(({ n }) => n), [1, 2]);
   assert.equal((await canvas.next((m) => m.type === "waiting" && !m.waiting)).waiting, false);
-  assert.deepEqual((await comments()).map(({ n, state, frame, element }) => ({ n, state, frame, element })), [{ n: 1, state: "draft", frame: "design", element: "button" }, { n: 2, state: "taken", frame: "tall", element: null }]);
+  assert.deepEqual((await comments()).map(({ n, state, frame, element }) => ({ n, state, frame, element })), [{ n: 1, state: "taken", frame: "design", element: "button" }, { n: 2, state: "taken", frame: "tall", element: null }]);
   assert.equal((await post(api("/say"), { frame: "nope", text: "x" })).status, 400);
   assert.equal((await post(api("/say"), { frame: "tall", text: " " })).status, 400);
   await canvas.close();
 });
 
-test("Send takes every open comment; done and reply reach the canvas and Agentation", async () => {
+test("done, reply and the person's answer reach the canvas, Agentation and the agent", async () => {
   const canvas = await page(id);
   const events = await fetch(agentation("/sessions/s/events"));
   assert.match(events.headers.get("content-type"), /event-stream/);
   const reader = events.body.pipeThrough(new TextDecoderStream()).getReader();
   assert.match((await reader.read()).value, /: open/);
-  await post(api("/send"));
-  // Nobody was waiting, so it answers the next call.
-  assert.deepEqual((await ask(api("/wait"))).body.map(({ n }) => n), [1, 2]);
   assert.equal((await post(api("/comments/2/reply"), { text: "Which?" })).status, 200);
   assert.deepEqual(await canvas.next("note").then(({ about, text }) => ({ about, text })), { about: "Go with this", text: "Which?" });
+  // The answer goes to the agent in the thread. Nobody was waiting, so it answers the next call.
+  assert.equal((await post(api("/comments/2/answer"), { text: " The left " })).status, 200);
+  assert.equal((await post(api("/comments/2/answer"), { text: " " })).status, 400);
+  assert.deepEqual((await ask(api("/wait"))).body.map(({ n, replies }) => ({ n, replies })), [{ n: 2, replies: [{ from: "agent", text: "Which?" }, { from: "you", text: "The left" }] }]);
   assert.equal((await post(api("/comments/1/done"), { note: "Moved it" })).status, 200);
   assert.equal((await canvas.next("note")).text, "Moved it");
   const event = (await reader.read()).value;
@@ -244,7 +246,7 @@ test("Send takes every open comment; done and reply reach the canvas and Agentat
   assert.equal((await canvas.next("note")).text, "Done");
   assert.deepEqual((await comments()).map(({ n, status, state, replies }) => ({ n, status, state, replies })), [
     { n: 1, status: "done", state: "done", replies: [{ from: "agent", text: "Moved it" }] },
-    { n: 2, status: "done", state: "done", replies: [{ from: "agent", text: "Which?" }] },
+    { n: 2, status: "done", state: "done", replies: [{ from: "agent", text: "Which?" }, { from: "you", text: "The left" }] },
   ]);
   const unknown = await post(api("/comments/99/done"));
   assert.equal(unknown.status, 404);
@@ -276,7 +278,7 @@ test("an agent that left does not take a comment meant for the next one", async 
   gone.destroy();
   await sleep(200);
   await post(api("/say"), { frame: "design", text: "For the next" });
-  assert.deepEqual((await ask(api("/wait"))).body.map(({ text }) => text), ["For the next"]);
+  assert.deepEqual((await ask(api("/wait"))).body.map(({ text }) => text), ["Next", "For the next"]);
 });
 
 test("the person changes and deletes comments; an agent that had one gets it again", async () => {
@@ -294,16 +296,18 @@ test("the person changes and deletes comments; an agent that had one gets it aga
   assert.equal((await edit(said.n, "  ")).status, 400);
   assert.equal((await edit(99, "x")).status, 404);
 
-  // One on an element, that was not sent: it stays with the person, and Agentation has the new words.
+  // One on an element, that no agent had yet: it is just changed, and Agentation has the new words.
   await post(agentation("/sessions/s/annotations"), annotation("e", "Bluer"));
   const draft = (await comments()).at(-1);
   await edit(draft.n, "Greener");
-  assert.deepEqual([(await comments()).at(-1).state, (await comments()).at(-1).changed], ["draft", false]);
+  assert.deepEqual([(await comments()).at(-1).state, (await comments()).at(-1).changed], ["sent", false]);
   assert.equal((await ask(agentation("/sessions/s"))).body.annotations.find(({ id }) => id === "e").comment, "Greener");
   // Neither changing nor deleting wakes an agent that has nothing to do.
+  await sleep(1400);
+  assert.deepEqual((await ask(api("/wait"))).body.map(({ text }) => text), ["Greener"]);
+  await post(api(`/comments/${draft.n}/done`));
   const waiting = ask(api("/wait"));
   await sleep(200);
-  await edit(draft.n, "Red");
   for (const { n } of [draft, said]) assert.equal((await post(api(`/comments/${n}/remove`))).status, 200);
   assert.deepEqual((await comments()).filter(({ n }) => n === draft.n || n === said.n), []);
   await post(api("/say"), { frame: "tall", text: "For the one that waits" });

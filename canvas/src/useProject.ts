@@ -8,7 +8,7 @@ type Event =
   | { type: "through"; stale: string[] }
   | { type: "stale"; frames: string[] }
   | { type: "missing"; missing: Canvas["missing"] }
-  | { type: "waiting"; waiting: boolean }
+  | { type: "waiting"; waiting: boolean; agent: string }
   | { type: "comments"; comments: Canvas["comments"] }
   | { type: "data" }
   | { type: "note"; about: string; text: string };
@@ -47,7 +47,7 @@ export function useProject(id: string) {
         case "through": return setCanvas((canvas) => canvas && { ...canvas, stale: event.stale, round: (canvas.round ?? 0) + 1 });
         case "stale": return setCanvas((canvas) => canvas && { ...canvas, stale: [...new Set([...canvas.stale, ...event.frames])], round: (canvas.round ?? 0) + 1 });
         case "missing": return change({ missing: event.missing });
-        case "waiting": return change({ waiting: event.waiting });
+        case "waiting": return change({ waiting: event.waiting, agent: event.agent });
         case "comments": return change({ comments: event.comments });
         case "data": return setDataVersion((version) => version + 1);
         case "note": return setNote({ key: Date.now(), text: `“${event.about}”: ${event.text}` });

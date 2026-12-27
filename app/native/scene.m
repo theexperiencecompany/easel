@@ -1,7 +1,7 @@
 // What is on the canvas, and how it looks. The page lays it out; this draws it.
 #import "canvas.h"
 
-static const double kRadius = 12, kRingRoom = 3, kBoxRadius = 28;
+static const double kMark = 5, kRadius = 12, kRingRoom = 3, kBoxRadius = 28;
 static const double kLabel = 32, kBoxPadding = 40, kBoxTitle = 56, kBoxGap = 64, kGroupTitle = 140;  // As in layout.ts, which leaves this room.
 // Text is a share of the room the layout keeps for it, up to a full size, so it can never run into anything.
 typedef struct { double room, share, most; int weight; } Font;
@@ -66,6 +66,7 @@ static void bend(Arrow *arrow, NSArray *told, double radius) {
         d->sharp = [row[9] boolValue];
         d->made = [row[10] boolValue];
         d->problem = text_or_nil(row[11]);
+        d->mark = [row[12] isKindOfClass:NSNumber.class] ? [row[12] intValue] : -1;
         d->picture = [pictures named:d->name];
         versions[all.count] = d->version;
         [all addObject:d];
@@ -305,6 +306,14 @@ static bool touches(CGRect r, CGSize view) { return r.origin.x < view.width && r
         if (piece ? !d->made : at.size.width > 6 * scale) add(&_above, RING(r, kRadius, scale, kEdge));
         const bool chosen = scene->focused && [d->name isEqualToString:scene->focused];
         if (chosen) add(&_above, RING(CGRectInset(r, -kRingRoom / view.zoom, -kRingRoom / view.zoom), kRadius + kRingRoom / view.zoom, 2 * scale, kAccent));
+        if (d->mark >= 0) {
+            // On the corner, as big at any zoom, so what was said where can be seen from far away.
+            static const simd_float4 kMarks[] = {{0.647f, 0.647f, 0.69f, 1}, {0.039f, 0.518f, 1, 1}, {0.941f, 0.627f, 0.294f, 1}};
+            const double r = MIN(kMark * scale, MAX(2.5 * scale, at.size.width / 5)), x = at.origin.x + at.size.width, y = at.origin.y;
+            const MTLClearColor g = self.ground;
+            add(&_above, (Shape){{x - r * 1.5, y - r * 1.5, r * 3, r * 3}, {0}, {g.red, g.green, g.blue, 1}, {kFill, r * 1.5, 0, 0}});
+            add(&_above, (Shape){{x - r, y - r, r * 2, r * 2}, {0}, kMarks[MIN(d->mark, 2)], {kFill, r, 0, 0}});
+        }
         const double label = scene->labels ? size_of(kLabelFont, view.zoom * d->unit) * scale : 0;
         if (!label) continue;
         [self line:d->label then:d->note x:at.origin.x y:at.origin.y - label * 0.7 room:at.size.width size:label scale:scale weight:400 color:chosen ? kAccent : kQuiet more:kWarning];

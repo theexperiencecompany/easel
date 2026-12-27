@@ -223,6 +223,11 @@ priv fn Server.run_timers(mut s: Server) -> bool needs { std.sys.Fs, std.sys.Clo
                 s.pictures.look = true
             }
             .Waiting { id } => { if (try s.project(id)) is .Ok(at) { s.tell_waiting(at) } }
+            .Give { id } => {
+                let at = s.project(id) catch { Refused { .. } => continue }
+                s.comments(at) catch { Refused { message, .. } => { std.sys.Stdio.eprintln(message); continue } }
+                if s.open[at].comments[0].has_sent() { s.wake_agents(at) catch { Refused { message, .. } => std.sys.Stdio.eprintln(message) } }
+            }
             .WaitOver { client } => s.stop_waiting(client)
             .Late { job } => {
                 let .Some(at) = s.pictures.job(job) else { continue }

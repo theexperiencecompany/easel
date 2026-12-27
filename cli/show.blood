@@ -28,7 +28,6 @@ pub fn comments_text(p: easel.core.Project, l: easel.core.Layout, all: Vec<easel
 priv fn push_comment(mut out: str, c: easel.core.Comment) {
     let mark = match c.state {
         "done" => " (done)"
-        "draft" => " (not sent yet)"
         _ => if c.changed { " (changed since you had it)" } else { "" }
     }
     out.push("  #${c.n}$mark ${c.text.trim().replace("\n", "\n     ")}\n")

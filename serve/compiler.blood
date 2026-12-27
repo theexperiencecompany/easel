@@ -152,7 +152,7 @@ struct Items {
 @derive(std.Json)
 struct Parts { parts: Map<str, Vec<str>> }
 @derive(std.Json)
-struct Source { source: Option<str> }
+struct Source { source: Option<str>, component: Option<str> }
 @derive(std.Json)
 struct Failure { error: str }
 
@@ -192,8 +192,14 @@ fn Server.use_replies(mut s: Server) needs { std.sys.Fs, std.sys.Clock, std.sys.
             }
             .Source { client, id, comment, component } => {
                 let source: Option<str> = .None
-                if answer is .Ok(text) { if (try std.json.decode<Source>(text)) is .Ok(found) { source = found.source.clone() } }
-                s.keep_origin(id, comment, Origin { component: component.clone(), source })
+                let named = component.clone()
+                if answer is .Ok(text) {
+                    if (try std.json.decode<Source>(text)) is .Ok(found) {
+                        source = found.source.clone()
+                        if found.component.is_some() { named = found.component.clone() }
+                    }
+                }
+                s.keep_origin(id, comment, Origin { component: named, source })
                 if s.net.find(client) is .Some(i) { s.reply(i, "{\"ok\":true}") }
             }
         }

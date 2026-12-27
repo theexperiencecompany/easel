@@ -11,6 +11,8 @@ type Message =
   | { type: "restart" }
   | ({ type: "scene" } & Told)
   | { type: "claim"; designs: number[][]; boxes: number[][]; all: boolean; slides: boolean }
+  | { type: "go"; name: string }
+  | { type: "focus"; name: string | null }
   | { type: "scrolls"; room: Room };
 
 declare global {
@@ -22,8 +24,6 @@ declare global {
     /** A design was clicked, or the canvas beside them. */
     /** The canvas begins to move, and takes the page along. */
     easelLeaves?: () => void;
-    /** The pointer came to rest on a design. */
-    easelNear?: (name: string) => void;
     easelPicked?: (name: string | null) => void;
     /** Designs stay pictures, whatever is clicked. */
     easelPicturesOnly?: boolean;

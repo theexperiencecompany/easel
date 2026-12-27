@@ -38,6 +38,8 @@ struct Open {
     /// Calls that had not come when the picture was taken, by frame.
     late: Map<str, Vec<str>> = Map.new()
     news: Option<News> = .None
+    /// Who listened last, such as Claude. Empty when that is not known.
+    agent: str = ""
 }
 
 /// Something to do at a time.
@@ -47,6 +49,8 @@ enum Due {
     Cover { id: str }
     /// Tell the canvas whether an agent is waiting.
     Waiting { id: str }
+    /// Hand over what was said. Comments on elements come a moment before what is known of where they are.
+    Give { id: str }
     /// A waiting agent has to ask again.
     WaitOver { client: u64 }
     /// The renderer took too long.
@@ -218,7 +222,7 @@ fn Server.canvas_state(mut s: Server, i: u64) -> std.bytes.Bytes needs { std.sys
         }
     }
     out.push_str("},\"failed\":${std.json.encode(s.open[i].fresh[0].taken.failed)}")
-    out.push_str(",\"stale\":${std.json.encode(stale)},\"waiting\":${s.is_waiting(i)},\"missing\":${std.json.encode(s.open[i].missing)}")
+    out.push_str(",\"stale\":${std.json.encode(stale)},\"waiting\":${s.is_waiting(i)},\"agent\":${std.json.encode(s.open[i].agent)},\"missing\":${std.json.encode(s.open[i].missing)}")
     out.push_str(",\"comments\":${s.comments_json(i)}}")
     out
 }

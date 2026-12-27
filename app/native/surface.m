@@ -17,7 +17,7 @@ static const double kGlide = 0.070, kGlideLeast = 0.15, kGlideFresh = 0.050, kGl
 static const double kNotch = 0.045;   // A mouse wheel moves in notches. Each is walked over about this long, or the canvas jumps.
 static const double kFlight = 0.38;   // Going somewhere by name takes this long.
 static const double kRest = 0.110;
-static const double kNear = 0.080;    // A pointer that passes over a design stays for less.
+static const double kPatience = 0.004;
 enum { kReports = 32, kUntilShown = 3, kSheets = 3 };
 
 typedef struct { double at, x, y, zoom; } Report;
@@ -85,9 +85,9 @@ enum { kBeforeLayout = 0, kAfterCommit = 2 };
     int _shown, _late, _frames;
     // The main thread's own.
     bool _turning;  // The page goes to `_turned` with the transaction that is open.
+    bool _holds;    // It has `_sliding`.
     Camera _turned;
     CGPoint _pressed;
-    NSString *_under;  // The design under the pointer.
     double _travelled;
 }
 
@@ -216,6 +216,15 @@ static NSString *remembered(NSString *ident) { return [@"camera/" stringByAppend
     [self wake];
 }
 
+- (void)choose:(NSString *)name {
+    if (!_scene) return;
+    os_unfair_lock_lock(&g_pictures);  // What the drawing thread holds while it goes through the designs.
+    const bool same = name == _scene->focused || [name isEqualToString:_scene->focused];
+    if (!same) _scene->focused = [name copy];
+    os_unfair_lock_unlock(&g_pictures);
+    if (!same) [self wake];
+}
+
 - (void)goTo:(CGRect)rect { [self flyTo:[self fit:rect]]; }
 
 - (void)flyTo:(Camera)to {
@@ -239,14 +248,16 @@ static NSString *remembered(NSString *ident) { return [@"camera/" stringByAppend
 // Called while WebKit changes the page's layers. The slide has to go with that, in the main thread's transaction, and until it is
 // on screen the drawing thread must not slide the page: it would do so for a place the page is not at yet.
 // Nothing may wait here: Core Animation is in the middle of a change and holds a lock that the drawing thread needs to finish
-// its frame. Just before the transaction goes out nobody holds anything.
+// its frame. So it is done just before the transaction goes out, and even then neither waits for the other without an end:
+// the drawing thread leaves out a frame, and this gives up after a few milliseconds. At worst one frame is a little off.
 - (void)pageTurnsTo:(Camera)camera {
     _turned = camera;
     if (_turning) return;
     if (![CATransaction respondsToSelector:@selector(addCommitHandler:forPhase:)]) return [self pageIsAt:camera];
     _turning = true;
     [CATransaction addCommitHandler:^{
-        os_unfair_lock_lock(&self->_sliding);
+        const double most = CACurrentMediaTime() + kPatience;
+        while (!(self->_holds = os_unfair_lock_trylock(&self->_sliding)) && CACurrentMediaTime() < most) usleep(100);
         os_unfair_lock_lock(&self->_lock);
         self->_page = self->_turned;
         const Camera now = self->_drawn;
@@ -255,7 +266,8 @@ static NSString *remembered(NSString *ident) { return [@"camera/" stringByAppend
     } forPhase:kBeforeLayout];
     [CATransaction addCommitHandler:^{
         self->_turning = false;
-        os_unfair_lock_unlock(&self->_sliding);
+        if (self->_holds) os_unfair_lock_unlock(&self->_sliding);
+        self->_holds = false;
     } forPhase:kAfterCommit];
 }
 
@@ -382,25 +394,17 @@ static Report between(Report a, Report b, double at) {
     if (_travelled > kClickSlop) return;
     EaselDesign *d = [_scene designAt:_pressed camera:self.camera];
     if (e.clickCount == 2 && d) return [self goTo:d->rect];
-    if (e.clickCount == 1) [self.owner picked:d ? d->name : nil];
+    if (e.clickCount != 1) return;
+    // At once. The page says the same a moment later.
+    [self choose:d ? d->name : nil];
+    [self.owner picked:d ? d->name : nil];
 }
 
 - (void)otherMouseDown:(NSEvent *)e { _travelled = 0; }
 - (void)otherMouseDragged:(NSEvent *)e { [self mouseDragged:e]; }
 
-- (void)mouseMoved:(NSEvent *)e {
-    EaselDesign *d = [_scene designAt:[self pointOf:e] camera:self.camera];
-    [(d ? NSCursor.pointingHandCursor : NSCursor.arrowCursor) set];
-    [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(rests:) object:nil];
-    _under = d ? d->name : nil;
-    if (_under) [self performSelector:@selector(rests:) withObject:nil afterDelay:kNear];
-}
-
-- (void)rests:(id)nothing { if (_under) [self.owner near:_under]; }
-- (void)mouseExited:(NSEvent *)e {
-    [NSCursor.arrowCursor set];
-    _under = nil;
-}
+- (void)mouseMoved:(NSEvent *)e { [([_scene designAt:[self pointOf:e] camera:self.camera] ? NSCursor.pointingHandCursor : NSCursor.arrowCursor) set]; }
+- (void)mouseExited:(NSEvent *)e { [NSCursor.arrowCursor set]; }
 - (void)cursorUpdate:(NSEvent *)e { [self mouseMoved:e]; }
 
 - (void)keyDown:(NSEvent *)e {
@@ -542,10 +546,13 @@ static Report between(Report a, Report b, double at) {
     Sheet *sheet = together ? [self freeSheet:look.size] : nil;
     const bool more = [drawing draw:scene camera:camera look:look into:sheet ? sheet->texture : drawable.texture with:commands];
     if (moves) [self watch:sheet ? nil : drawable commands:commands follows:_askedAt != 0];
+    bool leftOut = false;
     if (sheet) {
         [commands commit];
         [commands waitUntilCompleted];
-        os_unfair_lock_lock(&_sliding);
+        leftOut = !os_unfair_lock_trylock(&_sliding);
+    }
+    if (sheet && !leftOut) {
         os_unfair_lock_lock(&_lock);
         const Camera page = _page;
         _drawn = camera;
@@ -554,10 +561,10 @@ static Report between(Report a, Report b, double at) {
         [CATransaction setDisableActions:YES];
         _over.contents = (__bridge id)sheet->surface;
         _over.hidden = NO;
-        if (moves) [self moveGlassFrom:page to:camera];
+        [self moveGlassFrom:page to:camera];
         [CATransaction commit];
         os_unfair_lock_unlock(&_sliding);
-    } else {
+    } else if (!sheet) {
         [commands presentDrawable:drawable];
         [commands commit];
         // The layer below has the same picture by now.
@@ -578,7 +585,7 @@ static Report between(Report a, Report b, double at) {
     os_unfair_lock_unlock(&_lock);
     if (rests) dispatch_async(dispatch_get_main_queue(), ^{ [self restAt:camera]; });
     // Asleep until something happens. The last picture stays.
-    if (!moving && !dirty && !more && !rests && (together || _after == kUntilShown)) link.paused = YES;
+    if (!moving && !dirty && !more && !rests && !leftOut && (together || _after == kUntilShown)) link.paused = YES;
 }
 
 - (void)restAt:(Camera)camera {

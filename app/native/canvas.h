@@ -76,6 +76,7 @@ typedef struct { float u0, v0, u1, v1, width, height; } Word;
     CGRect rect;
     double unit, version;
     bool sharp, made;
+    int mark;  // Where its comments are: waiting, working, answered, or -1 for none that is open.
     NSString *name, *label, *note, *problem;
     EaselPicture *picture;
 }
@@ -113,7 +114,6 @@ typedef struct { double fps, worst; int late, frames; double asked, made, chip; 
 - (void)moved;                                     // The person moves it right now.
 - (void)leaves;                                    // The canvas begins to move, and the page with it.
 - (void)rested:(Camera)camera;                     // The canvas stopped here.
-- (void)near:(NSString *)name;                     // The pointer came to rest on a design.
 - (void)picked:(NSString *)name;                   // A design was clicked, or nil: the canvas beside them.
 - (void)measured:(Smoothness)how;                  // How the last movement was, as it really was on screen.
 @end
@@ -126,6 +126,7 @@ typedef struct { double fps, worst; int late, frames; double asked, made, chip; 
 @property (nonatomic) NSEdgeInsets covered;        // What lies over it: the sidebar and the toolbar.
 @property (nonatomic, readonly) EaselScene *scene;
 - (void)show:(EaselScene *)scene pictures:(EaselPictures *)pictures remembering:(NSString *)ident;
+- (void)choose:(NSString *)name;                   // Draws the ring around this design, or none.
 - (void)goTo:(CGRect)rect;                         // Glides there.
 - (void)zoomBy:(double)factor;
 - (void)pageTurnsTo:(Camera)camera;                // The same, while the page is being put on screen: the slide goes with it.

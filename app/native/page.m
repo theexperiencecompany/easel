@@ -452,6 +452,11 @@ static NSArray<NSValue *> *rects_of(NSArray *told) {
             self.early = nil;
             [self picked:early];
         }
+    } else if ([type isEqual:@"go"]) {
+        EaselDesign *d = [self.surface.scene designNamed:m[@"name"]];
+        if (d) [self.surface goTo:d->rect];
+    } else if ([type isEqual:@"focus"]) {
+        [self.surface choose:[m[@"name"] isKindOfClass:NSString.class] ? m[@"name"] : nil];
     } else if ([type isEqual:@"claim"]) {
         self.glass.designs = rects_of(m[@"designs"]);
         self.glass.boxes = rects_of(m[@"boxes"]);
@@ -528,8 +533,6 @@ static CALayer *turn_layer(CALayer *in) {
 }
 
 - (void)moved { g_moved = CACurrentMediaTime(); }
-
-- (void)near:(NSString *)name { [self.web.view evaluateJavaScript:[NSString stringWithFormat:@"window.easelNear?.(%@)", js_string(name)] completionHandler:nil]; }
 
 - (void)picked:(NSString *)name {
     // The canvas is there before its page is. What was clicked by then is handed over when the page tells what it shows.

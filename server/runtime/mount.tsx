@@ -6,7 +6,7 @@ import { type Fields, makeProps } from "./props.ts";
 
 declare global {
   var __EASEL__: {
-    project: string; frame: string; api: string; publicFiles: string; still: boolean;
+    project: string; frame: string; api: string; publicFiles: string; still: boolean; quick: boolean;
     tell(message: Record<string, unknown>): void;
     show(text: string): void;
     crashed(error: Error): void;
@@ -50,10 +50,12 @@ export function mount(Design: ComponentType, Providers: ComponentType<{ children
   const { place } = draw(createElement(Design), Providers, __EASEL__.crashed);
   __EASEL__.height = () => Math.ceil(place.getBoundingClientRect().height);
   new ResizeObserver(() => __EASEL__.tell({ type: "size", height: __EASEL__.height?.() })).observe(place);
-  void __EASEL__.settle(DESIGN_QUIET_MS);
+  void __EASEL__.settle(__EASEL__.quick ? QUICK_QUIET_MS : DESIGN_QUIET_MS);
 }
 
 const DESIGN_QUIET_MS = 300;
+/** Someone clicked and waits. */
+const QUICK_QUIET_MS = 40;
 const COMPONENT_QUIET_MS = 32;
 /** Animations are already at their end in pictures. What still moves after this runs on a timer and never stops. */
 const COMPONENT_PATIENCE_MS = 120;

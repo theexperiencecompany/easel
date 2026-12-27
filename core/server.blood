@@ -13,7 +13,7 @@ pub struct Comment {
     pub n: u64
     /// `open` or `done`.
     pub status: str
-    /// `draft` until the person sends it, `sent`, `taken` once `wait` returned it, or `done`.
+    /// `sent` until an agent asks, `taken` once `wait` returned it, or `done`.
     pub state: str
     /// `.None` when it is about the canvas as a whole.
     pub frame: Option<str>
@@ -188,8 +188,17 @@ pub fn comments(id: str) -> Vec<Comment> needs { std.sys.Env, http.Client } fail
 }
 
 /// The comments the person sent since the last call, as soon as there are any, or `.None` when `ms` passes or the server asks to be called again.
+/// Who runs this command, for the person to read. Empty when nothing says it.
+fn agent() -> str needs { std.sys.Env } {
+    if std.sys.Env.var("CLAUDECODE").is_some() { return "Claude" }
+    if std.sys.Env.var("CODEX_THREAD_ID").is_some() || std.sys.Env.var("CODEX_SANDBOX").is_some() { return "Codex" }
+    if std.sys.Env.var("CURSOR_AGENT").is_some() { return "Cursor" }
+    if std.sys.Env.var("OPENCODE").is_some() { return "OpenCode" }
+    ""
+}
+
 pub fn wait(id: str, ms: u64) -> Option<Vec<Comment>> needs { std.sys.Env, http.Client } fails { Problem, http.ClientError } {
-    let answer = call(http.ClientRequest.get("${project_url(id)}/wait"), std.num.min(ms, STOP_BLOCK_MS)) catch {
+    let answer = call(http.ClientRequest.get("${project_url(id)}/wait?by=${agent()}"), std.num.min(ms, STOP_BLOCK_MS)) catch {
         http.ClientError.Request { kind: .Timeout { phase: .Header | .Total | .Idle }, .. } => return .None,
         e => fail e,
     }

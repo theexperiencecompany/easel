@@ -13,8 +13,8 @@ import { Libraries } from "./libraries.ts";
 import { HOME, ORIGIN, STATE } from "./paths.ts";
 import { type ComponentSource, getProject, type Project, pictureFile, readCanvas, sourceFile, UserError } from "./projects.ts";
 import { Fails, Never, sampleAnswer } from "./sample.ts";
-import { type Compiled, originalSource } from "./source.ts";
-import { compilerFor, frameEntry, framePage, GALLERY, galleryItems, missingCode, type Workspace, Workspaces } from "./workspace.ts";
+import { type Compiled, type Named, originalSource, sourceOfNames } from "./source.ts";
+import { compilerFor, frameEntry, framePage, GALLERY, galleryItems, missingCode, type Use, type Workspace, Workspaces } from "./workspace.ts";
 
 /**
  * The half of Easel that compiles. `easel serve` starts it on a socket of its own when a page needs code,
@@ -98,7 +98,7 @@ async function handle(req: IncomingMessage, res: ServerResponse) {
       if (typeof root === "string") await open(root);
       return code(req, res, url, id);
     }
-    case "frame": return frame(res, getProject(id), rest[0] ?? "", url.searchParams.get("theme") === "light" ? "light" : "dark", url.searchParams.has("still"), url.searchParams.has("alone"));
+    case "frame": return frame(res, getProject(id), rest[0] ?? "", url.searchParams.get("theme") === "light" ? "light" : "dark", url.searchParams.has("still") ? "still" : url.searchParams.has("quick") ? "quick" : "live", url.searchParams.has("alone"));
     case "data": return data(req, res, getProject(id), url);
     case "api": return api(req, res, getProject(rest[0] ?? ""), rest.slice(1));
     case "internal": return internal(req, res, id);
@@ -130,8 +130,15 @@ async function internal(req: IncomingMessage, res: ServerResponse, action: strin
     req.socket.on("close", () => void rest().catch((error: unknown) => console.error("At rest:", error)).finally(() => process.exit(0)));
     return;
   }
-  const asked = (await body(req)) as { project: string; root?: string; frames?: string[]; wanted?: { frame: string; component: ComponentSource }[]; compiled?: Compiled };
-  if (action === "origin") return json(res, 200, { source: asked.compiled ? await originalSource(workspaces, asked.compiled) : null });
+  const asked = (await body(req)) as { project: string; root?: string; frames?: string[]; wanted?: { frame: string; component: ComponentSource }[]; compiled?: Compiled | Named };
+  if (action === "origin") {
+    if (!asked.compiled) return json(res, 200, { source: null });
+    if (!("names" in asked.compiled)) return json(res, 200, { source: await originalSource(workspaces, asked.compiled) });
+    const { frame, names } = asked.compiled;
+    const project = getProject(asked.compiled.project);
+    const workspace = await open(project.root);
+    return json(res, 200, sourceOfNames(project, workspace.bundles.parts(project, frame) ?? [], names));
+  }
   if (action === "wake") {
     await open(asked.root ?? "");
     return json(res, 200, { ok: true });
@@ -154,9 +161,9 @@ async function internal(req: IncomingMessage, res: ServerResponse, action: strin
   throw new UserError(404, "Not found");
 }
 
-async function frame(res: ServerResponse, project: Project, name: string, theme: string, still: boolean, alone: boolean) {
+async function frame(res: ServerResponse, project: Project, name: string, theme: string, use: Use, alone: boolean) {
   if (name !== GALLERY && !existsSync(sourceFile(project, name, readCanvas(project).frames[name]))) throw new UserError(404, `No design ${name}.tsx in ${project.dir}`);
-  send(res, 200, { "content-type": "text/html", "cache-control": "no-store" }, await framePage(await open(project.root), project, name, theme, still, alone));
+  send(res, 200, { "content-type": "text/html", "cache-control": "no-store" }, await framePage(await open(project.root), project, name, theme, use, alone));
 }
 
 /** Everything a design's page loads: `f` is a file as code, `a` a file as it is, `lib` a package, `public` the app's public folder. */

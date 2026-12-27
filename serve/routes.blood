@@ -7,6 +7,8 @@ const NO_CACHE: str = "cache-control: no-cache\r\n"
 const WAIT_MS: u64 = 50_000
 /// The command calls again straight after a timeout, so only a real stop changes what the person sees.
 const SETTLE_MS: u64 = 1_000
+/// So long after a comment on an element was added, the agent gets it.
+const GATHER_MS: u64 = 1_200
 const FILE_MS: u64 = 40
 const PING_MS: u64 = 25_000
 
@@ -430,7 +432,8 @@ priv fn Server.api(mut s: Server, i: u64, r: Request) needs { std.sys.Fs, std.sy
         }
         "GET wait" => {
             s.comments(at)?
-            let sent = s.open[at].comments[0].has_sent()
+            for part in r.query.split("&") { if part.starts_with("by=") { s.open[at].agent = part[3..].clone() } }
+            let sent = s.open[at].comments[0].has_sent() && !s.is_due(.Give(id.clone()))
             let client = s.net.token(i)
             s.waiters.push(Waiter { client, id: id.clone() })
             if sent { s.wake_agents(at)? } else { s.after(WAIT_MS, .WaitOver(client)) }
@@ -450,13 +453,6 @@ priv fn Server.api(mut s: Server, i: u64, r: Request) needs { std.sys.Fs, std.sy
             s.pictures.want(id, look.frames, look.sharp)
             s.reply(i, ok)
         }
-        "POST send" => {
-            s.comments(at)?
-            s.open[at].comments[0].send()
-            s.comments_changed(at)?
-            s.wake_agents(at)?
-            s.reply(i, ok)
-        }
         "POST origin" => {
             let found = read_body<Found>(r)?
             let compiled = found.compiled.clone() ?? .Null
@@ -474,11 +470,11 @@ priv fn Server.api(mut s: Server, i: u64, r: Request) needs { std.sys.Fs, std.sy
             let .Some(k) = c.find(n) else { fail refused(404, "No comment $n. Run: easel comments") }
             let about = c.saved.entries[k].text.clone()
             let said = ""
-            if r.part(5) == "edit" || r.part(5) == "remove" {
-                if r.part(5) == "edit" {
+            if r.part(5) == "edit" || r.part(5) == "remove" || r.part(5) == "answer" {
+                if r.part(5) != "remove" {
                     let text = (closing.text ?? "").trim()
                     if text.is_empty() { fail refused(400, "A comment needs some text") }
-                    c.change(k, text)
+                    if r.part(5) == "edit" { c.change(k, text) } else { c.answer(k, text) }
                 } else {
                     if !c.saved.entries[k].annotation.is_null() { s.net.tell("agentation/$id", "{\"type\":\"annotation.updated\",\"payload\":${c.saved.entries[k].resolved("human")}}", "annotation.updated") }
                     c.drop(n)
@@ -524,10 +520,10 @@ fn Server.keep_origin(mut s: Server, id: str, comment: str, origin: Origin) need
     if s.open[at].comments[0].set_origin(comment, origin.clone()) { s.comments_changed(at) catch { Refused { message, .. } => std.sys.Stdio.eprintln(message) } }
 }
 
-fn Server.tell_waiting(mut s: Server, at: u64) { s.net.tell(s.open[at].project.id.clone(), "{\"type\":\"waiting\",\"waiting\":${s.is_waiting(at)}}") }
+fn Server.tell_waiting(mut s: Server, at: u64) { s.net.tell(s.open[at].project.id.clone(), "{\"type\":\"waiting\",\"waiting\":${s.is_waiting(at)},\"agent\":${std.json.encode(s.open[at].agent)}}") }
 
 /// Comments were sent. The first waiting agent gets them, and any others ask again.
-priv fn Server.wake_agents(mut s: Server, at: u64) needs { std.sys.Fs, std.sys.Clock } fails { Refused } {
+fn Server.wake_agents(mut s: Server, at: u64) needs { std.sys.Fs, std.sys.Clock } fails { Refused } {
     let id = s.open[at].project.id.clone()
     let clients: Vec<u64> = [w.client for w in s.waiters if w.id == id]
     if clients.is_empty() { return }
@@ -639,6 +635,7 @@ priv fn Server.agentation(mut s: Server, i: u64, r: Request, at: u64) needs { st
             let kept = c.put(read_body<std.json.Value>(r)?)
             s.open[at].comments = [c]
             s.comments_changed(at)?
+            s.after(GATHER_MS, .Give(id.clone()))
             s.answer(i, 201, JSON, "", kept)
         }
         "PATCH annotations" => {
