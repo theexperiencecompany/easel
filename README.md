@@ -53,7 +53,7 @@ Measured on a MacBook Pro (M5 Pro, 24 GB) at 120 Hz, in the real app, with every
 | Pinching and panning with everything in view | 119 to 120 fps, slowest frame 12 ms |
 | The same zoom with no picture loaded yet | 105 fps, slowest frame 59 ms |
 | Everything drawn on the canvas after opening | 2.6 s |
-| Every component compiled and pictured from nothing | 3,362 of 3,372 variations in under 4 minutes |
+| Every component compiled and pictured from nothing | 3,362 of 3,372 variations in under 5 minutes |
 | 41 full screens pictured | 10 to 18 s |
 | Memory with all of it open | about 250 MB for the canvas, 45 MB graphics, 47 MB app |
 | Highest while zooming hard | 561 MB for the canvas |
