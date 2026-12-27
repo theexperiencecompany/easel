@@ -109,7 +109,7 @@ Both pages call `window.webkit.messageHandlers.easel.postMessage(...)`:
 From `/canvas/...`, since the app draws the canvas and this page only lies over it (`canvas/src/surface.ts`):
 
 - `{ "type": "scene", "project": "<id>", ... }`: what is where, as compact lists. The page lays everything out, the app draws it.
-- `{ "type": "claim", "designs": [[x, y, w, h]], "boxes": [[x, y, w, h]], "all": false, "slides": true }`: where the page wants the mouse. Designs are in canvas points, boxes in window points, and `all` is for commenting. Everywhere else the canvas has it. `slides` says that something on the page belongs to a place on the canvas. Then the app moves the page along, in the same transaction as the canvas, or the two would come apart by two frames. `window.easelLeaves()` says that this begins, and the page hides what stands still in the window.
+- `{ "type": "claim", "designs": [[x, y, w, h]], "boxes": [[x, y, w, h]], "all": false, "slides": true, "keeps": false }`: where the page wants the mouse. Designs are in canvas points, boxes in window points, and `all` is for commenting. Everywhere else the canvas has it. `slides` says that something on the page belongs to a place on the canvas. Then the app moves the page along, in the same transaction as the canvas, or the two would come apart by two frames. `window.easelLeaves()` says that this begins, and the page hides what stands still in the window. `keeps` is for something that covers the canvas, such as two designs compared: what two fingers do is for the page as well.
 - `{ "type": "focus", "name": "v1" }`, or `null`: the chosen design.
 - `{ "type": "scrolls", "room": [up, left, down, right] }`: how far what lies under the pointer in a design can still scroll. Two fingers that start in such a direction scroll the design, all else moves the canvas, and it holds until they are lifted.
 
@@ -117,13 +117,17 @@ The app answers with `window.easelRested({ x, y, zoom, turn })` when the canvas 
 
 On `/canvas/...` the app runs `window.easelShow("<id>")` to switch project without a page load. The page lies under the app's glass: `--covered-left` and `--covered-top` on the root element say how many points of it are covered, before the page's own code runs and whenever that changes.
 
-The app keeps its open tabs in `~/.easel/app.json`, and removes `~/.easel/open` once it has read it. To see the window, write the path of a PNG to `~/.easel/look`: the app writes a picture of its window there and then removes `look`. It needs no permission and works while other windows cover it. What goes wrong is in `~/.easel/app.log`.
+The app keeps its open tabs, the pinned projects and when each project was last looked at in `~/.easel/app.json`, and removes `~/.easel/open` once it has read it. To see the window, write the path of a PNG to `~/.easel/look`: the app writes a picture of its window there and then removes `look`. It needs no permission and works while other windows cover it. What goes wrong is in `~/.easel/app.log`.
 
 A change to how the canvas moves has to pass `app/tests/hand.sh`: random gestures with the pointer on a design in use, every frame looked at.
 
 A change to locks or to what the two threads do to layers has to pass `app/tests/freeze.sh`, which makes the moment they meet longer.
 
 A change to clicks, comments or what the page tells the app has to pass `app/tests/monkey.sh`: a person who does random things beside an agent that saves, answers, adds and removes all the time. It checks every act: the outline, a design that runs, the keyboard, what the server got, and that neither app nor page is ever stuck.
+
+The person picks one design of a section over the others with `POST /api/projects/:id/say` `{ "frame": "v2", "pick": true }`. It is a comment with `"pick": true`, and the pick of another design in that section goes away. Deleting it takes it back.
+
+The canvas has `saved`: when each design's own files were last saved, in milliseconds. The page keeps in its `localStorage` when the person last looked at each, and what was saved since is marked. `POST /api/projects/:id/near` `{ "frames": [...] }` says what lies before the person, so that the compiler is up and has read it when they click.
 
 The person changes and deletes comments with `POST /api/projects/:id/comments/:n/edit` `{ "text": "…" }` and `…/remove`. One that an agent had already, or closed, is `sent` again with `"changed": true`.
 

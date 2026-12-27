@@ -593,6 +593,24 @@ static void run(NSString *line) {
                 fprintf(stderr, "found %lu, row %ld, %s%s\n", found.count, (long)[[panel valueForKey:@"list"] selectedRow], panel.visible ? "open" : "away", rows.UTF8String);
             });
         }
+    } else if ([what isEqual:@"project"]) {
+        // project <id> <title of the item> [the new title]: from the menu a right click shows
+        NSMenu *(*menu)(NSString *) = (NSMenu * (*)(NSString *))dlsym(RTLD_MAIN_ONLY, "project_menu");
+        NSString *title = [arg(2) stringByReplacingOccurrencesOfString:@"_" withString:@" "];
+        NSMenuItem *item = menu ? [menu(arg(1)) itemWithTitle:title] : nil;
+        if (!item) { fprintf(stderr, "project: no %s\n", title.UTF8String); return; }
+        [NSApp sendAction:item.action to:item.target from:item];
+        NSString *name = [[w subarrayWithRange:NSMakeRange(MIN(3, w.count), w.count - MIN(3, w.count))] componentsJoinedByString:@" "];
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 500 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+            NSWindow *sheet = window().attachedSheet;
+            NSMutableArray<NSView *> *all = [NSMutableArray arrayWithObjects:sheet.contentView, nil];
+            for (NSUInteger i = 0; i < all.count; i++) {
+                [all addObjectsFromArray:all[i].subviews];
+                if ([all[i] isKindOfClass:NSTextField.class] && [(NSTextField *)all[i] isEditable]) [(NSTextField *)all[i] setStringValue:name];
+            }
+            if (sheet) [window() endSheet:sheet returnCode:NSAlertFirstButtonReturn];
+            fprintf(stderr, "project %s%s\n", title.UTF8String, sheet ? ", asked" : "");
+        });
     } else if ([what isEqual:@"widen"]) {
         // Holds the drawing thread for this many milliseconds between moving the page and handing the frame over. What only goes wrong there now does.
         Method m = class_getInstanceMethod([surface() class], NSSelectorFromString(@"moveGlassFrom:to:"));

@@ -35,6 +35,9 @@ Designs live in `.easel/`, which git ignores.
 
 - **Runs the real thing.** Your components, styles, fonts and icons, compiled from your working tree. Click a design and it is live: type, click, scroll.
 - **Takes comments two ways.** A field under every design, and [Agentation](https://github.com/benjitaylor/agentation) for pointing at one element. Both reach the agent at once. Change one it already had, or was done with, and it comes back to the agent.
+- **Shows what changed.** A green dot on every design an agent touched since you last looked, and a button that takes you from one to the next.
+- **Helps you choose.** Put two designs beside each other, both running, at the same size. Pick one, and the agent goes on with it.
+- **Finds anything.** Command K searches every project, section and design.
 - **Draws flows.** `easel flow "Sign in" login home` lays screens out with arrows. Agents say what goes after what, never a coordinate.
 - **Shows everything you have.** `easel catalog src` puts every component on one canvas, each in several variations with made-up props that fit its types.
 - **Plays videos and shows images.** `easel add --media ~/clips/*.mp4`.

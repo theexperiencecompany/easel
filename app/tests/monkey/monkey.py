@@ -168,12 +168,14 @@ class Person:
             if not v: bad(f'{text!r} was sent and is not in the list')
         return 'enter'
     def open_thread(self):
+        if self.bar() != 'open': return 'thread (no bar)'
         b = js("(()=>{const r=[...document.querySelectorAll('.comment .row')].filter(e=>{const b=e.getBoundingClientRect(),l=e.closest('ul').getBoundingClientRect();return b.top>=l.top-1&&b.bottom<=l.bottom+1});if(!r.length)return null;const e=r[Math.floor(Math.random()*r.length)],b=e.getBoundingClientRect();return [b.x+b.width/2,b.y+14,e.getAttribute('aria-expanded')]})()")
         if not b: return 'thread (none)'
-        send(f'click {b[0]:.0f} {b[1]:.0f}'); v, _ = until("document.querySelectorAll('.comment li.open').length===" + ('0' if b[2] == 'true' else '1'), 2)
-        if not v: bad('a comment was clicked and did not open or close')
+        js(HEARD % ''); send(f'click {b[0]:.0f} {b[1]:.0f}'); v, _ = until("document.querySelectorAll('.comment li.open').length===" + ('0' if b[2] == 'true' else '1'), 2)
+        if not v: bad(f'a comment was clicked at {b} and did not open or close: {js("[window.__c,document.querySelector(\'.comment\')?.style.cssText]")} {dump()}')
         return 'thread'
     def edit(self):
+        if self.bar() != 'open': return 'edit (no bar)'
         b = js("(()=>{const e=document.querySelector('.comment .thread button');if(!e)return null;const b=e.getBoundingClientRect();return [b.x+b.width/2,b.y+b.height/2]})()")
         if not b: return 'edit (no thread)'
         js(HEARD % ''); on = js(f"document.elementFromPoint({b[0]},{b[1]})?.innerText"); send(f'click {b[0]:.0f} {b[1]:.0f}'); v, _ = until("!!document.querySelector('.comment .edit textarea')", 2)
@@ -257,6 +259,57 @@ class Person:
         v, ms = until(f"location.pathname.includes('{ID}')&&!!document.querySelector('.world')", 8); took('coming back to a project', ms)
         if not v: bad('the project did not come back')
         self.chosen = None; time.sleep(.6); return 'other project and back'
+    def tap(self, sel):
+        """Clicks the middle of something on the page. False when it is not there."""
+        b = js(f"(()=>{{const e=document.querySelector({json.dumps(sel)});if(!e||getComputedStyle(e.closest('.comment')??e).visibility==='hidden')return null;const b=e.getBoundingClientRect();return [b.x+b.width/2,b.y+b.height/2]}})()")
+        if b: send(f'click {b[0]:.0f} {b[1]:.0f}')
+        return bool(b)
+    def ringed(self):
+        return next((f for f in FRAMES if (self.where(f) or [0] * 5)[4]), None)
+    def pick(self):
+        if self.pointing or self.bar() != 'open' or not self.chosen: return 'pick (no bar)'
+        was = js("!!document.querySelector('.comment button.picked')")
+        if not self.tap('.comment [aria-label="Pick this one"], .comment button.picked'): return 'pick (not offered)'
+        v, ms = until(f"!!document.querySelector('.comment button.picked')!=={json.dumps(was)}", 3); took('picking', ms)
+        if not v: bad(f'{self.chosen}: picking changed nothing')
+        picked = [c['frame'] for c in api('comments') if c['pick']]
+        if (self.chosen in picked) == was: bad(f'{self.chosen} was {"taken back" if was else "picked"} and the server has {picked}')
+        for section in (['plain', 'grabs', 'dialog', 'list'], ['ticks', 'crash', 'heavy', 'tall', 'extra1', 'extra2', 'extra3']):
+            if sum(f in section for f in picked) > 1: bad(f'two picked in one section: {picked}')
+        return f'pick {self.chosen}'
+    def compare(self):
+        if self.pointing or self.bar() != 'open' or not self.chosen or not self.tap('.comment [aria-label^="Compare"]'): return 'compare (not offered)'
+        v, _ = until("(document.querySelector('.status')?.innerText??'').includes('Click the design to compare')", 2)
+        if not v: bad('asking for a comparison said nothing'); return 'compare'
+        other = rnd.choice([f for f in FRAMES if f != self.chosen]); there = self.where(other); s = self.spot(other)
+        if not s: self.escape(); return 'compare, given up'
+        send(f'click {s[0]:.0f} {s[1]:.0f}'); v, ms = until("document.querySelectorAll('.compare iframe').length===2", 4)
+        if not v:
+            if (self.where(other) or [0])[:2] == there[:2]: bad(f'{self.chosen} and {other} were not put beside each other {dump()}')
+            else: self.escape()
+            self.chosen = self.ringed(); return 'compare, missed'
+        took('two beside each other', ms); time.sleep(rnd.choice([.1, .8]))
+        if rnd.random() < .4:
+            was = js("document.querySelector('.compare button').innerText"); self.tap('.compare button'); v, _ = until(f"document.querySelector('.compare button').innerText!=={json.dumps(was)}", 3)
+            if not v: bad('picking in the comparison changed nothing')
+        if rnd.random() < .5: send('key  53')
+        else: self.tap('.compare section:last-child header button:last-child')
+        v, _ = until("!document.querySelector('.compare')", 2)
+        if not v: bad(f'the comparison did not close {dump()}')
+        self.chosen = self.ringed(); return f'compare with {other}'
+    def news(self):
+        if self.pointing or not js("!!document.querySelector('.news')"): return 'news (none)'
+        if rnd.random() < .7: self.tap('.news button'); time.sleep(.9); return 'news, next'
+        self.tap('.news .seen'); v, _ = until("!document.querySelector('.news')", 1)
+        # The agent may have saved another one by now.
+        return 'news, seen' + ('' if v else ' and more')
+    def search(self):
+        if self.pointing: return 'search (pointing)'
+        name = rnd.choice(FRAMES); send('choose Search…'); time.sleep(.3); found = ask(f'find {name}', 'found ', 5)
+        if f'| {name} (' not in found: bad(f'{name} was not found: {found}'); return 'search'
+        send('find-does insertNewline:'); v, _ = until(f"(document.querySelector('.comment textarea')?.placeholder??document.querySelector('.comment.folded button')?.title??'').includes({json.dumps(name)})", 4)
+        if not v: bad(f'{name} was chosen in the search and did not come {dump()}')
+        time.sleep(.5); self.chosen = name; self.thread = None; return f'search {name}'
     def quiet(self): send('choose Pictures Only'); time.sleep(.4); n = js("document.querySelectorAll('iframe').length"); send('choose Pictures Only'); time.sleep(.2); return 'pictures only' + ('' if n == 0 else bad('Pictures Only left designs running') or '')
     def size(self): send(f'size {rnd.choice([1100, 1300, 1512])} {rnd.choice([760, 949])}'); time.sleep(.3); send('size 1512 949'); time.sleep(.5); return 'resize'
     def list(self):
@@ -293,7 +346,7 @@ def main():
     send('click 89 620'); time.sleep(.2)
     if 'EaselList' in ask('under', 'under '): send('click 173 26'); time.sleep(.6); send('choose Show Everything'); time.sleep(.6)
     for t in (listener, worker): threading.Thread(target=t, daemon=True).start()
-    p = Person(); acts = [(p.click, 8), (p.type, 7), (p.enter, 4), (p.open_thread, 3), (p.edit, 2), (p.fold, 1), (p.escape, 1), (p.nowhere, 2), (p.use, 5), (p.move, 6), (p.fit, 2), (p.point, 2), (p.leave, 1), (p.quiet, 1), (p.size, 1), (p.list, 2)]
+    p = Person(); acts = [(p.click, 8), (p.type, 7), (p.enter, 4), (p.open_thread, 3), (p.edit, 2), (p.fold, 1), (p.escape, 1), (p.nowhere, 2), (p.use, 5), (p.move, 6), (p.fit, 2), (p.point, 2), (p.leave, 1), (p.quiet, 1), (p.size, 1), (p.list, 2), (p.pick, 3), (p.compare, 3), (p.news, 2), (p.search, 2)]
     everything = [a for a, n in acts for _ in range(n)]
     try:
         for i in range(ACTS):
