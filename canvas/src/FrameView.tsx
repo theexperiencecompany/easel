@@ -15,6 +15,8 @@ type Props = {
 export const FrameView = memo(function FrameView({ project, name, theme, x, y, width, height, hasPicture, dataVersion, onFocus, attach }: Props) {
   const frame = useRef<HTMLIFrameElement>(null);
   const [drawn, setDrawn] = useState(false);
+  /** Until the canvas hears what happens inside, the pointer goes through to it. A page that still loads would swallow every pinch and scroll. */
+  const [heard, setHeard] = useState(false);
 
   useEffect(() => onDesignMessage((message, source) => {
     // Over a picture the design waits until it has settled, so the swap cannot be seen. Without one, sooner is better.
@@ -34,16 +36,20 @@ export const FrameView = memo(function FrameView({ project, name, theme, x, y, w
       onFocus(name, !usesKeys);
     });
     inside.addEventListener("click", click, true);
+    setHeard(true);
     release.current = () => { detach(); inside.removeEventListener("click", click, true); };
   };
 
   const loadedData = useRef(dataVersion);
   useEffect(() => {
-    if (dataVersion !== loadedData.current) frame.current?.contentWindow?.location.reload();
+    if (dataVersion !== loadedData.current) {
+      setHeard(false);
+      frame.current?.contentWindow?.location.reload();
+    }
     loadedData.current = dataVersion;
   }, [dataVersion]);
 
   return (
-    <iframe ref={frame} id={`frame-${name}`} title={name} src={`/frame/${project}/${name}?theme=${theme}`} className={drawn ? `drawn ${theme}` : ""} style={{ left: x, top: y, width, height }} onLoad={onLoad} />
+    <iframe ref={frame} id={`frame-${name}`} title={name} src={`/frame/${project}/${name}?theme=${theme}`} className={drawn ? `drawn ${theme}` : ""} style={{ left: x, top: y, width, height, pointerEvents: heard ? "auto" : "none" }} onLoad={onLoad} />
   );
 });

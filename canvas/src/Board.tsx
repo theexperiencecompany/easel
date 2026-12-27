@@ -15,6 +15,8 @@ const COVER_PADDING = 48;
 const KEEP_LIVE = 2;
 /** A design starts once the pointer has rested on it. Starting takes a moment, and must never happen while the canvas moves. */
 const REST_MS = 160;
+/** Nor right after: whoever just zoomed will likely zoom on. */
+const AFTER_MOVE_MS = 450;
 /** Small designs are looked at, not used. */
 const LIVE_ZOOM = 0.35;
 const MOST_WANTED = 400;
@@ -65,8 +67,11 @@ export function Board({ canvas, cover, dataVersion }: { canvas: Canvas; cover: b
     const y = Math.min(Math.max(at.y + at.height + BOX_GAP, BOX_MARGIN), height - box.current.offsetHeight - BOX_MARGIN);
     box.current.style.transform = `translate(${Math.round(x)}px, ${Math.round(y)}px)`;
   }, []);
+  const movedAt = useRef(0);
+  const pointer = useRef({ x: -1, y: -1 });
   const move = useCallback((camera: Camera) => {
     clearTimeout(resting.current);
+    movedAt.current = performance.now();
     // Pictures wait while the canvas moves: the whole machine is there for that.
     if (asked.current) ask(scene.current.canvas.id, [], false);
     asked.current = false;
@@ -174,9 +179,12 @@ export function Board({ canvas, cover, dataVersion }: { canvas: Canvas; cover: b
   // A picture comes alive when the pointer rests on it, so it is running by the time it is used.
   const hover = ({ clientX, clientY }: { clientX: number; clientY: number }) => {
     const name = frameAt(placed, camera.current, clientX, clientY);
-    clearTimeout(resting.current);
-    if (name && camera.current.zoom >= LIVE_ZOOM) resting.current = setTimeout(() => wake(name), REST_MS);
     if (view.current) view.current.style.cursor = name ? "pointer" : "";
+    // The browser also says so when the canvas moved under a pointer that did not.
+    if (pointer.current.x === clientX && pointer.current.y === clientY) return;
+    pointer.current = { x: clientX, y: clientY };
+    clearTimeout(resting.current);
+    if (name && camera.current.zoom >= LIVE_ZOOM && performance.now() - movedAt.current > AFTER_MOVE_MS) resting.current = setTimeout(() => wake(name), REST_MS);
   };
 
   if (placed.frames.size === 0) return <p className="empty">Nothing here yet. Designs appear as the agent adds them.</p>;

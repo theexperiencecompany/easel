@@ -98,12 +98,12 @@ export class Painter {
     this.#element.remove();
   }
 
-  /** The camera moved. */
+  /** The camera moved. Called while the browser makes a frame, so it is drawn into that one: waiting for the next is a lag one can feel. */
   move() {
     this.#movedAt = performance.now();
     clearTimeout(this.#rest);
     this.#rest = setTimeout(() => this.#settle(), REST_MS);
-    this.#wake();
+    this.#paint();
   }
 
   /** The scene changed. */
@@ -125,12 +125,15 @@ export class Painter {
   }
 
   #wake() {
-    this.#frame ||= requestAnimationFrame(() => {
-      this.#frame = 0;
-      const from = performance.now();
-      this.#draw();
-      this.#longest = Math.max(this.#longest, performance.now() - from);
-    });
+    this.#frame ||= requestAnimationFrame(() => this.#paint());
+  }
+
+  #paint() {
+    cancelAnimationFrame(this.#frame);
+    this.#frame = 0;
+    const from = performance.now();
+    this.#draw();
+    this.#longest = Math.max(this.#longest, performance.now() - from);
   }
 
   #draw() {

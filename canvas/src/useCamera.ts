@@ -7,6 +7,14 @@ const PADDING = 80;
 const CLICK_SLOP = 4;
 const WHEEL_ZOOM = 0.01;
 const KEY_ZOOM = 1.25;
+/** A pinch zooms this much more than the fingers spread. From everything to one design is a long way for a hand. */
+const PINCH = 1.5;
+/** After a pinch the zoom runs on and slows down, with this time to fall to a third. */
+const GLIDE_MS = 70;
+/** Slower than this, in doublings a millisecond, it stands still. */
+const GLIDE_LEAST = 0.00015;
+/** The fingers have to be this fresh from moving, or they had stopped before they let go. */
+const GLIDE_FRESH_MS = 50;
 
 type Options = {
   view: RefObject<HTMLDivElement | null>; world: RefObject<HTMLDivElement | null>;
@@ -30,6 +38,8 @@ export function useCamera(options: Options) {
   latest.current = options;
   const settling = useRef<ReturnType<typeof setTimeout>>(undefined);
   const drawing = useRef(0);
+  /** The zoom that runs on after a pinch. */
+  const gliding = useRef(0);
 
   const move = useCallback((next: Camera) => {
     camera.current = next;
@@ -64,8 +74,21 @@ export function useCamera(options: Options) {
     const stop = new AbortController();
     const options = { signal: stop.signal, passive: false, capture: true };
     let scale = 1;
+    let speed = 0;
+    let pinchedAt = 0;
+    let where = { x: 0, y: 0 };
+    const glide = (before: number) => {
+      gliding.current = requestAnimationFrame((now) => {
+        const passed = Math.min(32, Math.max(0, now - before));
+        move(zoomAt(camera.current, where, 2 ** (speed * passed)));
+        speed *= Math.exp(-passed / GLIDE_MS);
+        if (Math.abs(speed) > GLIDE_LEAST) glide(now);
+      });
+    };
+    const hold = () => cancelAnimationFrame(gliding.current);
 
     target.addEventListener("wheel", (event) => {
+      hold();
       if (event.ctrlKey || event.metaKey) {
         event.preventDefault();
         return move(zoomAt(camera.current, place(event.clientX, event.clientY), Math.exp(-event.deltaY * WHEEL_ZOOM)));
@@ -77,13 +100,24 @@ export function useCamera(options: Options) {
       move({ ...camera.current, x: camera.current.x - event.deltaX, y: camera.current.y - event.deltaY });
     }, options);
 
-    target.addEventListener("gesturestart", (event) => { event.preventDefault(); scale = 1; }, options);
+    target.addEventListener("gesturestart", (event) => { event.preventDefault(); hold(); scale = 1; speed = 0; pinchedAt = performance.now(); }, options);
     target.addEventListener("gesturechange", (event) => {
       event.preventDefault();
       const gesture = event as Gesture;
-      move(zoomAt(camera.current, place(gesture.clientX, gesture.clientY), gesture.scale / scale));
+      const factor = (gesture.scale / scale) ** PINCH;
+      where = place(gesture.clientX, gesture.clientY);
+      move(zoomAt(camera.current, where, factor));
       scale = gesture.scale;
+      const now = performance.now();
+      // Smoothed, because the steps of a trackpad are uneven.
+      if (now > pinchedAt) speed = speed * 0.6 + (Math.log2(factor) / (now - pinchedAt)) * 0.4;
+      pinchedAt = now;
     }, options);
+    target.addEventListener("gestureend", (event) => {
+      event.preventDefault();
+      if (performance.now() - pinchedAt < GLIDE_FRESH_MS) glide(performance.now());
+    }, options);
+    target.addEventListener("pointerdown", hold, options);
 
     target.addEventListener("keydown", (event) => {
       const { view, focused, onUnfocus, bounds, frameRect } = latest.current;

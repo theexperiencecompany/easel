@@ -1,11 +1,12 @@
 #!/bin/bash
 # Builds Easel from this folder and puts the `easel` command on this machine. Run it again after an update.
-# EASEL_DIR moves ~/.easel and EASEL_BIN_DIR moves ~/.local/bin.
+# EASEL_DIR moves ~/.easel, EASEL_BIN_DIR moves ~/.local/bin and EASEL_APPS_DIR moves /Applications.
 set -euo pipefail
 cd "$(dirname "$0")"
 here="$(pwd -P)"
 state="${EASEL_DIR:-$HOME/.easel}"
 bin="${EASEL_BIN_DIR:-$HOME/.local/bin}"
+apps="${EASEL_APPS_DIR:-/Applications}"
 link="$bin/easel"
 blood="${BLOOD:-$HOME/.blood/bin/blood}"
 
@@ -30,6 +31,13 @@ npm run build
 "$blood" build easel.cli.main -o build/easel
 bash app/build.sh
 
+# Swapped in whole, so an app that is open keeps its own files until it is opened again.
+mkdir -p "$apps"
+rm -rf "$apps/.Easel.new"
+ditto build/Easel.app "$apps/.Easel.new"
+rm -rf "$apps/Easel.app"
+mv "$apps/.Easel.new" "$apps/Easel.app"
+echo "$apps/Easel.app" > "$state/installed"
 echo "$here" > "$state/home"
 echo "$node" > "$state/node"
 ln -sfn "$here/build/easel" "$link"

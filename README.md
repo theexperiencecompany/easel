@@ -1,3 +1,5 @@
+<img src="docs/icon.png" width="112" alt="">
+
 # Easel
 
 A canvas on your Mac where coding agents design with your app's real components. You look, try and comment. They fix.
@@ -70,7 +72,7 @@ git clone https://github.com/theexperiencecompany/easel
 cd easel && ./install.sh
 ```
 
-Then tell your agent to run `easel guide` inside your codebase. That is all it needs to know.
+That puts Easel in your Applications and the `easel` command on your path. Then tell your agent to run `easel guide` inside your codebase. That is all it needs to know.
 
 ## Your codebase
 

@@ -218,7 +218,9 @@ pub fn shoot(id: str, frames: Vec<str>) -> Option<Vec<Shot>> needs { std.sys.Env
 
 /// Shows the app, in front of other windows only when `front`.
 pub fn start_app(state: str, front: bool) needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { Problem, std.sys.IoError } {
-    let app = "${home(state)?}/build/Easel.app"
+    // Where install.sh put it.
+    let said = std.sys.Fs.read_text("$state/installed") catch { _ => "${home(state)?}/build/Easel.app" }
+    let app = said.trim()
     if !std.sys.Fs.exists(app)? { fail problem("The Easel app is not built: $app is missing. Run install.sh in the Easel folder again.") }
     let cmd = std.sys.command("open")
     if !front { std.sys.arg(mut cmd, "-g") }
