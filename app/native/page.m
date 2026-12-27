@@ -19,6 +19,7 @@ static const NSTimeInterval kAskEvery = 2, kRenderPatience = 6, kCanvasPatience 
 static const NSTimeInterval kWeighEvery = 0.25;
 static const double kMostMegabytes = 900;
 static const NSTimeInterval kSlimAfter = 15;  // The canvas page with no design in use starts over after this long,
+static const NSTimeInterval kCollectAfter = 4, kUntouched = 2;
 static const double kSlimFrom = 140;          // when it holds more megabytes than this. New it has about 60.
 static const NSSize kRenderSize = {1440, 900};
 static const CGFloat kShotScale = 2;  // Unless the page asks for less.
@@ -68,6 +69,10 @@ static void draw_at_full_speed(WKPreferences *preferences) {
 }
 
 // A design must not swallow the app's own shortcuts, so the menu bar is asked first.
+@interface WKProcessPool (Collect)
+- (void)_garbageCollectJavaScriptObjectsForTesting;
+@end
+
 @interface EaselWebView : WKWebView
 @property (nonatomic, weak) EaselSurface *surface;  // The canvas below, which gets what two fingers do.
 @property (nonatomic) NSEdgeInsets room;            // How far what lies under the pointer can still scroll, each way.
@@ -360,6 +365,8 @@ NSString *const kPicturesOnly = @"picturesOnly";
 @property (nonatomic) EaselPictures *pictures;
 @property (nonatomic) EaselPage *web;
 @property (nonatomic) NSView *message;
+@property (nonatomic) NSArray *used;       // Where the designs in use are.
+@property (nonatomic) NSUInteger closes;
 @property (nonatomic) BOOL told;          // The page said what it shows.
 @property (nonatomic) NSString *early;  // Clicked before that.
 @property (nonatomic) NSUInteger claims, visits, turn, shown;  // `turn` counts the places the page was sent to, `shown` is the last it is at.
@@ -458,6 +465,10 @@ static NSArray<NSValue *> *rects_of(NSArray *told) {
     } else if ([type isEqual:@"focus"]) {
         [self.surface choose:[m[@"name"] isKindOfClass:NSString.class] ? m[@"name"] : nil];
     } else if ([type isEqual:@"claim"]) {
+        // Another design is in use, so one was closed, or will be soon.
+        NSArray *designs = m[@"designs"];
+        if (designs.count && ![designs isEqual:self.used]) [self collectSoon];
+        self.used = designs;
         self.glass.designs = rects_of(m[@"designs"]);
         self.glass.boxes = rects_of(m[@"boxes"]);
         self.glass.all = [m[@"all"] boolValue];
@@ -486,6 +497,22 @@ static NSArray<NSValue *> *rects_of(NSArray *told) {
     if (megabytes < kSlimFrom) return;
     note([NSString stringWithFormat:@"%@ holds %.0f MB with no design in use, and starts over", self.ident, megabytes]);
     [self.web startOver];
+}
+
+// A closed design leaves tens of megabytes that WebKit only looks for when it wants more. Looking stops the page for a moment,
+// so it waits until the person has left mouse and keyboard alone.
+- (void)collectSoon {
+    const NSUInteger now = ++self.closes;
+    later(kCollectAfter, ^{ if (now == self.closes) [self collect]; });
+}
+
+- (void)collect {
+    if (CGEventSourceSecondsSinceLastEventType(kCGEventSourceStateCombinedSessionState, kCGAnyInputEventType) < kUntouched) return [self collectSoon];
+    #pragma clang diagnostic push
+    #pragma clang diagnostic ignored "-Wdeprecated-declarations"
+    WKProcessPool *pool = self.web.view.configuration.processPool;
+    #pragma clang diagnostic pop
+    if ([pool respondsToSelector:@selector(_garbageCollectJavaScriptObjectsForTesting)]) [pool _garbageCollectJavaScriptObjectsForTesting];
 }
 
 - (void)leaves { [self.web.view evaluateJavaScript:@"window.easelLeaves?.()" completionHandler:nil]; }

@@ -431,6 +431,14 @@ static void run(NSString *line) {
     } else if ([what isEqual:@"eye"]) {
         Eye e = eye();
         fprintf(stderr, "eye %.1f %.1f %.4f\n", e.x, e.y, e.zoom);
+    } else if ([what isEqual:@"collect"]) {
+        // Frees what no page uses any more, so what is left is what something holds.
+        for (NSString *name in @[@"_garbageCollectJavaScriptObjectsForTesting"]) {
+            SEL sel = NSSelectorFromString(name);
+            id pool = web(0).configuration.processPool;
+            fprintf(stderr, "collect %d\n", [pool respondsToSelector:sel]);
+            if ([pool respondsToSelector:sel]) ((void (*)(id, SEL))objc_msgSend)(pool, sel);
+        }
     } else if ([what isEqual:@"rest"]) {
         // The pointer stays there, as the canvas itself is told.
         NSEvent *e = [NSEvent mouseEventWithType:NSEventTypeMouseMoved location:at(x, y) modifierFlags:0 timestamp:NSProcessInfo.processInfo.systemUptime

@@ -62,7 +62,7 @@ Every component of a large app on one canvas, 3,366 pictures at once, on a MacBo
 | of that, all 3,366 pictures | 56 MB |
 | The same pictures in full, as sharp as a Retina display shows them | 9.6 GB |
 | Highest while zooming hard, with more pictures being taken | 770 MB |
-| With designs of a big app in use, after opening one after another | 800 MB to 1 GB, and back to about 420 MB soon after the last one is closed |
+| With designs of a big app in use | 500 to 600 MB at rest. More while many are opened one after another, until you pause |
 | The server, idle | 6 MB |
 
 | Speed | |
