@@ -1,10 +1,10 @@
 #!/bin/bash
 # A hand on a design in use: random pans, pinches, flicks and pauses with the pointer on it, while every frame of the window is looked at.
-# The design has to stay in its ring, and every movement has to arrive. Fails when it leaves the ring once, or a movement is lost.
+# The design has to stay in its ring, and every movement has to arrive. Fails when it leaves the ring once, a movement is lost, or the app freezes.
 #   hand.sh <project> <frame> [seed] [another frame to run beside it]     for a design at least twice as high as wide
 set -euo pipefail
 cd "$(dirname "$0")/../.."
-export DRIVE_DIR="${DRIVE_DIR:-$PWD/.tmp/app/drive}" EASEL_DIR="${EASEL_DIR:-$HOME/.easel}"
+export DRIVE_DIR="${DRIVE_DIR:-$PWD/.tmp/app/drive}" EASEL_DIR="${EASEL_DIR:-$HOME/.easel-test}"
 drive=app/tests/drive.sh log="$DRIVE_DIR/err.log"
 send() { WAIT=$1 bash "$drive" send "${@:2}"; }
 echo "$1" > "$EASEL_DIR/open"
@@ -36,8 +36,8 @@ for n in range(24):
             z += d
             steps += ['z', d, t] if kind == 'z' else ['b', 0, 0, d, t]
         elif kind == 'w':
-            # Around the moment at which the canvas counts as still.
-            t = random.choice([20, 60, 95, 110, 118, 130, 150, 200])
+            # Around the moment at which the canvas counts as still, and the one after it, at which its page shows itself in the new place.
+            t = random.choice([20, 60, 95, 110, 130, 150, 165, 175, 185, 195, 210])
             steps += ['w', t]
         else:
             dx = random.choice([-12, 12])
@@ -53,5 +53,7 @@ tail -n +2 "$DRIVE_DIR/hand.txt" | while read -r wait line; do
     send "$wait" "$line" < /dev/null
 done
 bash "$drive" stop
-grep "^play" "$log" | awk '{ looks += $3; if ($8 + 0 > worst) worst = $8 + 0; if ($8 + 0 > 4) bad++; if (/ LOST/) lost++ }
-    END { print NR " sequences, " looks + 0 " looks, " bad + 0 " left the ring, at most " worst + 0 " points, " lost + 0 " movements lost"; exit NR == 0 || looks < 500 || bad + lost > 0 }'
+asked=$(($(wc -l < "$DRIVE_DIR/hand.txt") - 1))
+# The last one or two may still be counted when it is stopped. More than that, and the app stopped answering.
+grep "^play" "$log" | awk -v asked="$asked" '{ looks += $3; if ($8 + 0 > worst) worst = $8 + 0; if ($8 + 0 > 4) bad++; if (/ LOST/) lost++ }
+    END { print NR " sequences, " looks + 0 " looks, " bad + 0 " left the ring, at most " worst + 0 " points, " lost + 0 " movements lost"; if (NR < asked - 2) print "It stopped answering after " NR " of " asked; exit NR < asked - 2 || looks < 500 || bad + lost > 0 }'

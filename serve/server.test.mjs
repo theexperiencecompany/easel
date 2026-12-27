@@ -215,7 +215,7 @@ test("a comment on a design goes to the waiting agent at once, and unsent ones s
   assert.equal((await post(api("/say"), { frame: "tall", text: "  Go with this " })).status, 200);
   const { status, body } = await waiting;
   assert.equal(status, 200);
-  assert.deepEqual(body, [{ n: 2, state: "taken", status: "open", frame: "tall", text: "Go with this", element: null, component: null, source: null, replies: [] }]);
+  assert.deepEqual(body, [{ n: 2, state: "taken", status: "open", frame: "tall", text: "Go with this", element: null, component: null, source: null, replies: [], changed: false }]);
   assert.equal((await canvas.next((m) => m.type === "waiting" && !m.waiting)).waiting, false);
   assert.deepEqual((await comments()).map(({ n, state, frame, element }) => ({ n, state, frame, element })), [{ n: 1, state: "draft", frame: "design", element: "button" }, { n: 2, state: "taken", frame: "tall", element: null }]);
   assert.equal((await post(api("/say"), { frame: "nope", text: "x" })).status, 400);
@@ -277,6 +277,38 @@ test("an agent that left does not take a comment meant for the next one", async 
   await sleep(200);
   await post(api("/say"), { frame: "design", text: "For the next" });
   assert.deepEqual((await ask(api("/wait"))).body.map(({ text }) => text), ["For the next"]);
+});
+
+test("the person changes and deletes comments; an agent that had one gets it again", async () => {
+  await post(api("/say"), { frame: "tall", text: "Bigger" });
+  const [said] = (await ask(api("/wait"))).body;
+  const edit = (n, text) => post(api(`/comments/${n}/edit`), { text });
+  assert.equal((await edit(said.n, " Bigger ")).status, 200);
+  assert.equal((await comments()).find(({ n }) => n === said.n).state, "taken", "the same words are no change");
+  assert.equal((await edit(said.n, "Smaller")).status, 200);
+  const [again] = (await ask(api("/wait"))).body;
+  assert.deepEqual([again.n, again.text, again.changed], [said.n, "Smaller", true]);
+  await post(api(`/comments/${said.n}/done`));
+  await edit(said.n, "Much smaller");
+  assert.deepEqual((await ask(api("/wait"))).body.map(({ n, text, changed }) => ({ n, text, changed })), [{ n: said.n, text: "Much smaller", changed: true }]);
+  assert.equal((await edit(said.n, "  ")).status, 400);
+  assert.equal((await edit(99, "x")).status, 404);
+
+  // One on an element, that was not sent: it stays with the person, and Agentation has the new words.
+  await post(agentation("/sessions/s/annotations"), annotation("e", "Bluer"));
+  const draft = (await comments()).at(-1);
+  await edit(draft.n, "Greener");
+  assert.deepEqual([(await comments()).at(-1).state, (await comments()).at(-1).changed], ["draft", false]);
+  assert.equal((await ask(agentation("/sessions/s"))).body.annotations.find(({ id }) => id === "e").comment, "Greener");
+  // Neither changing nor deleting wakes an agent that has nothing to do.
+  const waiting = ask(api("/wait"));
+  await sleep(200);
+  await edit(draft.n, "Red");
+  for (const { n } of [draft, said]) assert.equal((await post(api(`/comments/${n}/remove`))).status, 200);
+  assert.deepEqual((await comments()).filter(({ n }) => n === draft.n || n === said.n), []);
+  await post(api("/say"), { frame: "tall", text: "For the one that waits" });
+  assert.deepEqual((await waiting).body.map(({ text }) => text), ["For the one that waits"]);
+  await post(api(`/comments/${(await comments()).at(-1).n}/remove`));
 });
 
 test("comments and pictures outlive the server", async () => {

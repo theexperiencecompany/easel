@@ -360,6 +360,8 @@ NSString *const kPicturesOnly = @"picturesOnly";
 @property (nonatomic) EaselPictures *pictures;
 @property (nonatomic) EaselPage *web;
 @property (nonatomic) NSView *message;
+@property (nonatomic) BOOL told;          // The page said what it shows.
+@property (nonatomic) NSString *early;  // Clicked before that.
 @property (nonatomic) NSUInteger claims, visits, turn, shown;  // `turn` counts the places the page was sent to, `shown` is the last it is at.
 @property (nonatomic) Camera turned;
 @property (nonatomic) CALayer *marker;
@@ -418,6 +420,8 @@ static NSArray<NSValue *> *rects_of(NSArray *told) {
     [self loadViewIfNeeded];
     self.glass.designs = self.glass.boxes = @[];
     self.surface.slides = false;
+    self.told = NO;
+    self.early = nil;
     self.glass.all = NO;
     if (self.web) return [self.web show:ident path:path];
     self.web = [[EaselPage alloc] initWithPath:path sleeps:YES];
@@ -442,6 +446,12 @@ static NSArray<NSValue *> *rects_of(NSArray *told) {
             self.pictures.project = project;
         }
         [self.surface show:[[EaselScene alloc] initWith:m pictures:self.pictures] pictures:self.pictures remembering:project];
+        self.told = YES;
+        if (self.early && self.web.loaded) {
+            NSString *early = self.early;
+            self.early = nil;
+            [self picked:early];
+        }
     } else if ([type isEqual:@"claim"]) {
         self.glass.designs = rects_of(m[@"designs"]);
         self.glass.boxes = rects_of(m[@"boxes"]);
@@ -522,6 +532,8 @@ static CALayer *turn_layer(CALayer *in) {
 - (void)near:(NSString *)name { [self.web.view evaluateJavaScript:[NSString stringWithFormat:@"window.easelNear?.(%@)", js_string(name)] completionHandler:nil]; }
 
 - (void)picked:(NSString *)name {
+    // The canvas is there before its page is. What was clicked by then is handed over when the page tells what it shows.
+    if (!self.web.loaded || !self.told) { self.early = name; return; }
     [self.web.view evaluateJavaScript:[NSString stringWithFormat:@"window.easelPicked?.(%@)", name ? js_string(name) : @"null"] completionHandler:nil];
 }
 

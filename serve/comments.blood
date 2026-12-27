@@ -13,6 +13,8 @@ struct Entry {
     annotation: std.json.Value
     /// `draft` is not sent yet, `sent` waits for an agent, `taken` is with one, `done` is done.
     state: str
+    /// An agent had it already, and the person changed the words since.
+    changed: bool = false
 }
 
 @derive(std.Json)
@@ -61,6 +63,7 @@ fn Entry.shown(e: Entry) -> easel.core.Comment {
         component: e.component.clone(),
         source: e.source.clone(),
         replies: e.replies.clone(),
+        changed: e.changed,
     }
 }
 
@@ -133,12 +136,30 @@ fn Comments.set_origin(mut c: Comments, id: str, move origin: Origin) -> bool {
     true
 }
 
+/// New words. An agent that had the old ones, or was done with them, gets the comment once more.
+priv fn Entry.reword(mut e: Entry, text: str) {
+    if e.text == text { return }
+    e.text = text.clone()
+    if e.state == "taken" || e.state == "done" {
+        e.state = "sent"
+        e.changed = true
+    }
+}
+
+/// The person changed a comment under its design.
+fn Comments.change(mut c: Comments, i: u64, text: str) {
+    c.saved.entries[i].reword(text)
+    if !c.saved.entries[i].annotation.is_null() { c.saved.entries[i].annotation = with_key(c.saved.entries[i].annotation, "comment", .Str(text.clone())) }
+}
+
+fn Comments.drop(mut c: Comments, n: u64) { c.saved.entries.retain { e => e.n != n } }
+
 fn Comments.edit(mut c: Comments, id: str, change: std.json.Value) -> Option<str> {
     let i = c.at(id)?
     let new = c.saved.entries[i].annotation.clone()
     if change is .Object { keys, values } { for k in 0..keys.len() { new = with_key(new, keys[k], values[k]) } }
     new = with_key(new, "id", .Str(id.clone()))
-    c.saved.entries[i].text = text_at(new, "comment")
+    c.saved.entries[i].reword(text_at(new, "comment"))
     let shown = new.encode()
     c.saved.entries[i].annotation = move new
     .Some(shown)
@@ -154,8 +175,8 @@ fn Comments.find(c: Comments, n: u64) -> Option<u64> {
 fn Comments.reply(mut c: Comments, i: u64, text: str) { c.saved.entries[i].replies.push(easel.core.Reply { from: "agent", text: text.clone() }) }
 
 /// The annotation as Agentation should hear that an agent is done with it.
-fn Entry.resolved(e: Entry) -> str {
-    with_key(with_key(e.annotation, "status", .Str("resolved")), "resolvedBy", .Str("agent")).encode()
+fn Entry.resolved(e: Entry, by: str) -> str {
+    with_key(with_key(e.annotation, "status", .Str("resolved")), "resolvedBy", .Str(by.clone())).encode()
 }
 
 /// The person pressed Send: every open comment goes to the agent, those it already had included.

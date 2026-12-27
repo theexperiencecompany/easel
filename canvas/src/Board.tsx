@@ -10,6 +10,7 @@ import { agentation, agentationRoots, claim, onScreen, scrolls, showScene, tell 
 
 /** The design in use, and the one before it so going back is instant. The rest are pictures: they look the same and cost nothing. */
 const KEEP_LIVE = 2;
+const FOLDED = "easel-comments-hidden";
 const WAKE_MS = 80;
 /** A design nobody uses any more is a picture again after this. It takes a hundred megabytes. */
 const LEFT_MS = 3 * 60_000;
@@ -35,9 +36,16 @@ const ask = (project: string, frames: string[], sharp: boolean) => void fetch(`/
  * One project's canvas. The app draws it and moves it: this page only says what is where.
  * It lies over the canvas, see-through, with the design in use and the comments on it.
  */
-export function Board({ canvas, dataVersion }: { canvas: Canvas; dataVersion: number }) {
+export function Board({ canvas, dataVersion, onRewrite }: { canvas: Canvas; dataVersion: number; onRewrite(): void }) {
   const [measured, setMeasured] = useState<Record<string, number>>({});
   const [live, setLive] = useState<string[]>([]);
+  // Hidden or not, it stays that way, whatever is clicked next.
+  const [isOpen, setOpen] = useState(() => localStorage.getItem(FOLDED) === null);
+  const openBox = (is: boolean) => {
+    if (is) localStorage.removeItem(FOLDED);
+    else localStorage.setItem(FOLDED, "1");
+    setOpen(is);
+  };
   const [warm, setWarm] = useState<string | null>(null);
   const [focused, setFocused] = useState<string | null>(null);
   const [camera, setCamera] = useState<(Camera & { turn: number }) | null>(null);
@@ -150,16 +158,19 @@ export function Board({ canvas, dataVersion }: { canvas: Canvas; dataVersion: nu
   // The comment box goes under its design, but never off the window. Then the app hears where this page wants the mouse.
   useLayoutEffect(() => {
     if (!camera) return;
-    const rect = focused ? placed.frames.get(focused) : undefined;
-    if (box.current && rect) {
-      const at = onScreen(rect, camera);
-      const { offsetWidth: width, offsetHeight: height } = box.current;
-      const x = Math.min(Math.max(at.x + (at.width - width) / 2, BOX_MARGIN), innerWidth - width - BOX_MARGIN);
-      const y = Math.min(Math.max(at.y + at.height + BOX_GAP, BOX_MARGIN), innerHeight - height - BOX_MARGIN);
-      box.current.style.transform = `translate(${Math.round(x)}px, ${Math.round(y)}px)`;
-      // Its design is out of sight, so it would belong to nothing one can see.
-      box.current.style.visibility = at.x > innerWidth || at.y > innerHeight || at.x + at.width < 0 || at.y + at.height < 0 ? "hidden" : "";
-    }
+    const put = () => {
+      const rect = focused ? placed.frames.get(focused) : undefined;
+      if (box.current && rect) {
+        const at = onScreen(rect, camera);
+        const { offsetWidth: width, offsetHeight: height } = box.current;
+        const x = Math.min(Math.max(at.x + (at.width - width) / 2, BOX_MARGIN), innerWidth - width - BOX_MARGIN);
+        const y = Math.min(Math.max(at.y + at.height + BOX_GAP, BOX_MARGIN), innerHeight - height - BOX_MARGIN);
+        box.current.style.transform = `translate(${Math.round(x)}px, ${Math.round(y)}px)`;
+        // Its design is out of sight, so it would belong to nothing one can see.
+        box.current.style.visibility = at.x > innerWidth || at.y > innerHeight || at.x + at.width < 0 || at.y + at.height < 0 ? "hidden" : "";
+      }
+    };
+    put();
     const report = () => {
       const { boxes, marks, isOn } = agentation();
       const own = box.current?.style.visibility === "hidden" ? undefined : box.current?.getBoundingClientRect();
@@ -173,7 +184,10 @@ export function Board({ canvas, dataVersion }: { canvas: Canvas; dataVersion: nu
     const changes = new MutationObserver(later);
     for (const root of [document.body, ...agentationRoots()]) changes.observe(root, { subtree: true, childList: true, attributes: true, attributeFilter: ["class", "style"] });
     addEventListener("resize", later);
-    return () => { clearTimeout(soon); changes.disconnect(); removeEventListener("resize", later); };
+    // It grows with what is typed and said, and must not grow out of the window.
+    const grows = new ResizeObserver(() => { put(); report(); });
+    if (box.current) grows.observe(box.current);
+    return () => { clearTimeout(soon); changes.disconnect(); grows.disconnect(); removeEventListener("resize", later); };
   });
 
   // Inside a design in use, the app wants to know when it is something that scrolls.
@@ -198,7 +212,7 @@ export function Board({ canvas, dataVersion }: { canvas: Canvas; dataVersion: nu
   }, []);
   const focusOn = useCallback((name: string, typing: boolean) => {
     setFocused(name);
-    if (typing) box.current?.querySelector("textarea")?.focus({ preventScroll: true });
+    if (typing) box.current?.querySelector<HTMLTextAreaElement>(".new textarea")?.focus({ preventScroll: true });
   }, []);
 
   if (placed.frames.size === 0) return <p className="empty">Nothing here yet. Designs appear as the agent adds them.</p>;
@@ -230,7 +244,7 @@ export function Board({ canvas, dataVersion }: { canvas: Canvas; dataVersion: nu
       </div>
       {/* The app watches this one move, which it does in the very frame the page shows itself in the new place. */}
       <i className="turn" style={{ transform: `translateX(${camera?.turn ?? 0}px)` }} />
-      {focused && placed.frames.has(focused) && <CommentBox key={focused} project={canvas.id} frame={focused} label={frames[focused]?.label ?? focused} comments={canvas.comments} box={box} onClose={() => setFocused(null)} />}
+      {focused && placed.frames.has(focused) && <CommentBox key={focused} project={canvas.id} frame={focused} label={frames[focused]?.label ?? focused} comments={canvas.comments} box={box} isOpen={isOpen} onOpen={openBox} onRewrite={onRewrite} onClose={() => setFocused(null)} />}
     </>
   );
 }

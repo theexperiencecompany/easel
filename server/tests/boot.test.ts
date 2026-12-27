@@ -35,7 +35,7 @@ function page(answer: (address: string) => Promise<Response>): Page {
     fetch: answer, XMLHttpRequest: Request, HTMLMediaElement: class {}, HTMLImageElement: class {}, HTMLSourceElement: class {}, MutationObserver: Quiet, PerformanceObserver: Quiet, performance, setTimeout, console, URL,
     __EASEL__: { frame: "v1", project: "p-aaaaaa", still: true, bundled: true },
     location: { origin: "http://easel", href: "http://easel/frame/p-aaaaaa/v1" }, addEventListener() {},
-    parent: { postMessage: (message: Told) => told.push(message) },
+    parent: { location: { pathname: "/render" }, postMessage: (message: Told) => told.push(message) },
     document: { fonts: { status: "loaded" }, images: [], querySelectorAll: () => [], getAnimations: () => [], getElementById: () => null, createElement: () => ({ style: {}, dataset: {} }), documentElement: { append() {} } },
   };
   window.window = window;

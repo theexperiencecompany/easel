@@ -13,6 +13,13 @@
   window.navigation?.addEventListener("navigate", (event) => {
     if (event.navigationType !== "reload" && !event.destination.sameDocument && !event.userInitiated && event.cancelable) event.preventDefault();
   });
+  // Many designs put the cursor in a field of theirs when they open, which is a second after the click, when the person already types a comment.
+  // On the canvas a design gets the keyboard from the person only: by a click in it.
+  if (parent !== window && parent.location.pathname.startsWith("/canvas/")) {
+    const { focus } = HTMLElement.prototype;
+    HTMLElement.prototype.focus = function (...how) { if (document.hasFocus()) focus.apply(this, how); };
+    window.focus = () => {};
+  }
   const tell = (message) => parent.postMessage({ easel: true, frame: __EASEL__.frame, ...message }, location.origin);
 
   // Frames share an origin. Each gets its own storage, so one design's saved state never leaks into another.

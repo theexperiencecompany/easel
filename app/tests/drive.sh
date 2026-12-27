@@ -5,10 +5,11 @@ set -euo pipefail
 cd "$(dirname "$0")/../.."
 dir="${DRIVE_DIR:-$PWD/.tmp/app/drive}"
 mkdir -p "$dir"
+name=EaselTest
 case "$1" in
 start)
-    # One Easel on this Mac at a time, whoever started it.
-    if running=$(pgrep -x Easel); then echo "Easel already runs as $running" >&2; exit 1; fi
+    # One test copy at a time. The person's own Easel goes on beside it, with other data, another port and another name.
+    if running=$(pgrep -x "$name"); then echo "A test copy already runs as $running" >&2; exit 1; fi
     # Nobody may see a test copy: it gets a screen that does not exist, and no icon in the Dock.
     unseen="$PWD/.tmp/unseen"
     mkdir -p "$unseen"
@@ -21,14 +22,17 @@ start)
     app="$dir/Easel.app"
     [ "$2" -ef "$app" ] || { rm -rf "$app"; cp -Rc "$2" "$app"; }
     plutil -replace LSUIElement -bool true "$app/Contents/Info.plist"
+    plutil -replace CFBundleIdentifier -string io.heygaia.easel.test "$app/Contents/Info.plist"
+    plutil -replace CFBundleExecutable -string "$name" "$app/Contents/Info.plist"
+    mv -f "$app/Contents/MacOS/Easel" "$app/Contents/MacOS/$name" 2>/dev/null || true
     codesign --force --sign - "$app" 2>/dev/null
     clang -dynamiclib -fobjc-arc -Wall app/tests/driver.m -framework AppKit -framework QuartzCore -framework WebKit -o "$dir/driver.dylib"
     rm -f "$dir/pipe" "$dir/err.log"
     open -g -n "$app" --stderr "$dir/err.log" --env "EASEL_DRIVE=$dir/pipe" --env "DYLD_INSERT_LIBRARIES=$dir/driver.dylib" \
-        --env "EASEL_DIR=${EASEL_DIR:-$HOME/.easel}" --env "EASEL_PORT=${EASEL_PORT:-4777}" ${EASEL_DRIVE_TRACE:+--env EASEL_DRIVE_TRACE=1}
+        --env "EASEL_DIR=${EASEL_DIR:-$HOME/.easel-test}" --env "EASEL_PORT=${EASEL_PORT:-4877}" ${EASEL_DRIVE_TRACE:+--env EASEL_DRIVE_TRACE=1}
     for _ in $(seq 50); do [ -p "$dir/pipe" ] && break; sleep 0.1; done
-    pgrep -nx Easel | tee "$dir/pid" ;;
-send) shift; pgrep -qx Easel || { echo "no Easel runs"; exit 1; }; for line in "$@"; do printf '%s\n' "$line" > "$dir/pipe"; sleep "${WAIT:-0.4}"; done ;;
+    pgrep -nx "$name" | tee "$dir/pid" ;;
+send) shift; pgrep -qx "$name" || { echo "no test copy runs"; exit 1; }; for line in "$@"; do printf '%s\n' "$line" > "$dir/pipe"; sleep "${WAIT:-0.4}"; done ;;
 log) tail -n "${2:-20}" "$dir/err.log" ;;
 stop) kill "$(cat "$dir/pid")" ;;
 screen-off) pkill -f "$PWD/.tmp/unseen/display" ;;

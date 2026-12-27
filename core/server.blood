@@ -23,6 +23,8 @@ pub struct Comment {
     pub component: Option<str>
     pub source: Option<str>
     pub replies: Vec<Reply> = []
+    /// The words changed after an agent had it.
+    pub changed: bool = false
 }
 
 @derive(Eq, std.Json)

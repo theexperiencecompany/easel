@@ -474,11 +474,27 @@ priv fn Server.api(mut s: Server, i: u64, r: Request) needs { std.sys.Fs, std.sy
             let .Some(k) = c.find(n) else { fail refused(404, "No comment $n. Run: easel comments") }
             let about = c.saved.entries[k].text.clone()
             let said = ""
+            if r.part(5) == "edit" || r.part(5) == "remove" {
+                if r.part(5) == "edit" {
+                    let text = (closing.text ?? "").trim()
+                    if text.is_empty() { fail refused(400, "A comment needs some text") }
+                    c.change(k, text)
+                } else {
+                    if !c.saved.entries[k].annotation.is_null() { s.net.tell("agentation/$id", "{\"type\":\"annotation.updated\",\"payload\":${c.saved.entries[k].resolved("human")}}", "annotation.updated") }
+                    c.drop(n)
+                }
+                s.open[at].comments = [c]
+                s.comments_changed(at)?
+                if s.open[at].comments[0].has_sent() { s.wake_agents(at)? }
+                s.reply(i, ok)
+                return
+            }
             if r.part(5) == "done" {
                 c.saved.entries[k].state = "done"
+                c.saved.entries[k].changed = false
                 if closing.note is .Some(note) && !note.is_empty() { c.reply(k, note) }
                 said = closing.note ?? "Done"
-                if !c.saved.entries[k].annotation.is_null() { s.net.tell("agentation/$id", "{\"type\":\"annotation.updated\",\"payload\":${c.saved.entries[k].resolved()}}", "annotation.updated") }
+                if !c.saved.entries[k].annotation.is_null() { s.net.tell("agentation/$id", "{\"type\":\"annotation.updated\",\"payload\":${c.saved.entries[k].resolved("agent")}}", "annotation.updated") }
             } else if r.part(5) == "reply" && !(closing.text ?? "").is_empty() {
                 said = closing.text ?? ""
                 c.reply(k, said)
@@ -629,6 +645,7 @@ priv fn Server.agentation(mut s: Server, i: u64, r: Request, at: u64) needs { st
             let kept = c.edit(r.part(3), read_body<std.json.Value>(r)?) ?? fail refused(404, "No comment ${r.part(3)}")
             s.open[at].comments = [c]
             s.comments_changed(at)?
+            if s.open[at].comments[0].has_sent() { s.wake_agents(at)? }
             s.reply(i, kept)
         }
         "DELETE annotations" => {

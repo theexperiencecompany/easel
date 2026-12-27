@@ -36,7 +36,8 @@ export const FrameView = memo(function FrameView({ project, name, theme, x, y, w
     const click = (event: MouseEvent) => setTimeout(() => {
       // Agentation stops a click it turns into a comment of its own.
       if (event.defaultPrevented && event.cancelBubble) return;
-      const usesKeys = (event.target as Element | null)?.closest?.("input, textarea, select, [contenteditable]");
+      // Also when the click opened something that then took the keyboard, such as a dialog.
+      const usesKeys = [event.target as Element | null, inside.document.activeElement].some((element) => element?.closest?.("input, textarea, select, [contenteditable]"));
       onFocus(name, !usesKeys);
     });
     inside.addEventListener("click", click, true);

@@ -59,7 +59,8 @@ export function agentation(): { boxes: Rect[]; marks: boolean; isOn: boolean } {
   const roots: ParentNode[] = [document, ...hosts.map(({ shadowRoot }) => shadowRoot).filter((root) => root !== null)];
   const parts = roots.flatMap((root) => [...root.querySelectorAll<HTMLElement>('[class*="toolbarContainer"], [data-annotation-popup], [data-annotation-marker], [data-agentation-settings-panel]')]);
   const bar = parts.find(({ className }) => String(className).includes("toolbarContainer"));
-  const boxes = parts.map((part) => part.getBoundingClientRect()).filter(({ width }) => width > 0).map(({ x, y, width, height }) => ({ x, y, width, height }));
+  // Its settings are always there, and mostly out of sight. Claimed all the same, they would be a hole in the canvas.
+  const boxes = parts.filter((part) => getComputedStyle(part).visibility !== "hidden").map((part) => part.getBoundingClientRect()).filter(({ width }) => width > 0).map(({ x, y, width, height }) => ({ x, y, width, height }));
   const marks = parts.some((part) => part.matches("[data-annotation-popup], [data-annotation-marker]"));
   return { boxes, marks, isOn: bar !== undefined && !String(bar.className).includes("collapsed") };
 }

@@ -29,7 +29,7 @@ priv fn push_comment(mut out: str, c: easel.core.Comment) {
     let mark = match c.state {
         "done" => " (done)"
         "draft" => " (not sent yet)"
-        _ => ""
+        _ => if c.changed { " (changed since you had it)" } else { "" }
     }
     out.push("  #${c.n}$mark ${c.text.trim().replace("\n", "\n     ")}\n")
     let on: Vec<str> = []

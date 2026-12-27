@@ -40,6 +40,12 @@ static bool same(Camera a, Camera b) { return a.x == b.x && a.y == b.y && a.zoom
 - (void)dealloc { if (surface) CFRelease(surface); }
 @end
 
+// What WebKit and UIKit use to do something in the moment a transaction goes out.
+enum { kBeforeLayout = 0, kAfterCommit = 2 };
+@interface CATransaction (Phases)
++ (void)addCommitHandler:(void (^)(void))block forPhase:(int)phase;
+@end
+
 @interface EaselSurface () <CAMetalDisplayLinkDelegate>
 @end
 
@@ -78,7 +84,8 @@ static bool same(Camera a, Camera b) { return a.x == b.x && a.y == b.y && a.zoom
     double _shownFor, _lastShown, _worst, _askedAt, _asked, _made, _chip;
     int _shown, _late, _frames;
     // The main thread's own.
-    bool _turning;  // It holds `_sliding`.
+    bool _turning;  // The page goes to `_turned` with the transaction that is open.
+    Camera _turned;
     CGPoint _pressed;
     NSString *_under;  // The design under the pointer.
     double _travelled;
@@ -229,23 +236,27 @@ static NSString *remembered(NSString *ident) { return [@"camera/" stringByAppend
     [self flyTo:zoom_at(c, middle, factor > 0 ? factor : 1 / c.zoom)];
 }
 
-// Called while WebKit changes the page's layers, inside the main thread's transaction. Until that is on screen the drawing
-// thread must not slide the page: it would do so for a place the page is not at yet.
+// Called while WebKit changes the page's layers. The slide has to go with that, in the main thread's transaction, and until it is
+// on screen the drawing thread must not slide the page: it would do so for a place the page is not at yet.
+// Nothing may wait here: Core Animation is in the middle of a change and holds a lock that the drawing thread needs to finish
+// its frame. Just before the transaction goes out nobody holds anything.
 - (void)pageTurnsTo:(Camera)camera {
-    // Two may come before the first is on screen.
-    const bool first = !_turning;
-    if (first) os_unfair_lock_lock(&_sliding);
+    _turned = camera;
+    if (_turning) return;
+    if (![CATransaction respondsToSelector:@selector(addCommitHandler:forPhase:)]) return [self pageIsAt:camera];
     _turning = true;
-    os_unfair_lock_lock(&_lock);
-    _page = camera;
-    const Camera now = _drawn;
-    os_unfair_lock_unlock(&_lock);
-    [self moveGlassFrom:camera to:now];
-    if (first) dispatch_async(dispatch_get_main_queue(), ^{
-        [CATransaction flush];
+    [CATransaction addCommitHandler:^{
+        os_unfair_lock_lock(&self->_sliding);
+        os_unfair_lock_lock(&self->_lock);
+        self->_page = self->_turned;
+        const Camera now = self->_drawn;
+        os_unfair_lock_unlock(&self->_lock);
+        [self moveGlassFrom:self->_turned to:now];
+    } forPhase:kBeforeLayout];
+    [CATransaction addCommitHandler:^{
         self->_turning = false;
         os_unfair_lock_unlock(&self->_sliding);
-    });
+    } forPhase:kAfterCommit];
 }
 
 - (void)pageIsAt:(Camera)camera {

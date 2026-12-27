@@ -5,7 +5,7 @@ export type Frame = { width: number; height: number | null; theme: Theme; label?
 /** `sharp` when it also exists at twice the size. */
 export type Picture = { at: number; ratio: number; sharp: boolean };
 export type Section = { title: string; group?: string; note?: string; columns: string[][] };
-export type Comment = { n: number; state: "draft" | "sent" | "taken" | "done"; frame: string | null; element: string | null; text: string; replies: { from: "you" | "agent"; text: string }[] };
+export type Comment = { n: number; state: "draft" | "sent" | "taken" | "done"; frame: string | null; element: string | null; text: string; replies: { from: "you" | "agent"; text: string }[]; /** The words changed after an agent had it. */ changed: boolean };
 export type Canvas = {
   id: string; title: string; api: string;
   sections: Section[];

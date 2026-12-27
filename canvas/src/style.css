@@ -50,21 +50,35 @@ body { overflow: hidden; overscroll-behavior: none; }
   box-shadow: 0 10px 36px rgb(0 0 0 / 0.4), inset 0 0.5px 0 rgb(255 255 255 / 0.16);
   user-select: text; -webkit-user-select: text;
 }
-.comment ul { display: grid; gap: 8px; margin: 0; padding: 8px 12px 10px; list-style: none; }
+.comment ul { display: grid; gap: 2px; max-height: 40vh; margin: 0; padding: 4px 0 6px; overflow: auto; overscroll-behavior: contain; list-style: none; }
+.comment li { display: flex; align-items: center; min-width: 0; padding: 4px 4px 4px 12px; border-radius: 14px; }
+.comment li:hover, .comment li:focus-within { background: rgb(255 255 255 / 0.06); }
+.comment li > div { flex: 1; min-width: 0; }
 .comment p { margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .comment small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; color: var(--quiet); }
 .comment small.done { color: #5fd27f; }
 .comment small.failed { padding: 4px 12px 6px; white-space: normal; color: #ff8a80; }
-.comment > div { display: flex; align-items: flex-end; gap: 6px; }
+.comment .new { display: flex; align-items: flex-end; gap: 2px; }
 .comment textarea {
-  flex: 1; min-width: 0; max-height: 160px; padding: 7px 4px 7px 12px; border: 0; outline: 0; resize: none; field-sizing: content;
+  flex: 1; min-width: 0; max-height: 160px; padding: 7px 4px; border: 0; outline: 0; resize: none; field-sizing: content;
   font: inherit; font-size: 14px; line-height: 20px; color: var(--ink); background: none;
 }
 .comment textarea::placeholder { color: var(--quiet); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .comment button {
   flex: none; display: grid; place-items: center; cursor: pointer; width: 34px; height: 34px; padding: 0; border: 0; border-radius: 17px;
-  color: #ffffff; background: var(--accent); transition: opacity 0.15s, transform 0.1s;
+  font: inherit; color: var(--quiet); background: none; transition: opacity 0.15s, transform 0.1s, color 0.1s, background 0.1s;
 }
+.comment button:hover { color: var(--ink); background: rgb(255 255 255 / 0.1); }
+.comment button:focus-visible { outline: 2px solid var(--accent); }
+.comment button[type="submit"], .comment button.save { color: #ffffff; background: var(--accent); }
 .comment button:active { transform: scale(0.94); }
 .comment button:disabled { opacity: 0.35; cursor: default; }
+/* There on every comment, but quiet until the pointer comes. */
+.comment li > button { width: 28px; height: 28px; opacity: 0.55; }
+.comment li:hover > button, .comment li > button:focus-visible { opacity: 1; }
+.comment .edit { align-items: flex-end; gap: 4px; padding-left: 8px; background: rgb(255 255 255 / 0.08); }
+.comment .edit > button { width: auto; height: 28px; padding: 0 10px; margin-bottom: 3px; opacity: 1; }
+.comment .edit > button:disabled { opacity: 0.35; }
+.comment.folded { width: auto; padding: 4px; overflow: visible; }
+.comment.folded button { display: flex; align-items: center; justify-content: center; gap: 5px; width: auto; min-width: 34px; padding: 0 9px; font-variant-numeric: tabular-nums; }
 .comment { cursor: default; }

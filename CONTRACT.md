@@ -119,3 +119,7 @@ On `/canvas/...` the app runs `window.easelShow("<id>")` to switch project witho
 The app keeps its open tabs in `~/.easel/app.json`, and removes `~/.easel/open` once it has read it. To see the window, write the path of a PNG to `~/.easel/look`: the app writes a picture of its window there and then removes `look`. It needs no permission and works while other windows cover it. What goes wrong is in `~/.easel/app.log`.
 
 A change to how the canvas moves has to pass `app/tests/hand.sh`: random gestures with the pointer on a design in use, every frame looked at.
+
+The person changes and deletes comments with `POST /api/projects/:id/comments/:n/edit` `{ "text": "…" }` and `…/remove`. One that an agent had already, or closed, is `sent` again with `"changed": true`.
+
+`drive.sh` runs a test copy as `EaselTest`, with its own data (`~/.easel-test`), port (4877) and name, beside the Easel the person uses. Never close or update theirs for a test.
