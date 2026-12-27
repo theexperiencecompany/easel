@@ -9,7 +9,7 @@ import { isPlaying, playOrPause } from "./film.ts";
 import type { Room } from "./native.ts";
 import { type Camera, type Canvas, type Comment, drawable, inView, layout, nearestFirst } from "./layout.ts";
 import { onDesignMessage } from "./messages.ts";
-import { useNews } from "./news.ts";
+import { lookedAt, useNews } from "./news.ts";
 import { agentation, agentationRoots, claim, claimAll, goTo, onScreen, scrolls, showFocus, showScene, tell } from "./surface.ts";
 
 /** The design in use, and the one before it so going back is instant. The rest are pictures: they look the same and cost nothing. */
@@ -24,6 +24,9 @@ const ROOMY = 170;
 /** The designs that run, once this one does too. */
 const withLive = (name: string) => (before: string[]) => (before[0] === name ? before : [name, ...before.filter((other) => other !== name)].filter((each, index) => index < KEEP_LIVE || isPlaying(each)));
 const MOST_WANTED = 400;
+/** Designs the compiler gets ready for at a time, and how long that holds: it goes to sleep a minute after it was last needed. */
+const MOST_NEAR = 12;
+const READY_MS = 45_000;
 /** What this page draws for itself, over the canvas. */
 const OWN = "[data-feedback-toolbar], agentation-toolbar";
 /** With the app out of sight this long, nothing runs but what plays. */
@@ -127,6 +130,18 @@ export function Board({ canvas, dataVersion, agent, thread, onThread, onRewrite,
     if (!wanted.some((name) => seen.has(name))) setKnown((before) => (before.pictures === pictures && before.failed === failed ? before : { pictures, failed }));
     // Not for each picture that comes: `round` says when it is time to ask again.
   }, [camera, placed, round, canvas.id]);
+
+  // Whatever lies before them may be clicked next, so the compiler gets ready for it.
+  const readied = useRef({ names: "", at: -Infinity });
+  useEffect(() => {
+    if (!camera) return;
+    const near = lookedAt(inView(placed.frames, camera, { width: innerWidth, height: innerHeight }), placed.frames, camera, { width: innerWidth, height: innerHeight }).slice(0, MOST_NEAR);
+    const names = near.join();
+    if (near.length === 0 || (names === readied.current.names && performance.now() - readied.current.at < READY_MS)) return;
+    readied.current = { names, at: performance.now() };
+    void fetch(`/api/projects/${canvas.id}/near`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ frames: near }) });
+    // Only when the canvas came to rest.
+  }, [camera]);
 
   useEffect(() => {
     // What stands still in the window would go along with the canvas, so it hides until that has stopped.

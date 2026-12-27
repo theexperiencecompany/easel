@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { Camera, Canvas, Placed } from "./layout.ts";
 
 /** A design that is smaller than this on screen was not really looked at, */
@@ -47,15 +47,17 @@ export function useNews(canvas: Canvas, frames: Placed["frames"], camera: Camera
   useEffect(() => { if (seen === null) see(Object.keys(saved)); }, [seen, saved, see]);
   const news = useMemo(() => newsOf(saved, seen), [saved, seen]);
 
-  // Leaving a place says what was looked at there.
+  // Leaving a place says what was looked at there, as it was by then.
+  const latest = useRef({ saved, frames, see });
+  latest.current = { saved, frames, see };
   useEffect(() => {
     if (!camera) return;
     const since = performance.now();
     return () => {
+      const { saved, frames, see } = latest.current;
       const now = newsOf(saved, read(id));
       if (now.length > 0 && performance.now() - since > LOOK_MS) see(lookedAt(now, frames, camera, { width: innerWidth, height: innerHeight }));
     };
-    // Only when the canvas moved: a save while they look is news, not a glance.
   }, [camera]);
   return { news, see };
 }

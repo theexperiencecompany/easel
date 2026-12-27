@@ -13,6 +13,8 @@ enum AskFor {
     Parts { job: str }
     /// Has the compiler take in what was saved while it rested.
     Wake { root: str }
+    /// Has the compiler ready for a click on what the person looks at.
+    Ready
     /// The source line a comment is about.
     Source { client: u64, id: str, comment: str, component: Option<str> }
 }
@@ -185,6 +187,7 @@ fn Server.use_replies(mut s: Server) needs { std.sys.Fs, std.sys.Clock, std.sys.
                 // Those the compiler could not go on with start again.
                 s.restart_pages(root, "", s.compiler.run)
             }
+            .Ready => if answer is .Err(why) { std.sys.Stdio.eprintln(why) }
             .Parts { job } => {
                 let parts: Map<str, Vec<str>> = Map.new()
                 if answer is .Ok(text) { if (try std.json.decode<Parts>(text)) is .Ok(found) { parts = found.parts.clone() } }

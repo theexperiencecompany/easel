@@ -154,6 +154,13 @@ async function internal(req: IncomingMessage, res: ServerResponse, action: strin
       broken: Object.fromEntries(drawn.flatMap((item) => ("error" in item ? [[item.frame, item.error ?? ""]] : []))),
     });
   }
+  if (action === "ready") {
+    const { frames } = readCanvas(project);
+    const cards = (asked.frames ?? []).flatMap((frame) => { const component = frames[frame]?.component; return component ? [{ frame, component }] : []; });
+    await galleryItems(workspace, cards);
+    await workspace.compiler.needs(cards.map(({ component }) => path.join(project.root, component.file)));
+    return json(res, 200, { ok: true });
+  }
   if (action === "parts") {
     const { frames } = readCanvas(project);
     return json(res, 200, { parts: Object.fromEntries((asked.frames ?? []).map((name) => [name, workspace.bundles.parts(project, name) ?? compilerFor(workspace, frames[name]?.component ? GALLERY : name).parts(sourceFile(project, name, frames[name]))])) });

@@ -384,6 +384,8 @@ struct Say { frame: str = "", text: str = "", pick: bool = false }
 @derive(std.Json)
 struct Look { frames: Vec<str> = [], sharp: bool = false }
 @derive(std.Json)
+struct Near { frames: Vec<str> = [] }
+@derive(std.Json)
 struct ShotAsk { frames: Vec<str> = [] }
 @derive(std.Json)
 struct Closing { note: Option<str>, text: Option<str> }
@@ -456,6 +458,12 @@ priv fn Server.api(mut s: Server, i: u64, r: Request) needs { std.sys.Fs, std.sy
         "POST view" => {
             let look = read_body<Look>(r)?
             s.pictures.want(id, look.frames, look.sharp)
+            s.reply(i, ok)
+        }
+        "POST near" => {
+            // Whoever stops before a design may click it next. The compiler takes a moment to start, and more to read what is new to it.
+            let near = read_body<Near>(r)?
+            s.ask(.Ready, "ready", "{\"project\":${std.json.encode(id)},\"frames\":${std.json.encode(near.frames)}}")
             s.reply(i, ok)
         }
         "POST origin" => {
