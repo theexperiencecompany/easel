@@ -12,7 +12,7 @@ import type { Memory } from "./compiler.ts";
 import { Libraries } from "./libraries.ts";
 import { HOME, ORIGIN, STATE } from "./paths.ts";
 import { type ComponentSource, getProject, type Project, pictureFile, readCanvas, sourceFile, UserError } from "./projects.ts";
-import { sampleAnswer } from "./sample.ts";
+import { Fails, Never, sampleAnswer } from "./sample.ts";
 import { type Compiled, originalSource } from "./source.ts";
 import { compilerFor, frameEntry, framePage, GALLERY, galleryItems, missingCode, type Workspace, Workspaces } from "./workspace.ts";
 
@@ -202,19 +202,27 @@ async function data(req: IncomingMessage, res: ServerResponse, project: Project,
   const { adapter, answers } = await open(project.root);
   const { api: source, frames } = readCanvas(project);
   const method = req.method ?? "GET";
-  const inner = new URL(url.pathname.slice(`/data/${project.id}`.length) + url.search, ORIGIN);
+  const [, name = "", rest = ""] = url.pathname.slice(`/data/${project.id}`.length).match(/^\/@([^/]+)(\/.*)$/) ?? [];
+  if (!rest) throw new UserError(404, "Not found");
+  const inner = new URL(rest + url.search, ORIGIN);
   if (source !== "sample") return proxy(req, res, new URL(inner.pathname + inner.search, source));
 
   if (inner.pathname.startsWith(adapter.apiPrefix)) inner.pathname = inner.pathname.slice(adapter.apiPrefix.length);
-  const answer = await sampleAnswer(project.dir, method, inner, method === "GET" ? null : await body(req));
+  const call = `${method} ${inner.pathname}`;
+  const answer = await sampleAnswer(project.dir, method, inner, method === "GET" ? null : await body(req), name);
+  // The page keeps the call waiting by itself, so that no connection is held.
+  if (answer instanceof Never) return send(res, 200, { "x-easel-never": "1", "cache-control": "no-store" }, "");
+  if (answer instanceof Fails) return json(res, answer.status, { error: `data.ts has ${call} fail` });
   if (answer !== undefined) return json(res, 200, answer);
 
-  const name = new URL(req.headers.referer ?? ORIGIN).pathname.split("/")[3];
-  const made = answers?.make(method, inner.pathname, frames[name ?? ""]?.component?.seed ?? 0);
-  if (made !== undefined) return json(res, 200, made);
+  const made = answers?.make(method, inner.pathname, frames[name]?.component?.seed ?? 0);
+  if (made !== undefined) {
+    // Everything about a component drawn by itself is made up, and it is known.
+    if (frames[name] && !frames[name].component) tell({ made: call, project: project.id, frame: name });
+    return json(res, 200, made);
+  }
 
-  const call = `${method} ${inner.pathname}`;
-  if (name) tell({ missing: call, project: project.id, frame: name });
+  if (frames[name]) tell({ missing: call, project: project.id, frame: name });
   // 404, because GAIA retries server errors and would slow the design down.
   json(res, 404, { error: `No sample data for ${call}. Add "${call}" to ${path.join(project.dir, "data.ts")}` });
 }
@@ -250,7 +258,8 @@ function send(res: ServerResponse, status: number, headers: Record<string, strin
 }
 
 const script = (res: ServerResponse, code: string, headers: Record<string, string>) => send(res, 200, { "content-type": "text/javascript", ...headers }, code);
-const json = (res: ServerResponse, status: number, value: unknown) => send(res, status, { "content-type": "application/json" }, JSON.stringify(value));
+/** Never kept: designs load side by side, and the same call can have another answer in each. */
+const json = (res: ServerResponse, status: number, value: unknown) => send(res, status, { "content-type": "application/json", "cache-control": "no-store" }, JSON.stringify(value));
 
 function file(res: ServerResponse, name: string) {
   if (!existsSync(name)) throw new UserError(404, `No file ${path.basename(name)}`);

@@ -18,7 +18,8 @@ Blood is pinned to 0.0.24.
 `<worktree>/.easel/<slug>/` holds one project. `.easel/` is added to the repo's `info/exclude`, never to `.gitignore`.
 
 - `<frame>.tsx`: one design. Its default export is a React component taking no props. Imports work as in the app.
-- `data.ts`: optional sample API data.
+- `parts/`: code that several designs share. No frame can have its name.
+- `data.ts`: sample API data for all designs of the project, written with commented examples by `easel new`. Its default export maps `"GET /todos/:id"`, without the API's prefix, to an answer or to a function `({ params, query, body, frame, never, fail }) => answer`. `frame` is the design that asks. `never()` keeps the call waiting, `fail(500)` makes it fail.
 - `media/`: clones of the images and videos that frames show. Removing the last frame of one deletes it.
 - `comments.json`: comments, written by the server.
 - `canvas.json`: the layout. Written to a temp file then renamed, under a lock, because several agents may add frames at once.
@@ -73,9 +74,15 @@ It has two halves. `serve/` is always on and does everything that is not compili
 | `POST /api/projects/:id/comments/:n/done` `{ "note" }` | `200` |
 | `POST /api/projects/:id/comments/:n/reply` `{ "text" }` | `200` |
 | `POST /api/projects/:id/catalog` `{ "folder": "apps/web/src/features/todo", "variations": 4 }` | `{ "components": [{ "group": "todo", "name": "TodoItem", "file", "export", "width": 480, "height": null, "variations": [{ "seed": 0, "label": "completed" }] }], "skipped": [{ "file", "reason" }] }`. Reads types, writes nothing. Can take a minute the first time |
-| `POST /api/projects/:id/shot` `{ "frames": ["v1"] }` | Empty list means every frame. `[{ "frame", "path", "error": null or text, "notes": ["No sample data for GET /user/me"] }]`. `503` when no app is there to take pictures. While the picture page starts anew it waits up to 8 s for that |
+| `POST /api/projects/:id/shot` `{ "frames": ["v1"] }` | Empty list means every frame. `[{ "frame", "path", "error": null or text, "notes": ["No sample data for GET /user/me"] }]`. Notes also name the calls that were answered with made-up data, and those that had not come after ten seconds. `503` when no app is there to take pictures. While the picture page starts anew it waits up to 8 s for that |
 
 `Comment`: `{ "n": 3, "status": "open"|"done", "state": "draft"|"sent"|"taken"|"done", "frame": "v1"|null, "text", "element": "button \"Add\""|null, "component": "TodoSidebar > Button", "source": "apps/web/src/.../TodoSidebar.tsx:41"|null, "replies": [{ "from": "you"|"agent", "text" }] }`. `element` is null when the comment is on the whole design. `n` counts up from 1 in each project. Errors are `{ "error": "text" }` with a 4xx or 5xx status.
+
+`/data/<id>/@<frame>/...` is the app's API for one design. The frame is in the address because a browser gives one answer to all who ask for the same address at once.
+
+A picture waits until the page was still for 300 ms and every call, image and video has come: up to ten seconds, also for the rest of an answer whose head came first, and for 2.5 s after a failure, since apps try again. The frame is measured right before the picture.
+
+`/frame/...&still`, the page for pictures, does not load a design module by module. The compiler bundles all designs of the project into a few files under `~/.easel/cache/stills/<id>/` with the text it would give the live page (`server/src/bundles.ts`), served forever at `/w/<key>-still/still/<id>/<file>`. They are built anew when something they are made of was saved. A design that does not load, or fails while it draws, is loaded once more module by module (`&alone`), so its error is the live page's.
 
 `GET /media/<id>/<file>` streams a file of the project's `media/` with its content type, and answers `Range` with `206`. A file is never held in memory as a whole.
 

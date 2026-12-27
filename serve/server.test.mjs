@@ -39,6 +39,12 @@ const component = (name, seed = 0) => ({ width: 300, height: null, theme: "dark"
 const frames = { design: { width: 480, height: null, theme: "dark" }, tall: { width: 480, height: 900, theme: "light" }, ...Object.fromEntries(Array.from({ length: 20 }, (_, i) => [`card-${i}`, component("Card", i)])), other: component("Other") };
 const DESIGN = 'import { Card } from "@/Card";\nexport default function Design() { return <Card title="Hi" />; }\n';
 const TALL = "export default function Tall() { return <p>Tall</p>; }\n";
+const SAMPLES = `export default {
+  "GET /todos": [{ id: 1 }], "GET /todos/:id": ({ params }) => ({ id: params.id }),
+  "GET /state": ({ frame, never, fail }) => (frame === "design" ? never() : frame === "tall" ? fail(503) : { frame }),
+  "GET /broken": ({ fail }) => fail(),
+};
+`;
 const canvasFile = join(dir, "canvas.json");
 const writeCanvas = (more = {}) => put(canvasFile, `${JSON.stringify({ title: "P", api: "sample", sections: [{ title: "All", columns: Object.keys(frames).map((f) => [f]) }], frames, extra: { kept: [1, 2] }, ...more }, null, 2)}\n`);
 
@@ -206,7 +212,8 @@ test("a canvas page hears of a new layout and new sample data, once for each sav
   const { canvas: news } = await canvas.next("canvas");
   assert.equal(news.title, "Renamed");
   assert.equal(news.id, id);
-  put(join(dir, "data.ts"), 'export default { "GET /todos": [{ id: 1 }], "GET /todos/:id": ({ params }) => ({ id: params.id }) };\n');
+  put(join(dir, "data.ts"), SAMPLES);
+  put(join(root, "apps/api/openapi.json"), JSON.stringify({ paths: { "/api/v1/plants": { get: { responses: { 200: { content: { "application/json": { schema: { type: "array", items: { type: "string" } } } } } } } } } }));
   await canvas.next("data");
   await sleep(300);
   assert.deepEqual(canvas.heard.filter(({ type }) => type === "canvas" || type === "data"), []);
@@ -397,7 +404,7 @@ test("many requests on one connection, some passed on and some not, stay in orde
 });
 
 test("sample data, and calls it has no answer for", async () => {
-  const data = (path) => ask(url(`/data/${id}/api/v1${path}`), { headers: { referer: url(`/frame/${id}/design?theme=dark`) } });
+  const data = (path) => ask(url(`/data/${id}/@design/api/v1${path}`));
   assert.deepEqual((await data("/todos")).body, [{ id: 1 }]);
   assert.deepEqual((await data("/todos/a%20b")).body, { id: "a b" });
   const canvas = await page(id);
@@ -657,7 +664,7 @@ test("the queue draws alike components together, two jobs at a time, and says wh
 
 test("shot takes PNGs, reports errors and missing data, and a cover follows", async () => {
   const app = await renderer({ fails: { "card-1": "It broke" } });
-  await ask(url(`/data/${id}/api/v1/none`), { headers: { referer: url(`/frame/${id}/card-0`) } });
+  await ask(url(`/data/${id}/@card-0/api/v1/none`));
   const { status, body } = await post(api("/shot"), { frames: ["tall", "card-0", "card-1"] });
   assert.equal(status, 200);
   assert.deepEqual(body, [
@@ -898,4 +905,52 @@ test("a compiler that dies is replaced", async () => {
   process.kill(Number(mine[0]), "SIGKILL");
   await sleep(200);
   assert.equal((await ask(url(`/w/${key}/f${root}/apps/web/src/label.ts`))).status, 200);
+});
+
+test("data.ts can keep one design loading and have another fail, and shot names answers that were made up or came too late", async () => {
+  const data = (path, frame) => ask(url(`/data/${id}/@${frame}/api/v1${path}`));
+  // A browser answers all who ask for the same address at once with one answer.
+  for (const frame of ["design", "tall"]) assert.match((await ask(url(`/frame/${id}/${frame}?theme=dark&still`))).body, new RegExp(`"api":"/data/${id}/@${frame}/api/v1/"`));
+  const never = await data("/state", "design");
+  assert.deepEqual([never.status, never.headers.get("x-easel-never"), never.body], [200, "1", ""]);
+  assert.equal((await data("/state", "tall")).status, 503);
+  assert.deepEqual((await data("/state", "card-1")).body, { frame: "card-1" });
+  assert.equal((await data("/broken", "design")).status, 500);
+  for (const frame of ["design", "tall", "card-1"]) assert.equal((await data("/state", frame)).headers.get("cache-control"), "no-store");
+
+  const app = await renderer({ hold: true });
+  const shot = post(api("/shot"), { frames: ["design", "card-2"] });
+  for (let i = 0; i < 400 && app.jobs.length < 2; i++) await sleep(10);
+  const job = app.jobs.find(({ frame }) => frame === "design");
+  await ask(url(job.url));
+  assert.ok(Array.isArray((await data("/plants", "design")).body));
+  await data("/plants", "design");
+  // A component drawn by itself has nothing but made-up data, which is no news.
+  await data("/plants", "card-2");
+  await post(url(`/api/jobs/${job.job}`), { results: { design: { height: 100, late: ["GET /source/library/slow"] } } });
+  await app.answer(app.jobs.find((each) => each !== job));
+  const { body } = await shot;
+  assert.deepEqual(body.map(({ frame, error, notes }) => [frame, error, notes]), [["design", null, ["Pictured before this came: GET /source/library/slow", "Made-up answers, for want of data.ts: GET /plants"]], ["card-2", null, []]]);
+  // What was so before is not said of a new picture.
+  const next = post(api("/shot"), { frames: ["design"] });
+  for (let i = 0; i < 400 && app.jobs.length < 3; i++) await sleep(10);
+  await app.answer(app.jobs.at(-1));
+  assert.deepEqual((await next).body[0].notes, []);
+  await app.close();
+});
+
+test("an import of something that is not there is named by file, line and package", async () => {
+  const why = async (code) => {
+    put(join(dir, "tall.tsx"), code);
+    await sleep(100);
+    return (await ask(api("/why/tall"))).body.error;
+  };
+  put(join(root, "apps/web/node_modules/@heroui/react/package.json"), JSON.stringify({ name: "@heroui/react", version: "1.0.0", type: "module", main: "index.js" }));
+  put(join(root, "apps/web/node_modules/@heroui/react/index.js"), "export const grow = () => 1;\n");
+  put(join(root, "apps/web/src/all.ts"), 'export * from "./label";\nexport const own = 1;\n');
+  assert.equal(await why('import { label, own } from "@/all";\nexport default () => label + own;\n'), null);
+  assert.equal(await why('import { grow } from "@heroui/react";\nexport default () => grow();\n'), null);
+  assert.match(await why('// A line above.\nimport leaf from "@heroui/react";\nexport default () => leaf();\n'), /^\.easel\/p\/tall\.tsx:2\nImports a default export from the package @heroui\/react, which has none\. It exports grow/);
+  assert.match(await why('import { label, colour } from "@/all";\nexport default () => label + colour;\n'), /^\.easel\/p\/tall\.tsx:1\nImports "colour" from apps\/web\/src\/all\.ts, which does not export it\. It exports .*label/);
+  put(join(dir, "tall.tsx"), TALL);
 });

@@ -33,6 +33,10 @@ struct Open {
     fresh: Vec<Freshness> = []
     /// Calls a design made that its sample data does not answer, by frame.
     missing: Map<str, Vec<str>> = Map.new()
+    /// Calls that were answered with made-up data, by frame.
+    made: Map<str, Vec<str>> = Map.new()
+    /// Calls that had not come when the picture was taken, by frame.
+    late: Map<str, Vec<str>> = Map.new()
     news: Option<News> = .None
 }
 

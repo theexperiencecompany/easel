@@ -219,6 +219,8 @@ priv fn Server.route(mut s: Server, i: u64, r: Request) needs { std.sys.Fs, std.
                 return
             }
             let _ = s.open[at].missing.remove(r.part(2))
+            let _ = s.open[at].made.remove(r.part(2))
+            let _ = s.open[at].late.remove(r.part(2))
             let root = s.open[at].project.root.clone()
             let shown = s.shown.lookup(root) ?? []
             let page = Shown { id: s.open[at].project.id.clone(), frame: r.part(2) }
@@ -599,11 +601,24 @@ fn Server.answer_calls(mut s: Server) {
         let shots: Vec<easel.core.Shot> = []
         for name in call.frames {
             let notes: Vec<str> = []
-            for o in s.open { if o.project.id == call.id { for missed in o.missing.lookup(name) ?? [] { notes.push("No sample data for $missed") } } }
+            for o in s.open {
+                if o.project.id != call.id { continue }
+                for missed in o.missing.lookup(name) ?? [] { notes.push("No sample data for $missed") }
+                for late in o.late.lookup(name) ?? [] { notes.push("Pictured before this came: $late") }
+                if o.made.lookup(name) is .Some(made) { notes.push("Made-up answers, for want of data.ts: ${std.text.join(made, ", ")}") }
+            }
             shots.push(easel.core.Shot { frame: name.clone(), path: .Some("${s.state}/shots/${call.id}/$name.png"), error: call.answers.lookup(name) ?? .None, notes })
         }
         s.reply(i, std.json.encode(shots))
     }
+}
+
+/// A design got an answer that was made up from what the API promises.
+fn Server.made_up(mut s: Server, id: str, name: str, call: str) needs { std.sys.Fs, std.sys.Clock } {
+    let at = s.project(id) catch { Refused { .. } => return }
+    let calls = s.open[at].made.lookup(name) ?? []
+    if !calls.contains(call) { calls.push(call.clone()) }
+    s.open[at].made.insert(name.clone(), calls)
 }
 
 /// A design called something its sample data does not answer.

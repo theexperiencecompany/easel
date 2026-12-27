@@ -12,7 +12,9 @@ declare global {
     crashed(error: Error): void;
     readable(error: Error): string;
     /** Resolves once nothing has changed for `quiet` ms, or after `patience`. While fonts, pictures or calls are on their way it waits up to `longest`. */
-    rest(quiet: number, patience: number, longest: number): Promise<void>;
+    rest(quiet: number, patience: number, longest: number, callsLongest?: number): Promise<string[]>;
+    /** How high the design is now. */
+    height?(): number;
     /** Rests, then says the design is ready. */
     settle(quiet: number): Promise<void>;
     /** In a gallery: starts loading what is drawn next. */
@@ -46,7 +48,8 @@ export function mount(Design: ComponentType, Providers: ComponentType<{ children
     return;
   }
   const { place } = draw(createElement(Design), Providers, __EASEL__.crashed);
-  new ResizeObserver(() => __EASEL__.tell({ type: "size", height: Math.ceil(place.getBoundingClientRect().height) })).observe(place);
+  __EASEL__.height = () => Math.ceil(place.getBoundingClientRect().height);
+  new ResizeObserver(() => __EASEL__.tell({ type: "size", height: __EASEL__.height?.() })).observe(place);
   void __EASEL__.settle(DESIGN_QUIET_MS);
 }
 

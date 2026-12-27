@@ -90,7 +90,8 @@ export async function framePage(workspace: Workspace, project: Project, frame: s
   const built = design && still && !alone ? await workspace.bundles.start(project, frame) : null;
   const compiler = built ? workspace.still : compilerFor(workspace, frame);
   const code = compiler === workspace.still ? workspace.key + STILL_KEY : workspace.key;
-  const settings = JSON.stringify({ project: project.id, frame, code, madeAt: Date.now(), still, bundled: built !== null, publicFiles: `${compiler.base}public`, env: {}, api: `/data/${project.id}${adapter.apiPrefix}/` });
+  const settings = JSON.stringify({ project: project.id, frame, code, madeAt: Date.now(), still, bundled: built !== null, publicFiles: `${compiler.base}public`, env: {}, // Each design has an address of its own. A browser gives one answer to all who ask for the same at once, and theirs can differ.
+    api: `/data/${project.id}/@${frame}${adapter.apiPrefix}/` });
   const fits = frame === GALLERY || known?.height === null;
   return `<!doctype html>
 <html lang="en" class="${theme}"${fits ? ' style="overflow:hidden"' : ""}>

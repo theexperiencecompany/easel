@@ -8,7 +8,7 @@ type Item = { frame: string; path: string; url: string };
 type Job = { job: string; url: string; width: number; height: number | null; frame: string; path: string; items: Item[] | null; /** Every file the items are made of. */ needs: string[]; png: boolean };
 type Gallery = { load(items: Item[]): Promise<void>; preload(urls: string[]): void; draw(items: Item[]): Promise<number>; pieces(): { pieces: { frame: string; y: number; height: number }[]; redo: string[]; failed: Record<string, string> } };
 /** By frame: the height of what was drawn, or why it was not. */
-type Results = Record<string, { height: number } | { error: string }>;
+type Results = Record<string, { height: number; late?: string[] } | { error: string }>;
 
 const VIEW_HEIGHT = 900;
 const FIRST_HEIGHT = 400;
@@ -107,10 +107,12 @@ async function drawAlone(pages: Pages, job: Job): Promise<Results[string]> {
   const started = performance.now();
   const { frame, answered } = pages.begin(job);
   try {
-    const { error, height: content } = await answered;
+    const { error, late } = await answered;
     if (error !== null) return { error };
     const loaded = performance.now();
-    const full = height ?? Math.min(MAX_HEIGHT, Math.max(1, content));
+    // Measured now and not when it said it was ready: it may have waited for others since, and grown.
+    const { __EASEL__: design } = frame.contentWindow as unknown as { __EASEL__?: { height?(): number } };
+    const full = height ?? Math.min(MAX_HEIGHT, Math.max(1, design?.height?.() ?? FIRST_HEIGHT));
     pages.clear();
     pages.show(frame);
     await size(frame, width, full, png ? 2 : 1);
@@ -118,7 +120,7 @@ async function drawAlone(pages: Pages, job: Job): Promise<Results[string]> {
     const drawn = performance.now();
     const failed = await snapPieces(job.job, width, full, [{ y: 0, height: full, path }], png);
     log(`${job.frame}: waited ${Math.round(loaded - started)}, drew ${Math.round(drawn - loaded)}, saved ${Math.round(performance.now() - drawn)} ms`);
-    return failed ? { error: failed } : { height: full };
+    return failed ? { error: failed } : { height: full, late };
   } finally {
     pages.end(job);
   }
@@ -142,15 +144,13 @@ async function size(frame: HTMLIFrameElement, width: number, height: number, sca
 }
 
 /** Waits for a page to say `type`, and for the height of its content. */
-function answer(frame: HTMLIFrameElement, type: "ready" | "gallery"): Promise<{ error: string | null; height: number }> {
-  let height = FIRST_HEIGHT;
+function answer(frame: HTMLIFrameElement, type: "ready" | "gallery"): Promise<{ error: string | null; late: string[] }> {
   return new Promise((resolve) => {
     const stop = onDesignMessage((message, source) => {
       if (source !== frame.contentWindow) return;
-      if (message.type === "size") height = message.height;
-      else if (message.type === type || message.type === "error") {
+      if (message.type === type || message.type === "error") {
         stop();
-        resolve({ error: message.type === "error" ? message.text : null, height });
+        resolve({ error: message.type === "error" ? message.text : null, late: message.type === "ready" ? (message.late ?? []) : [] });
       }
     });
   });

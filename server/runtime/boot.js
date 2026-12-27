@@ -1,6 +1,12 @@
 // Runs in every design before its code. Plain script, so nothing of the design can run first.
 (() => {
   const LONGEST_MS = 4000;
+  /** The longest that calls and pictures are waited for. */
+  const CALLS_MS = 10_000;
+  /** How soon an app asks again after a failure, at the latest. */
+  const AGAIN_MS = 2500;
+  /** Marks an answer that data.ts says never comes. */
+  const NEVER = "x-easel-never";
   /** The most that one look at the page counts for. */
   const LOOK_MS = 24;
   const tell = (message) => parent.postMessage({ easel: true, frame: __EASEL__.frame, ...message }, location.origin);
@@ -25,33 +31,55 @@
   for (const name of ["localStorage", "sessionStorage"]) Object.defineProperty(window, name, { value: storage(), configurable: true });
 
   // Calls still on their way, so a picture is not taken of a loading state.
-  let calls = 0;
+  /** By call, what it asks for. */
+  const calls = new Map();
+  /** An app often tries a call that failed once more, and only then shows that it did. */
+  let failedAt = -Infinity;
+  const nameOf = (method, address) => `${String(method ?? "GET").toUpperCase()} ${URL.parse(address, location.href)?.pathname.replace(`/data/${__EASEL__.project}/@${__EASEL__.frame}`, "") ?? address}`;
   const { open, send } = XMLHttpRequest.prototype;
   const asked = new WeakMap();
   XMLHttpRequest.prototype.open = function (...call) {
-    asked.set(this, call[1]);
+    asked.set(this, call);
+    // Before the app's own listeners, so that it hears nothing at all.
+    for (const event of ["readystatechange", "progress", "load", "loadend"]) this.addEventListener(event, (news) => {
+      if (this.readyState < XMLHttpRequest.HEADERS_RECEIVED || !this.getResponseHeader(NEVER)) return;
+      calls.delete(this);
+      news.stopImmediatePropagation();
+    });
     return open.apply(this, call);
   };
   XMLHttpRequest.prototype.send = function (...body) {
-    calls++;
-    this.addEventListener("loadend", () => calls--, { once: true });
-    this.addEventListener("load", () => heardFrom(asked.get(this), this.status), { once: true });
-    this.addEventListener("error", () => heardFrom(asked.get(this), 0), { once: true });
+    const [method, address] = asked.get(this) ?? [];
+    calls.set(this, nameOf(method, address));
+    this.addEventListener("loadend", () => calls.delete(this), { once: true });
+    this.addEventListener("load", () => heardFrom(address, this.status), { once: true });
+    this.addEventListener("error", () => heardFrom(address, 0), { once: true });
     return send.apply(this, body);
   };
   const { fetch } = window;
   window.fetch = async (...request) => {
-    calls++;
     const address = request[0]?.url ?? request[0];
+    const call = {};
+    const name = nameOf(request[1]?.method ?? request[0]?.method, address);
+    calls.set(call, name);
     try {
       const answer = await fetch(...request);
+      if (answer.headers.has(NEVER)) return await new Promise(() => calls.delete(call));
       heardFrom(address, answer.status, answer);
+      // The head of an answer comes first. The rest can take much longer, and the design waits for that too.
+      for (const read of ["json", "text", "blob", "arrayBuffer", "formData"]) {
+        const whole = answer[read].bind(answer);
+        answer[read] = () => {
+          calls.set(answer, name);
+          return whole().finally(() => calls.delete(answer));
+        };
+      }
       return answer;
     } catch (error) {
       if (error?.name !== "AbortError") heardFrom(address, 0);
       throw error;
     } finally {
-      calls--;
+      calls.delete(call);
     }
   };
 
@@ -82,6 +110,7 @@
   };
   // A design whose source fails is often just empty, so the frame says what is wrong until the source answers again.
   async function heardFrom(address, status, answer) {
+    if (status >= 500) failedAt = performance.now();
     const { origin, pathname } = URL.parse(address, location.href) ?? {};
     if (origin !== location.origin || !pathname.startsWith("/source/")) return;
     if (status > 0 && status < 400) {
@@ -113,12 +142,18 @@
   __EASEL__.readable = readable;
   __EASEL__.crashed = (error) => show(readable(error));
   __EASEL__.show = show;
-  __EASEL__.failed = async () => {
+  /** `said` is what the browser said, for when the compiler finds nothing wrong. */
+  __EASEL__.failed = async (said) => {
     const response = await fetch(`/api/projects/${__EASEL__.project}/why/${__EASEL__.frame}`);
     const missing = performance.getEntriesByType("resource").filter(({ responseStatus }) => responseStatus >= 400).map(({ name }) => name);
-    show((await response.json()).error ?? ["The design did not load, but every file it imports compiles.", ...missing].join("\n"));
+    show((await response.json()).error ?? said ?? ["The design did not load, but every file it imports compiles.", ...missing].join("\n"));
   };
-  addEventListener("error", (event) => { if (event.error && !broken && !__EASEL__.draw) __EASEL__.crashed(event.error); });
+  addEventListener("error", (event) => {
+    if (!event.error || broken || __EASEL__.draw) return;
+    // An import of something that is not there says neither which file asks for it nor where from.
+    if (event.error instanceof SyntaxError) void __EASEL__.failed(readable(event.error));
+    else __EASEL__.crashed(event.error);
+  });
 
   const listen = () => {
     const socket = new WebSocket(`ws://${location.host}/events/code-${__EASEL__.code}`);
@@ -133,7 +168,8 @@
   // The page of a bundle is gone in a second, and nothing in it can be replaced.
   if (!__EASEL__.bundled) listen();
 
-  __EASEL__.rest = async (quiet, patience, longest) => {
+  /** Resolves with the calls and pictures that had still not come after `callsLongest`. */
+  __EASEL__.rest = async (quiet, patience, longest, callsLongest = longest) => {
     let changedAt = performance.now();
     const changed = () => { changedAt = performance.now(); };
     const page = new MutationObserver(changed);
@@ -146,8 +182,15 @@
     let looked = start;
     let last = changedAt;
     // Some designs never stop moving. They get `patience`, and only what is still loading gets longer.
-    const loading = () => calls > 0 || document.fonts.status !== "loaded" || [...document.images].some((image) => !image.complete && image.loading !== "lazy");
-    while (performance.now() - start < (loading() ? longest : patience) && (calm < quiet || loading())) {
+    const coming = () => [
+      ...calls.values(),
+      ...[...document.images].filter((image) => !image.complete && image.loading !== "lazy").map((image) => nameOf("GET", image.currentSrc || image.src)),
+      // One that only wants to know its length may stop there, and is not waited for.
+      ...[...document.querySelectorAll("video")].filter((video) => video.networkState === HTMLMediaElement.NETWORK_LOADING && video.readyState < HTMLMediaElement.HAVE_CURRENT_DATA && !video.error).map((video) => nameOf("GET", video.currentSrc)),
+    ];
+    const loading = () => coming().length > 0 || document.fonts.status !== "loaded" || performance.now() - failedAt < AGAIN_MS;
+    const limit = () => (coming().length > 0 || performance.now() - failedAt < AGAIN_MS ? callsLongest : loading() ? longest : patience);
+    while (performance.now() - start < limit() && (calm < quiet || loading())) {
       await new Promise((resolve) => setTimeout(resolve, 16));
       calm = changedAt === last ? calm + Math.min(performance.now() - looked, LOOK_MS) : 0;
       last = changedAt;
@@ -157,9 +200,10 @@
     }
     page.disconnect();
     loads.disconnect();
+    return [...new Set(coming())];
   };
   __EASEL__.settle = async (quiet) => {
-    await __EASEL__.rest(quiet, LONGEST_MS, LONGEST_MS);
-    if (!failed) tell({ type: "ready" });
+    const late = await __EASEL__.rest(quiet, LONGEST_MS, LONGEST_MS, CALLS_MS);
+    if (!failed) tell({ type: "ready", late });
   };
 })();

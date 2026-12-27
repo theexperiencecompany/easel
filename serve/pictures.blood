@@ -35,6 +35,8 @@ struct Wanted {
 struct Drawn {
     height: Option<f64>
     error: Option<str>
+    /// Calls it did not wait for any longer.
+    late: Vec<str> = []
 }
 
 struct Job {
@@ -353,6 +355,7 @@ fn Server.settle_job(mut s: Server, name: str, parts: Map<str, Vec<str>>) needs 
         if w.frame == COVER { continue }
         let i = s.project(w.id) catch { Refused { .. } => continue }
         let .Some(settings) = s.frame(i, w.frame) ?? .None else { continue }
+        if !result.late.is_empty() { s.open[i].late.insert(w.frame.clone(), result.late.clone()) }
         s.read_fresh(i)
         let source = source_of(s.open[i].project, w.frame, settings)
         let ratio: Option<f64> = if result.height is .Some(h) { .Some(h / settings.width.to_f64()) } else { .None }

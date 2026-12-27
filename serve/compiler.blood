@@ -267,6 +267,7 @@ struct Told {
     resumed: Option<i64>
     saved: Option<Vec<str>>
     missing: Option<str>
+    made: Option<str>
     project: Option<str>
     frame: Option<str>
 }
@@ -285,6 +286,7 @@ fn Server.hear_compiler(mut s: Server, i: u64) needs { std.sys.Fs, std.sys.Clock
         if told.topic is .Some(topic) && told.data is .Some(data) { s.code_changed(topic, data.encode()) }
         if told.saved is .Some(files) && told.root is .Some(root) { s.reached(root, files, true) }
         if told.missing is .Some(call) && told.project is .Some(id) && told.frame is .Some(name) { s.missed(id, name, call) }
+        if told.made is .Some(call) && told.project is .Some(id) && told.frame is .Some(name) { s.made_up(id, name, call) }
     }
 }
 
