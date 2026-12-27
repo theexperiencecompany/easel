@@ -550,6 +550,18 @@ static void run(NSString *line) {
     } else if ([what isEqual:@"front"]) {
         // Over the other windows, without taking the keyboard from the person.
         [window() orderFrontRegardless];
+    } else if ([what isEqual:@"widen"]) {
+        // Holds the drawing thread for this many milliseconds between moving the page and handing the frame over. What only goes wrong there now does.
+        Method m = class_getInstanceMethod([surface() class], NSSelectorFromString(@"moveGlassFrom:to:"));
+        void (*move)(id, SEL, Eye, Eye) = (void (*)(id, SEL, Eye, Eye))method_getImplementation(m);
+        const useconds_t wait = (useconds_t)(x * 1000);
+        method_setImplementation(m, imp_implementationWithBlock(^(id view, Eye from, Eye to) {
+            move(view, NSSelectorFromString(@"moveGlassFrom:to:"), from, to);
+            static double slid;
+            // A turn right after a slide is one in the middle of a movement.
+            if (NSThread.isMainThread) fprintf(stderr, "turn %s\n", CACurrentMediaTime() - slid < 0.03 ? "in a movement" : "at rest");
+            else { usleep(wait); slid = CACurrentMediaTime(); }
+        }));
     } else if ([what isEqual:@"cover"]) {
         // The page draws as if it were on screen, wherever the window is.
         [web(0) _setWindowOcclusionDetectionEnabled:NO];

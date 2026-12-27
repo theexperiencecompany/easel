@@ -121,6 +121,8 @@ The app keeps its open tabs in `~/.easel/app.json`, and removes `~/.easel/open` 
 
 A change to how the canvas moves has to pass `app/tests/hand.sh`: random gestures with the pointer on a design in use, every frame looked at.
 
+A change to locks or to what the two threads do to layers has to pass `app/tests/freeze.sh`, which makes the moment they meet longer.
+
 A change to clicks, comments or what the page tells the app has to pass `app/tests/monkey.sh`: a person who does random things beside an agent that saves, answers, adds and removes all the time. It checks every act: the outline, a design that runs, the keyboard, what the server got, and that neither app nor page is ever stuck.
 
 The person changes and deletes comments with `POST /api/projects/:id/comments/:n/edit` `{ "text": "…" }` and `…/remove`. One that an agent had already, or closed, is `sent` again with `"changed": true`.
