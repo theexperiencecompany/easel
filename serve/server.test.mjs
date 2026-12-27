@@ -140,7 +140,7 @@ before(async () => {
 after(async () => {
   await stop();
   security("delete-keychain", keychain);
-  if (!process.env.EASEL_KEEP) rmSync(tmp, { recursive: true, force: true });
+  if (!process.env.EASEL_KEEP) rmSync(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 });
 
 test("only Easel's own pages and commands are answered", async () => {
