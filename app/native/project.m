@@ -51,12 +51,17 @@ EaselProject *project_of(NSString *ident) {
     return nil;
 }
 
-// One project a line: id, title, branch, when it changed, open comments, when its cover was taken.
+// One project a line: id, title, branch, when it changed, open comments, when its cover was taken, its folder,
+// what it is listed under, whether it is pinned, and whether it changed since it was on screen.
 void easel_projects(const uint8_t *rows, size_t rows_len, const uint8_t *problem, size_t problem_len) {
+    static NSString *shown;
+    NSString *list = text_of(rows, rows_len), *trouble = text_of(problem, problem_len);
+    if ([list isEqualToString:shown] && [trouble isEqualToString:g_problem]) return;
+    shown = list;
     NSMutableArray *all = [NSMutableArray new];
-    for (NSString *row in [text_of(rows, rows_len) componentsSeparatedByString:@"\n"]) {
+    for (NSString *row in [list componentsSeparatedByString:@"\n"]) {
         NSArray<NSString *> *f = [row componentsSeparatedByString:@"\t"];
-        if (f.count != 6) continue;
+        if (f.count != 10) continue;
         EaselProject *p = [EaselProject new];
         p.ident = f[0];
         p.title = f[1];
@@ -64,10 +69,14 @@ void easel_projects(const uint8_t *rows, size_t rows_len, const uint8_t *problem
         p.when = f[3];
         p.open = f[4].integerValue;
         p.cover = f[5];
+        p.dir = f[6];
+        p.place = f[7];
+        p.pinned = [f[8] isEqualToString:@"1"];
+        p.news = [f[9] isEqualToString:@"1"];
         [all addObject:p];
     }
     g_projects = all;
-    g_problem = text_of(problem, problem_len);
+    g_problem = trouble;
     [NSNotificationCenter.defaultCenter postNotificationName:kProjectsChanged object:nil];
 }
 

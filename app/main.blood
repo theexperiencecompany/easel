@@ -58,6 +58,16 @@ priv fn app() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Clock, Native } {
                 look(dir)
             }
             .Tabs => show_tabs(s)
+            .Projects => show_projects(s)
+            .Rename { id, title } => {
+                try { easel.core.rename(dir, id, title)? } catch {
+                    easel.core.Problem { message, .. } => { Native.note("cannot rename $id: $message") },
+                    std.sys.IoError { path, kind } => { Native.note("cannot rename $id: $path: $kind") },
+                    std.Malformed { .. } => { Native.note("cannot rename $id: its canvas is not text") },
+                }
+                refresh(mut s, dir)
+                show_tabs(s)
+            }
             .Remove { id, dir: designs } => {
                 if Native.trash(designs) == 1 {
                     easel.core.forget(dir, id) catch { std.sys.IoError { path, kind } => Native.note("cannot remove $path: $kind") }
@@ -78,9 +88,14 @@ priv fn app() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Clock, Native } {
     }
 }
 
-priv fn show_tabs(s: State) needs { std.sys.Fs, Native } {
+priv fn show_tabs(s: State) needs { std.sys.Fs, std.sys.Clock, Native } {
     show_sections(s)
+    show_projects(s)
     Native.tabs(std.text.join(s.tabs, "\n"), s.active)
+}
+
+priv fn show_projects(s: State) needs { std.sys.Clock, Native } {
+    Native.projects(s.lines(std.sys.Clock.wall().ns / 1_000_000_000), s.problem)
 }
 
 /// Lists the sections of the canvas on screen. An unreadable canvas
@@ -128,7 +143,7 @@ priv fn refresh(mut s: State, dir: str) needs { std.sys.Fs, std.sys.Clock, Nativ
             let at = "${p.root}/.easel/${p.slug}"
             folders.push("\n$at")
             rows.push(Row {
-                id: p.id.clone(), title: p.title.clone(), branch: p.branch.clone(), dir: at, changed: p.changed
+                id: p.id.clone(), title: p.title.clone(), branch: p.branch.clone(), dir: at, root: p.root.clone(), changed: p.changed
                 open: open_comments("$at/comments.json"), cover: written("$dir/shots/${p.id}/cover.m.jpg")
             })
         }
@@ -139,7 +154,7 @@ priv fn refresh(mut s: State, dir: str) needs { std.sys.Fs, std.sys.Clock, Nativ
         std.sys.IoError { path, .. } => { s.problem = "$path cannot be read." },
         std.Malformed { .. } => { s.problem = "A file in $dir is not text." },
     }
-    Native.projects(s.lines(std.sys.Clock.wall().ns / 1_000_000_000), s.problem)
+    show_projects(s)
 }
 
 /// When the file was written, in nanoseconds, or 0 when it is not there.

@@ -386,6 +386,27 @@ void go_to_section(NSString *title) {
     if (!CGRectIsNull(box)) [g_canvas.surface goTo:box];
 }
 
+// A project that opens has to say what is on it first.
+static NSArray<NSString *> *g_going;  // Its id, a design or nothing, a section or nothing.
+
+static void arrive(void) {
+    if (!g_going || ![g_going[0] isEqualToString:g_active] || !g_canvas.told) return;
+    NSString *design = g_going[1], *section = g_going[2];
+    g_going = nil;
+    EaselDesign *d = design.length ? [g_canvas.surface.scene designNamed:design] : nil;
+    if (d) {
+        [g_canvas.surface goTo:d->rect];
+        [g_canvas.surface choose:design];
+        [g_canvas picked:design];
+    } else if (section.length) go_to_section(section);
+}
+
+void go_to(NSString *ident, NSString *design, NSString *section) {
+    g_going = @[ ident, design ?: @"", section ?: @"" ];
+    if (![g_active isEqualToString:ident]) post([@"open " stringByAppendingString:ident]);
+    arrive();
+}
+
 static void fill(NSView *view, NSView *in) {
     view.translatesAutoresizingMaskIntoConstraints = NO;
     [in addSubview:view];
@@ -427,7 +448,7 @@ static NSArray<NSValue *> *rects_of(NSArray *told) {
 
 - (void)showProject:(NSString *)ident {
     NSString *path = [@"/canvas/" stringByAppendingString:ident];
-    if (self.web && [ident isEqualToString:self.ident]) return;
+    if (self.web && [ident isEqualToString:self.ident]) return arrive();
     self.ident = ident;
     [self loadViewIfNeeded];
     [self pageIsNew];
@@ -472,6 +493,7 @@ static NSArray<NSValue *> *rects_of(NSArray *told) {
             self.early = nil;
             [self picked:early];
         }
+        if (first) arrive();
     } else if ([type isEqual:@"go"]) {
         EaselDesign *d = [self.surface.scene designNamed:m[@"name"]];
         if (d) [self.surface goTo:d->rect];

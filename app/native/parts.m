@@ -20,6 +20,8 @@ EaselLabel *label(NSFont *font, NSColor *color) {
     return l;
 }
 
+NSColor *fresh(void) { return [NSColor colorWithSRGBRed:0x5f / 255.0 green:0xd2 / 255.0 blue:0x7f / 255.0 alpha:1]; }
+
 // The same grey as `--ground` in server/runtime/ground.css, which owns it.
 NSColor *ground(void) { return [NSColor colorWithSRGBRed:0x1c / 255.0 green:0x1c / 255.0 blue:0x1e / 255.0 alpha:1]; }
 
@@ -52,7 +54,9 @@ NSView *message_view(NSString *symbol, NSString *title, NSString *text, NSString
 
 // ---- lists
 
-@implementation EaselCell
+@implementation EaselCell {
+    NSImageView *_dot;
+}
 
 - (instancetype)initHeading {
     self = [super initWithFrame:NSZeroRect];
@@ -85,7 +89,12 @@ NSView *message_view(NSString *symbol, NSString *title, NSString *text, NSString
     _count.font = [NSFont monospacedDigitSystemFontOfSize:12 weight:NSFontWeightRegular];
     _count.textColor = NSColor.secondaryLabelColor;
     [_count setContentHuggingPriority:NSLayoutPriorityRequired forOrientation:NSLayoutConstraintOrientationHorizontal];
-    NSStackView *row = [NSStackView stackViewWithViews:@[ icon, words, _count ]];
+    _dot = [NSImageView imageViewWithImage:[NSImage imageWithSystemSymbolName:@"circle.fill" accessibilityDescription:@"Changed"]];
+    _dot.symbolConfiguration = [NSImageSymbolConfiguration configurationWithPointSize:7 weight:NSFontWeightRegular];
+    _dot.contentTintColor = fresh();
+    _dot.toolTip = @"Changed since you last looked";
+    _dot.hidden = YES;
+    NSStackView *row = [NSStackView stackViewWithViews:@[ icon, words, _dot, _count ]];
     row.spacing = 7;
     [self fillWith:row];
     return self;
@@ -108,6 +117,9 @@ NSView *message_view(NSString *symbol, NSString *title, NSString *text, NSString
     self.count.hidden = count == 0;
     self.count.toolTip = self.count.accessibilityLabel = means;
 }
+
+- (BOOL)news { return _dot && !_dot.hidden; }
+- (void)setNews:(BOOL)news { _dot.hidden = !news; }
 @end
 
 @implementation EaselList
@@ -143,6 +155,24 @@ NSView *message_view(NSString *symbol, NSString *title, NSString *text, NSString
 
 @implementation EaselProjectMenu
 - (void)open:(NSMenuItem *)i { post([@"open " stringByAppendingString:i.representedObject]); }
+- (void)pin:(NSMenuItem *)i { post([(project_of(i.representedObject).pinned ? @"unpin " : @"pin ") stringByAppendingString:i.representedObject]); }
+
+- (void)rename:(NSMenuItem *)i {
+    NSString *ident = i.representedObject;
+    NSAlert *ask = [NSAlert new];
+    ask.messageText = [NSString stringWithFormat:@"Rename “%@”", project_of(ident).title];
+    ask.informativeText = @"Agents find it as before: its folder keeps its name.";
+    NSTextField *name = [NSTextField textFieldWithString:project_of(ident).title];
+    name.frame = NSMakeRect(0, 0, 260, 24);
+    ask.accessoryView = name;
+    ask.window.initialFirstResponder = name;
+    [ask addButtonWithTitle:@"Rename"];
+    [ask addButtonWithTitle:@"Cancel"];
+    [ask beginSheetModalForWindow:NSApp.mainWindow ?: NSApp.windows.firstObject completionHandler:^(NSModalResponse answer) {
+        if (answer == NSAlertFirstButtonReturn) post([NSString stringWithFormat:@"rename %@ %@", ident, name.stringValue]);
+    }];
+}
+
 - (void)reveal:(NSMenuItem *)i { post([@"reveal " stringByAppendingString:i.representedObject]); }
 
 - (void)remove:(NSMenuItem *)i {
@@ -161,7 +191,8 @@ NSView *message_view(NSString *symbol, NSString *title, NSString *text, NSString
 NSMenu *project_menu(NSString *ident) {
     static EaselProjectMenu *does;
     does = does ?: [EaselProjectMenu new];
-    if (!project_of(ident)) return nil;
+    EaselProject *p = project_of(ident);
+    if (!p) return nil;
     NSMenu *menu = [NSMenu new];
     void (^add)(NSString *, NSString *, SEL) = ^(NSString *title, NSString *symbol, SEL action) {
         NSMenuItem *i = [menu addItemWithTitle:title action:action keyEquivalent:@""];
@@ -170,6 +201,8 @@ NSMenu *project_menu(NSString *ident) {
         i.image = [NSImage imageWithSystemSymbolName:symbol accessibilityDescription:nil];
     };
     add(@"Open", @"rectangle.on.rectangle", @selector(open:));
+    add(p.pinned ? @"Unpin" : @"Pin to Top", p.pinned ? @"pin.slash" : @"pin", @selector(pin:));
+    add(@"Rename…", @"pencil", @selector(rename:));
     add(@"Show in Finder", @"folder", @selector(reveal:));
     [menu addItem:NSMenuItem.separatorItem];
     add(@"Remove…", @"trash", @selector(remove:));

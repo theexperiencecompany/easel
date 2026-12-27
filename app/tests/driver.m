@@ -184,7 +184,12 @@ typedef CGImageRef (*CaptureFn)(CGRect, uint32_t, uint32_t, uint32_t);
 
 static void shot(NSString *path) {
     CaptureFn capture = (CaptureFn)dlsym(RTLD_DEFAULT, "CGWindowListCreateImage");
-    CGImageRef cg = capture ? capture(CGRectNull, kCGWindowListOptionIncludingWindow, (uint32_t)window().windowNumber,
+    // With the search open, what lies over the window belongs to the picture.
+    bool over = false;
+    for (NSWindow *w in window().childWindows) over |= w.visible;
+    const NSRect f = window().frame;
+    const CGRect all = CGRectMake(f.origin.x, NSMaxY(NSScreen.screens[0].frame) - NSMaxY(f), f.size.width, f.size.height);
+    CGImageRef cg = capture ? capture(over ? all : CGRectNull, kCGWindowListOptionIncludingWindow | (over ? kCGWindowListOptionOnScreenAboveWindow : 0), (uint32_t)window().windowNumber,
                                       kCGWindowImageBoundsIgnoreFraming | kCGWindowImageBestResolution) : NULL;
     if (!cg) { fprintf(stderr, "shot failed\n"); return; }
     NSBitmapImageRep *rep = [[NSBitmapImageRep alloc] initWithCGImage:cg];
@@ -571,6 +576,22 @@ static void run(NSString *line) {
                 fprintf(stderr, "hit %s %s at %.0f %.0f clicks %ld there %d\n", name.UTF8String, method.UTF8String, e.locationInWindow.x, window().frame.size.height - e.locationInWindow.y, (long)e.clickCount, [[surface() valueForKey:@"pageIsThere"] boolValue]);
                 was(view, sel, e);
             }), method_getTypeEncoding(m));
+        }
+    } else if ([what isEqual:@"find"] || [what isEqual:@"find-does"]) {
+        // find <text> types it into the search. find-does moveDown: and the like is one of its keys.
+        for (NSWindow *panel in NSApp.windows) {
+            if (![NSStringFromClass(panel.class) isEqual:@"EaselSearch"] || !panel.visible) continue;
+            NSTextField *field = [panel valueForKey:@"field"];
+            if ([what isEqual:@"find"]) {
+                field.stringValue = [line substringFromIndex:5];
+                [(id<NSTextFieldDelegate>)panel controlTextDidChange:[NSNotification notificationWithName:@"" object:field]];
+            } else [(id<NSControlTextEditingDelegate>)panel control:field textView:[NSTextView new] doCommandBySelector:NSSelectorFromString(arg(1))];
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 400 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+                NSArray *found = [panel valueForKey:@"found"];
+                NSMutableString *rows = [NSMutableString new];
+                for (id one in [found subarrayWithRange:NSMakeRange(0, MIN(found.count, 6))]) [rows appendFormat:@" | %@ (%@)", [one valueForKey:@"title"], [one valueForKey:@"below"]];
+                fprintf(stderr, "found %lu, row %ld, %s%s\n", found.count, (long)[[panel valueForKey:@"list"] selectedRow], panel.visible ? "open" : "away", rows.UTF8String);
+            });
         }
     } else if ([what isEqual:@"widen"]) {
         // Holds the drawing thread for this many milliseconds between moving the page and handing the frame over. What only goes wrong there now does.

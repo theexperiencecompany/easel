@@ -77,8 +77,10 @@ static const CGFloat kEdgeAtRest = 0.1, kEdgeUnderPointer = 0.3;
 
 - (void)show:(EaselProject *)p {
     self.name.stringValue = p.title;
-    self.when.stringValue = p.when;
-    self.branch.stringValue = p.branch;
+    self.when.stringValue = p.news ? [@"Changed · " stringByAppendingString:p.when] : p.when;
+    self.when.textColor = p.news ? fresh() : NSColor.secondaryLabelColor;
+    self.branch.stringValue = p.place;
+    self.view.toolTip = p.branch;
     self.view.accessibilityLabel = p.title;
     NSString *want = p.cover.length ? [NSString stringWithFormat:@"%@/shots/%@/cover.l.jpg", g_state, p.ident] : @"";
     NSString *version = [want stringByAppendingString:p.cover];

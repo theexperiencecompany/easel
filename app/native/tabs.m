@@ -4,7 +4,7 @@
 
 static const CGFloat kIconRoom = 34;                 // The icon with the space around it.
 static const CGFloat kWidest = 190, kNarrowest = 72; // A segment.
-static const CGFloat kOthers = 200;                  // What the buttons beside the tabs need.
+static const CGFloat kOthers = 250;                  // What the buttons beside the tabs need.
 
 @interface EaselTabs ()
 @property (nonatomic) NSInteger hot;       // The segment under the mouse, or -1.
@@ -50,9 +50,11 @@ static const CGFloat kOthers = 200;                  // What the buttons beside 
 
 - (void)showIcons {
     for (NSInteger i = 0; i < self.segmentCount; i++) {
-        NSString *name = i == self.hot ? @"xmark" : @"rectangle.on.rectangle";
-        NSImage *icon = [NSImage imageWithSystemSymbolName:name accessibilityDescription:nil];
-        [self setImage:[icon imageWithSymbolConfiguration:[NSImageSymbolConfiguration configurationWithPointSize:11 weight:NSFontWeightMedium]] forSegment:i];
+        const bool news = i != self.hot && project_of(g_tabs[(NSUInteger)i]).news;
+        NSImage *icon = [NSImage imageWithSystemSymbolName:i == self.hot ? @"xmark" : news ? @"circle.fill" : @"rectangle.on.rectangle" accessibilityDescription:news ? @"Changed" : nil];
+        NSImageSymbolConfiguration *look = [NSImageSymbolConfiguration configurationWithPointSize:news ? 7 : 11 weight:NSFontWeightMedium];
+        if (news) look = [look configurationByApplyingConfiguration:[NSImageSymbolConfiguration configurationWithPaletteColors:@[ fresh() ]]];
+        [self setImage:[icon imageWithSymbolConfiguration:look] forSegment:i];
         [self setImageScaling:NSImageScaleNone forSegment:i];
     }
 }

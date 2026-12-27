@@ -2,7 +2,7 @@
 #import "easel.h"
 #include <dlfcn.h>
 
-static NSToolbarItemIdentifier const kSidebarItem = @"sidebar", kHomeItem = @"home", kTabsItem = @"tabs", kFinderItem = @"finder", kSectionsItem = @"sections";
+static NSToolbarItemIdentifier const kSidebarItem = @"sidebar", kHomeItem = @"home", kTabsItem = @"tabs", kFinderItem = @"finder", kSearchItem = @"search", kSectionsItem = @"sections";
 
 // Shows Home, or the canvas. The canvas outlives a visit to Home.
 @interface EaselMain : NSViewController
@@ -65,9 +65,10 @@ static EaselWindow *g_window;
     inspector.collapsed = YES;
     split.splitViewItems = @[ side, content, inspector ];
     split.splitView.autosaveName = @"EaselSidebar";
-    side.collapsed = !shown;
 
     NSWindow *w = [NSWindow windowWithContentViewController:split];
+    // Only now: the split view brings back what it saved itself when it comes into the window.
+    side.collapsed = !shown;
     self = [super initWithWindow:w];
     _split = split;
     _list = list;
@@ -87,6 +88,8 @@ static EaselWindow *g_window;
     // One colour from edge to edge, with nothing of its own behind the buttons.
     w.titlebarSeparatorStyle = NSTitlebarSeparatorStyleNone;
     w.titlebarAppearsTransparent = YES;
+    // The tabs and the sidebar say it. The title is for the Window menu and Mission Control.
+    w.titleVisibility = NSWindowTitleHidden;
     w.backgroundColor = ground();
     [w setContentSize:NSMakeSize(1240, 800)];
     [w center];
@@ -104,8 +107,6 @@ static EaselWindow *g_window;
     NSUInteger n = g_projects.count;
     self.window.title = p ? p.title : @"Home";
     self.window.subtitle = p ? p.branch : n == 0 ? @"" : n == 1 ? @"1 project" : [NSString stringWithFormat:@"%lu projects", n];
-    // On a canvas its tab says all this.
-    self.window.titleVisibility = p ? NSWindowTitleHidden : NSWindowTitleVisible;
     [self.main showActive];
     self.split.splitViewItems[2].collapsed = !p || !self.wantsSections;
     [self showItems];
@@ -116,7 +117,7 @@ static EaselWindow *g_window;
     bool project = ![g_active isEqualToString:kHome];
     for (NSToolbarItem *item in self.window.toolbar.items) {
         // The sidebar has Home too.
-        if ([item.itemIdentifier isEqualToString:kHomeItem]) item.hidden = !project || !self.split.splitViewItems[0].collapsed;
+        if ([item.itemIdentifier isEqualToString:kHomeItem]) item.hidden = !self.split.splitViewItems[0].collapsed;
         if ([item.itemIdentifier isEqualToString:kFinderItem] || [item.itemIdentifier isEqualToString:kSectionsItem]) item.hidden = !project;
         if ([item.itemIdentifier isEqualToString:kTabsItem]) item.hidden = g_tabs.count == 0;
     }
@@ -135,6 +136,7 @@ static EaselWindow *g_window;
 - (void)windowDidResize:(NSNotification *)n { [self.tabs fit]; }
 
 - (void)goHome:(id)sender { post([@"open " stringByAppendingString:kHome]); }
+- (void)find:(id)sender { search(self.window); }
 - (void)showInFinder:(id)sender { post([@"reveal " stringByAppendingString:g_active]); }
 - (void)zoomIn:(id)sender { [self.main.canvas zoomBy:1.4]; }
 - (void)zoomOut:(id)sender { [self.main.canvas zoomBy:1 / 1.4]; }
@@ -163,7 +165,7 @@ static EaselWindow *g_window;
 
 - (NSArray<NSToolbarItemIdentifier> *)toolbarDefaultItemIdentifiers:(NSToolbar *)bar {
     return @[ NSToolbarFlexibleSpaceItemIdentifier, kSidebarItem, NSToolbarSidebarTrackingSeparatorItemIdentifier, kHomeItem, kTabsItem,
-              NSToolbarFlexibleSpaceItemIdentifier, kFinderItem, NSToolbarInspectorTrackingSeparatorItemIdentifier, NSToolbarFlexibleSpaceItemIdentifier, kSectionsItem ];
+              NSToolbarFlexibleSpaceItemIdentifier, kSearchItem, kFinderItem, NSToolbarInspectorTrackingSeparatorItemIdentifier, NSToolbarFlexibleSpaceItemIdentifier, kSectionsItem ];
 }
 - (NSArray<NSToolbarItemIdentifier> *)toolbarAllowedItemIdentifiers:(NSToolbar *)bar { return [self toolbarDefaultItemIdentifiers:bar]; }
 
@@ -180,6 +182,7 @@ static EaselWindow *g_window;
     NSDictionary<NSString *, NSArray *> *all = @{
         kSidebarItem : @[ @"Sidebar", @"sidebar.leading", self.split, NSStringFromSelector(@selector(toggleSidebar:)) ],
         kHomeItem : @[ @"Home", @"house", self, NSStringFromSelector(@selector(goHome:)) ],
+        kSearchItem : @[ @"Search (⌘K)", @"magnifyingglass", self, NSStringFromSelector(@selector(find:)) ],
         kFinderItem : @[ @"Show in Finder", @"folder", self, NSStringFromSelector(@selector(showInFinder:)) ],
         kSectionsItem : @[ @"Sections", @"sidebar.trailing", self.split, NSStringFromSelector(@selector(toggleInspector:)) ],
     };

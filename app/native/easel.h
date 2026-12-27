@@ -29,6 +29,8 @@ extern NSString *g_active;              // The one on screen.
 
 @interface EaselProject : NSObject
 @property (nonatomic, copy) NSString *ident, *title, *branch, *when;
+@property (nonatomic, copy) NSString *dir, *place;  // Its folder, and what it is listed under.
+@property (nonatomic) BOOL pinned, news;            // `news` when it changed since it was on screen.
 @property (nonatomic) NSInteger open;        // Comments nobody has dealt with.
 @property (nonatomic, copy) NSString *cover; // When its cover was taken; empty when there is none.
 @end
@@ -59,6 +61,7 @@ NSArray<EaselSection *> *sections_of(NSString *ident);
 EaselLabel *label(NSFont *font, NSColor *color);
 // A symbol, a title and a line of text in the middle of an empty area, with a command to copy below.
 NSView *message_view(NSString *symbol, NSString *title, NSString *text, NSString *command);
+NSColor *fresh(void);   // What says that something changed. The page has the same.
 NSColor *ground(void);  // The one background, in the window and on every page.
 
 // A row of a list: a symbol, a title with perhaps a quiet line below it, and a count at the end.
@@ -68,6 +71,7 @@ NSColor *ground(void);  // The one background, in the window and on every page.
 - (instancetype)initHeading;
 - (instancetype)initWithSymbol:(NSString *)symbol twoLines:(BOOL)two;  // The symbol is its identifier too.
 - (void)show:(NSString *)title below:(NSString *)below count:(NSInteger)count means:(NSString *)means;
+@property (nonatomic) BOOL news;  // A green dot.
 @end
 
 @interface EaselList : NSTableView
@@ -77,6 +81,10 @@ NSColor *ground(void);  // The one background, in the window and on every page.
 NSMenu *project_menu(NSString *ident);
 void point_at_rows(NSTableView *list);
 NSScrollView *scroll_of(NSView *document);
+
+// ---- search.m: finds a project, a section or a design by name
+
+void search(NSWindow *over);
 
 // ---- the window and what is in it
 
@@ -106,6 +114,8 @@ NSScrollView *scroll_of(NSView *document);
 @end
 
 void go_to_section(NSString *title);  // On the canvas on screen.
+// Opens the project if it is not, and goes to one of its designs, or else to a section.
+void go_to(NSString *ident, NSString *design, NSString *section);
 extern NSString *const kPicturesOnly;  // The setting that keeps every design a picture.
 CGFloat side_widths(void);            // Of the sidebar and the section list, while they are open.
 void point_at_controls(NSWindow *window);

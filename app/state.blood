@@ -12,6 +12,8 @@ pub struct Row {
     pub branch: str
     /// Its folder.
     pub dir: str
+    /// The worktree it is in.
+    pub root: str = ""
     /// Seconds since 1970.
     pub changed: i64
     /// Comments that wait for an agent.
@@ -31,6 +33,10 @@ pub struct State {
     pub sidebar: bool = true
     /// Whether the list of a canvas's sections is open.
     pub sections: bool = false
+    /// Those the person keeps at the top, in the order they were pinned.
+    pub pinned: Vec<str> = []
+    /// When each project had last changed while it was on screen.
+    pub seen: Map<str, i64> = Map.new()
 }
 
 /// What the app has to do about a line of news.
@@ -41,6 +47,10 @@ pub enum Act {
     Refresh
     /// The tabs or the one on screen changed.
     Tabs
+    /// The list of projects reads another way.
+    Projects
+    /// Give the project another title.
+    Rename { id: str, title: str }
     /// Open the project's folder in Finder.
     Reveal { dir: str }
     /// Put the project's designs in the Trash and take it off the list.
@@ -73,7 +83,13 @@ pub fn State.show(mut s: State, id: str) -> Act {
         if s.tab(id).is_none() { s.tabs.push(id.clone()) }
     }
     s.active = id.clone()
+    s.look()
     .Tabs
+}
+
+/// What is on screen has been seen.
+priv fn State.look(mut s: State) {
+    if s.project(s.active) is .Some(i) { s.seen.insert(s.active.clone(), s.projects[i].changed) }
 }
 
 /// Closing the tab on screen shows the one that takes its place, or Home after the last.
@@ -81,6 +97,7 @@ pub fn State.close(mut s: State, id: str) -> Act {
     let .Some(at) = s.tab(id) else { return .Nothing }
     let _ = try s.tabs.remove(at)
     if s.active == id { s.active = if s.tabs.is_empty() { HOME.clone() } else { s.tabs[std.num.min(at, s.tabs.len() - 1)].clone() } }
+    s.look()
     .Tabs
 }
 
@@ -117,6 +134,20 @@ pub fn State.hear(mut s: State, line: str) -> Act {
         "reveal" => if s.project(rest) is .Some(i) { .Reveal { dir: s.projects[i].dir.clone() } } else { .Nothing }
         // The person was asked before this line was sent.
         "remove" => if s.project(rest) is .Some(i) { .Remove { id: rest.clone(), dir: s.projects[i].dir.clone() } } else { .Nothing }
+        "pin" => {
+            if !s.knows(rest) || s.pinned.contains(rest) { return .Nothing }
+            s.pinned.push(rest.clone())
+            .Projects
+        }
+        "unpin" => {
+            s.pinned.retain { p => p != rest }
+            .Projects
+        }
+        "rename" => {
+            if words.len() < 3 || !s.knows(words[1]) { return .Nothing }
+            let title = rest[words[1].len() + 1..].trim()
+            if title.is_empty() { .Nothing } else { .Rename { id: words[1].clone(), title: title.clone() } }
+        }
         "sidebar" => { s.sidebar = rest == "shown"; .Nothing }
         "sections" => { s.sections = rest == "shown"; .Nothing }
         "server" => if rest == "up" { .ServerUp } else {
@@ -131,22 +162,48 @@ pub fn State.take_projects(mut s: State, move rows: Vec<Row>) {
     s.projects = move rows
     let gone: Vec<str> = [t.clone() for t in s.tabs if !s.knows(t)]
     for id in gone { let _ = s.close(id) }
+    s.look()
 }
 
 /// Opens the tabs of last time that still exist.
 pub fn State.restore(mut s: State, last: Session) {
     s.sidebar = last.sidebar
     s.sections = last.sections
+    s.pinned = last.pinned.clone()
+    s.seen = last.seen.clone()
+    // The first time everything would be news.
+    if s.seen.len() == 0 { for p in s.projects { s.seen.insert(p.id.clone(), p.changed) } }
     for t in last.tabs { let _ = s.show(t) }
     if s.tab(last.active).is_some() { s.active = last.active.clone() } else { s.active = HOME.clone() }
+    s.look()
 }
 
-/// The projects as the native side reads them: id, title, branch, when, open comments, cover.
+priv fn flag(on: bool) -> str { if on { "1" } else { "0" } }
+
+priv fn State.is_news(s: State, p: Row) -> bool { (s.seen.lookup(p.id) ?? -1) < p.changed }
+
+/// Those that changed since they were on screen, by id.
+pub fn State.news(s: State) -> Vec<str> { [p.id.clone() for p in s.projects if s.is_news(p)] }
+
+/// The heading a project is listed under: its branch without who made it, or its folder.
+pub fn place_of(p: Row) -> str {
+    let path = if p.branch.is_empty() { p.root } else { p.branch }
+    let parts = path.split("/")
+    parts[parts.len() - 1].clone()
+}
+
+/// The projects as the native side reads them: id, title, branch, when, open comments, cover, folder, heading, whether it is
+/// pinned, and whether it changed since it was on screen. Those that are pinned come first.
 pub fn State.lines(s: State, now: i64) -> str {
     let out = ""
-    for p in s.projects {
+    let rows: Vec<Row> = []
+    for id in s.pinned { if s.project(id) is .Some(i) { rows.push(s.projects[i].clone()) } }
+    for p in s.projects { if !s.pinned.contains(p.id) { rows.push(p.clone()) } }
+    for p in rows {
+        let pinned = s.pinned.contains(p.id)
+        let news = s.is_news(p)
         let cover = if p.cover == 0 { "" } else { "${p.cover}" }
-        out.push("${p.id}\t${plain(p.title)}\t${plain(p.branch)}\t${ago(now, p.changed)}\t${p.open}\t$cover\n")
+        out.push("${p.id}\t${plain(p.title)}\t${plain(p.branch)}\t${ago(now, p.changed)}\t${p.open}\t$cover\t${plain(p.dir)}\t${plain(place_of(p))}\t${flag(pinned)}\t${flag(news)}\n")
     }
     out
 }
@@ -174,8 +231,10 @@ pub struct Session {
     pub active: str = ""
     pub sidebar: bool = true
     pub sections: bool = false
+    pub pinned: Vec<str> = []
+    pub seen: Map<str, i64> = Map.new()
 }
 
 pub fn State.session(s: State) -> Session {
-    Session { tabs: s.tabs.clone(), active: s.active.clone(), sidebar: s.sidebar, sections: s.sections }
+    Session { tabs: s.tabs.clone(), active: s.active.clone(), sidebar: s.sidebar, sections: s.sections, pinned: s.pinned.clone(), seen: s.seen.clone() }
 }

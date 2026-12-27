@@ -160,6 +160,7 @@ void add_menus(void) {
     item(app, @"Quit Easel", nil, @selector(terminate:), @"q", cmd);
 
     NSMenu *file = menu(@"File");
+    item(file, @"Search…", @"magnifyingglass", @selector(find:), @"k", cmd);
     item(file, @"Show in Finder", @"folder", @selector(showInFinder:), @"r", cmd | shift);
     [file addItem:NSMenuItem.separatorItem];
     item(file, @"Close Tab", @"xmark", @selector(closeTab:), @"w", cmd);
