@@ -45,7 +45,8 @@ static bool same(Camera a, Camera b) { return a.x == b.x && a.y == b.y && a.zoom
 
 @implementation EaselSurface {
     os_unfair_lock _lock;  // Around everything the main thread and the drawing thread share.
-    Camera _camera, _page;
+    Camera _camera, _page, _drawn;  // Where it is, what the page is drawn for, and what was last put on screen.
+    os_unfair_lock _sliding;        // Around putting the page somewhere.
     EaselScene *_scene;
     EaselPictures *_pictures;
     NSString *_ident;
@@ -77,6 +78,7 @@ static bool same(Camera a, Camera b) { return a.x == b.x && a.y == b.y && a.zoom
     double _shownFor, _lastShown, _worst, _askedAt, _asked, _made, _chip;
     int _shown, _late, _frames;
     // The main thread's own.
+    bool _turning;  // It holds `_sliding`.
     CGPoint _pressed;
     NSString *_under;  // The design under the pointer.
     double _travelled;
@@ -84,7 +86,7 @@ static bool same(Camera a, Camera b) { return a.x == b.x && a.y == b.y && a.zoom
 
 - (instancetype)initWithFrame:(NSRect)frame {
     self = [super initWithFrame:frame];
-    _lock = OS_UNFAIR_LOCK_INIT;
+    _lock = _sliding = OS_UNFAIR_LOCK_INIT;
     _camera = _page = (Camera){0, 0, 1};
     _scale = 2;
     self.wantsLayer = YES;
@@ -227,6 +229,25 @@ static NSString *remembered(NSString *ident) { return [@"camera/" stringByAppend
     [self flyTo:zoom_at(c, middle, factor > 0 ? factor : 1 / c.zoom)];
 }
 
+// Called while WebKit changes the page's layers, inside the main thread's transaction. Until that is on screen the drawing
+// thread must not slide the page: it would do so for a place the page is not at yet.
+- (void)pageTurnsTo:(Camera)camera {
+    // Two may come before the first is on screen.
+    const bool first = !_turning;
+    if (first) os_unfair_lock_lock(&_sliding);
+    _turning = true;
+    os_unfair_lock_lock(&_lock);
+    _page = camera;
+    const Camera now = _drawn;
+    os_unfair_lock_unlock(&_lock);
+    [self moveGlassFrom:camera to:now];
+    if (first) dispatch_async(dispatch_get_main_queue(), ^{
+        [CATransaction flush];
+        self->_turning = false;
+        os_unfair_lock_unlock(&self->_sliding);
+    });
+}
+
 - (void)pageIsAt:(Camera)camera {
     os_unfair_lock_lock(&_lock);
     _page = camera;
@@ -239,9 +260,9 @@ static NSString *remembered(NSString *ident) { return [@"camera/" stringByAppend
     CALayer *glass = self.glass;
     if (!glass) return;
     double by = to.zoom / from.zoom, x = to.x - from.x * by, y = to.y - from.y * by;
-    // The layer counts from its middle.
-    CGSize s = glass.bounds.size;
-    CATransform3D t = CATransform3DMakeAffineTransform(CGAffineTransformMake(by, 0, 0, by, x + (by - 1) * s.width / 2, y + (by - 1) * s.height / 2));
+    // The layer scales around its anchor, which AppKit puts in a corner for some views and in the middle for others.
+    const CGPoint a = {glass.anchorPoint.x * glass.bounds.size.width, glass.anchorPoint.y * glass.bounds.size.height};
+    CATransform3D t = CATransform3DMakeAffineTransform(CGAffineTransformMake(by, 0, 0, by, x + (by - 1) * a.x, y + (by - 1) * a.y));
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
     glass.sublayerTransform = same(from, to) || !self.slides ? CATransform3DIdentity : t;
@@ -485,7 +506,8 @@ static Report between(Report a, Report b, double at) {
     const bool leaves = moves && _rested;
     if (moves) { _movedAt = at; _rested = false; }
     const bool moving = at - _movedAt < kRest;
-    const Camera camera = _camera, page = _page;
+    const Camera camera = _camera;
+    if (!self.slides) _drawn = camera;
     EaselScene *scene = _scene;
     if (!_drawing && _pictures) {
         _drawing = [[EaselDrawing alloc] initWithPictures:_pictures];
@@ -512,12 +534,18 @@ static Report between(Report a, Report b, double at) {
     if (sheet) {
         [commands commit];
         [commands waitUntilCompleted];
+        os_unfair_lock_lock(&_sliding);
+        os_unfair_lock_lock(&_lock);
+        const Camera page = _page;
+        _drawn = camera;
+        os_unfair_lock_unlock(&_lock);
         [CATransaction begin];
         [CATransaction setDisableActions:YES];
         _over.contents = (__bridge id)sheet->surface;
         _over.hidden = NO;
         if (moves) [self moveGlassFrom:page to:camera];
         [CATransaction commit];
+        os_unfair_lock_unlock(&_sliding);
     } else {
         [commands presentDrawable:drawable];
         [commands commit];

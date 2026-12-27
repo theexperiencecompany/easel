@@ -1,3 +1,4 @@
+import type { Room } from "./native.ts";
 import type { Camera, Canvas, Placed, Rect } from "./layout.ts";
 import { send } from "./native.ts";
 
@@ -31,8 +32,8 @@ export const showScene = (told: Told) => send({ type: "scene", ...told });
 /** Where this page lies over the canvas and wants the mouse: `designs` on the canvas, `boxes` on the page. `all` while the person points at things to comment on. */
 export const claim = (designs: Rect[], boxes: Rect[], all: boolean, slides: boolean) => send({ type: "claim", designs: designs.map(corners), boxes: boxes.map(corners), all, slides });
 
-/** Whether the design under the pointer scrolls itself right now. Everything else moves the canvas. */
-export const scrolls = (on: boolean) => send({ type: "scrolls", on });
+/** How far what lies under the pointer can still scroll: up, left, down and right. Two fingers that go another way move the canvas. */
+export const scrolls = (room: Room) => send({ type: "scrolls", room });
 
 export const onScreen = (rect: Rect, camera: Camera): Rect => ({
   x: rect.x * camera.zoom + camera.x, y: rect.y * camera.zoom + camera.y, width: rect.width * camera.zoom, height: rect.height * camera.zoom,
@@ -42,8 +43,8 @@ export const onScreen = (rect: Rect, camera: Camera): Rect => ({
 const pulseOnce = new CSSStyleSheet();
 pulseOnce.replaceSync(`
   * { animation-iteration-count: 1 !important }
-  [class*="toolbarContainer"] { transition: opacity 0.12s }
-  :host([data-moving]) [class*="toolbarContainer"] { opacity: 0 !important }
+  [class*="toolbarContainer"] { transition: opacity 0.14s 0.12s }
+  :host([data-moving]) [class*="toolbarContainer"] { opacity: 0 !important; transition: opacity 0.06s }
 `);
 
 export function agentationRoots(): ShadowRoot[] {

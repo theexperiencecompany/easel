@@ -6,6 +6,7 @@
 #import <AppKit/AppKit.h>
 #import <QuartzCore/QuartzCore.h>
 #import <WebKit/WebKit.h>
+#import <objc/message.h>
 #import <objc/runtime.h>
 #include <dlfcn.h>
 #include <fcntl.h>
@@ -121,6 +122,8 @@ static void post_cg(CGEventRef cg, double x, double y) {
     CGEventSetIntegerValueField(cg, 92, window().windowNumber);
     CGEventSetIntegerValueField(cg, 51, window().windowNumber);
     CGEventSetTimestamp(cg, clock_gettime_nsec_np(CLOCK_UPTIME_RAW));
+    // Or it has the keys the person at this Mac holds right now.
+    CGEventSetFlags(cg, 0);
     // Only the window server normally fills this in.
     void (*locate)(CGEventRef, CGPoint) = (void (*)(CGEventRef, CGPoint))dlsym(RTLD_DEFAULT, "CGEventSetWindowLocation");
     if (locate) locate(cg, CGPointMake(x, y));
@@ -190,24 +193,16 @@ static void shot(NSString *path) {
     CGImageRelease(cg);
 }
 
-enum { kLine = 120 };
+enum { kLine = 50 };
 typedef struct { double left, right, top, bottom; } Found;
 
 // Where a magenta mark in a live design is, which the page draws, and the blue ring around the design, which the canvas draws.
-static bool look(uint32_t number, Found of[2]) {
-    CaptureFn capture = (CaptureFn)dlsym(RTLD_DEFAULT, "CGWindowListCreateImage");
-    CGImageRef cg = capture(CGRectNull, kCGWindowListOptionIncludingWindow, number, kCGWindowImageBoundsIgnoreFraming | kCGWindowImageBestResolution);
-    if (!cg) return false;
-    const size_t w = CGImageGetWidth(cg), h = CGImageGetHeight(cg);
-    uint8_t *px = malloc(w * h * 4);
-    CGColorSpaceRef space = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
-    CGContextRef c = CGBitmapContextCreate(px, w, h, 8, w * 4, space, (CGBitmapInfo)kCGImageAlphaNoneSkipLast);
-    CGContextDrawImage(c, CGRectMake(0, 0, w, h), cg);
+static bool find(const uint8_t *px, size_t w, size_t h, Found of[2]) {
     // Only long straight lines count: a design may have a blue dot of its own.
     int *across[2] = {calloc(w, sizeof(int)), calloc(w, sizeof(int))}, *down[2] = {calloc(h, sizeof(int)), calloc(h, sizeof(int))};
     for (size_t r = 0; r < h; r++) for (size_t q = 0; q < w; q++) {
         const uint8_t *p = px + (r * w + q) * 4;
-        const int which = p[0] > 220 && p[1] < 60 && p[2] > 220 ? 0 : p[0] < 40 && abs(p[1] - 132) < 14 && p[2] > 235 ? 1 : -1;
+        const int which = p[0] > 200 && p[1] < 70 && p[2] > 200 ? 0 : p[2] - p[0] > 36 && p[0] < 90 && (p[2] - p[0]) * 4 > (p[1] - p[0]) * 7 && (p[2] - p[0]) * 4 < (p[1] - p[0]) * 10 ? 1 : -1;
         if (which < 0) continue;
         across[which][q]++;
         down[which][r]++;
@@ -215,58 +210,143 @@ static bool look(uint32_t number, Found of[2]) {
     for (int which = 0; which < 2; which++) {
         of[which] = (Found){1e9, -1, 1e9, -1};
         for (size_t q = 0; q < w; q++) if (across[which][q] > kLine) { of[which].left = MIN(of[which].left, q); of[which].right = MAX(of[which].right, q); }
-        for (size_t r = 0; r < h; r++) if (down[which][r] > kLine) { of[which].top = MIN(of[which].top, r); of[which].bottom = MAX(of[which].bottom, r); }
+        // Its upper and lower edge are as long as it is wide, which nothing else is.
+        const double wide = (of[which].right - of[which].left) * 0.7;
+        for (size_t r = 0; r < h; r++) if (down[which][r] > MAX(kLine, wide)) { of[which].top = MIN(of[which].top, r); of[which].bottom = MAX(of[which].bottom, r); }
         free(across[which]);
         free(down[which]);
     }
-    CGContextRelease(c); CGColorSpaceRelease(space); CGImageRelease(cg); free(px);
     return of[0].right > 0 && of[0].bottom > 0 && of[1].right > 0 && of[1].bottom > 0;
 }
 
-// How far the two are apart along one side, against how far they are at rest. A design that is late covers an edge of its ring, so the edge
-// that can be seen counts: `low` is on the near side of the mark or it is not that edge.
-static double off_by(double markLow, double markHigh, double low, double high, double restLow, double restHigh) {
-    if (low < markLow) return (markLow - low) - restLow;
-    return restHigh - (high - markHigh);
+typedef struct { double x, y, zoom; } Eye;
+static NSView *surface(void) {
+    NSMutableArray *todo = [NSMutableArray arrayWithObject:window().contentView];
+    while (todo.count) {
+        NSView *v = todo.lastObject;
+        [todo removeLastObject];
+        if ([NSStringFromClass(v.class) isEqual:@"EaselSurface"]) return v;
+        [todo addObjectsFromArray:v.subviews];
+    }
+    return nil;
 }
+static Eye eye(void) { NSView *v = surface(); return v ? ((Eye(*)(id, SEL))objc_msgSend)(v, NSSelectorFromString(@"camera")) : (Eye){0}; }
 
-// Two fingers go round, and all the while the window is looked at.
-static void circle(double x, double y, double seconds, double speed) {
+// What a hand does at (x, y), written as steps: p dx dy ms, z doublings ms, b dx dy doublings ms (both at once), w ms, f dx dy (a flick that runs out).
+// All the while, and for half a second after, the window is looked at: the mark in the live design has to stay where the ring around it says.
+static void play(double x, double y, NSArray<NSString *> *w, NSString *name) {
+    enum { kPan = 1, kZoom = 2, kCoast = 4 };
+    typedef struct { double dx, dy, zoom; int kind, pan, pinch; } Tick;
+    NSMutableData *ticks = [NSMutableData new];
+    Eye before = eye();
+    __block double sumX = 0, sumY = 0, sumZoom = 0;
+    __block bool pinched = false;  // Then where it ends depends on the order too.
+    for (NSUInteger i = 0; i < w.count;) {
+        NSString *what = w[i];
+        double (^n)(NSUInteger) = ^double(NSUInteger k) { return i + k < w.count ? w[i + k].doubleValue : 0; };
+        double dx = 0, dy = 0, zoom = 0, ms = 0;
+        int kind = 0;
+        if ([what isEqual:@"p"]) { dx = n(1); dy = n(2); ms = n(3); kind = kPan; i += 4; }
+        else if ([what isEqual:@"z"]) { zoom = n(1); ms = n(2); kind = kZoom; i += 3; }
+        else if ([what isEqual:@"b"]) { dx = n(1); dy = n(2); zoom = n(3); ms = n(4); kind = kPan | kZoom; i += 5; }
+        else if ([what isEqual:@"w"]) { ms = n(1); i += 2; }
+        else if ([what isEqual:@"f"]) { dx = n(1); dy = n(2); ms = 80; kind = kPan | kCoast; i += 3; }
+        else { i++; continue; }
+        const int most = MAX(1, (int)(ms * 0.12));
+        pinched |= kind & kZoom;
+        sumX += dx; sumY += dy; sumZoom += zoom;
+        for (int k = 0; k < most; k++) {
+            Tick t = {dx / most, dy / most, zoom / most, kind, k == 0 ? 1 : k == most - 1 ? 4 : 2, k == 0 ? 1 : k == most - 1 ? 4 : 2};
+            [ticks appendBytes:&t length:sizeof t];
+        }
+        if (kind & kCoast) for (int k = 0; k < 90; k++) {
+            const double by = exp(-k / 22.0);
+            Tick t = {dx / most * by, dy / most * by, 0, kCoast, k == 0 ? 1 : k == 89 ? 4 : 2, 0};
+            sumX += t.dx; sumY += t.dy;
+            [ticks appendBytes:&t length:sizeof t];
+        }
+    }
+    const int most = (int)(ticks.length / sizeof(Tick));
     static dispatch_source_t timer;
     __block int i = 0;
-    __block bool moving = true;
-    const int most = (int)(seconds * 120);
-    const uint32_t number = (uint32_t)window().windowNumber;
-    const double scale = window().backingScaleFactor;
-    Found rest[2];
-    if (!look(number, rest)) { fprintf(stderr, "circle: no mark or no ring\n"); return; }
-    const double l = rest[0].left - rest[1].left, r = rest[1].right - rest[0].right, t = rest[0].top - rest[1].top, b = rest[1].bottom - rest[0].bottom;
+    __block bool going = true;
+    __block double overX = 0, overY = 0, ended = 0;
+    __block Eye after = {0};
     timer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, DISPATCH_TIMER_STRICT, dispatch_get_main_queue());
     dispatch_source_set_timer(timer, DISPATCH_TIME_NOW, NSEC_PER_SEC / 120, 0);
     dispatch_source_set_event_handler(timer, ^{
-        if (i > most) { moving = false; return dispatch_source_cancel(timer); }
-        const double turn = i / 120.0 * 2 * M_PI;
-        CGEventRef cg = CGEventCreateScrollWheelEvent(NULL, kCGScrollEventUnitPixel, 2, (int)lround(sin(turn) * speed), (int)lround(cos(turn) * speed));
-        CGEventSetIntegerValueField(cg, kCGScrollWheelEventIsContinuous, 1);
-        CGEventSetIntegerValueField(cg, kCGScrollWheelEventScrollPhase, i == 0 ? 1 : i == most ? 4 : 2);
-        post_cg(cg, x, y);
-        i++;
+        if (i >= most + 72) { after = eye(); going = false; return dispatch_source_cancel(timer); }
+        if (i >= most) { if (i++ == most) ended = CACurrentMediaTime(); return; }
+        const Tick t = ((const Tick *)ticks.bytes)[i++];
+        if (t.kind & kZoom) pinch(x, y, exp2(t.zoom / 1.5) - 1, t.pinch);
+        if (t.kind & (kPan | kCoast)) {
+            // Whole points go out, and what is left over goes with the next.
+            overX += t.dx; overY += t.dy;
+            const int px = (int)lround(overX), py = (int)lround(overY);
+            overX -= px; overY -= py;
+            CGEventRef cg = CGEventCreateScrollWheelEvent(NULL, kCGScrollEventUnitPixel, 2, py, px);
+            CGEventSetIntegerValueField(cg, kCGScrollWheelEventIsContinuous, 1);
+            CGEventSetIntegerValueField(cg, t.kind & kPan ? kCGScrollWheelEventScrollPhase : kCGScrollWheelEventMomentumPhase, t.pan == 4 && !(t.kind & kPan) ? 3 : t.pan);
+            post_cg(cg, x, y);
+        }
     });
     dispatch_resume(timer);
+    const uint32_t number = (uint32_t)window().windowNumber;
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-        int seen = 0, apart = 0;
-        double worst = 0, sum = 0;
-        usleep(150000);
-        while (moving) @autoreleasepool {
-            Found of[2];
-            if (!look(number, of)) continue;
-            const double dx = off_by(of[0].left, of[0].right, of[1].left, of[1].right, l, r) / scale, dy = off_by(of[0].top, of[0].bottom, of[1].top, of[1].bottom, t, b) / scale, off = hypot(dx, dy);
-            seen++;
-            sum += off;
-            worst = MAX(worst, off);
-            if (off > 1) apart++;
+        CaptureFn capture = (CaptureFn)dlsym(RTLD_DEFAULT, "CGWindowListCreateImage");
+        NSMutableArray *looks = [NSMutableArray new], *times = [NSMutableArray new];
+        while (going) @autoreleasepool {
+            const double t = CACurrentMediaTime();
+            CGImageRef cg = capture(CGRectNull, kCGWindowListOptionIncludingWindow, number, kCGWindowImageBoundsIgnoreFraming | kCGWindowImageNominalResolution);
+            if (!cg) continue;
+            // Unpacked now, or it would show a later moment. Looked at after.
+            const size_t w = CGImageGetWidth(cg), h = CGImageGetHeight(cg);
+            NSMutableData *px = [NSMutableData dataWithLength:w * h * 4];
+            static CGColorSpaceRef space;
+            if (!space) space = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+            CGContextRef c = CGBitmapContextCreate(px.mutableBytes, w, h, 8, w * 4, space, (CGBitmapInfo)kCGImageAlphaNoneSkipLast);
+            CGContextSetBlendMode(c, kCGBlendModeCopy);
+            CGContextDrawImage(c, CGRectMake(0, 0, w, h), cg);
+            CGContextRelease(c);
+            CGImageRelease(cg);
+            [looks addObject:@[ px, @(w), @(h) ]];
+            [times addObject:@(t)];
         }
-        fprintf(stderr, "circle %.0f: %d pictures, apart in %d, %.1f points on average, %.1f at most\n", speed, seen, apart, seen ? sum / seen : 0, worst);
+        int seen = 0, bad = 0, gone = 0;
+        double restX = NAN, restY = 0, restWide = 0;  // As they lie before anything moves.
+        double worst = 0, first = [times.firstObject doubleValue];
+        NSMutableString *told = [NSMutableString new];
+        for (NSUInteger k = 0; k < looks.count; k++) {
+            Found of[2];
+            const bool both = find([looks[k][0] bytes], [looks[k][1] unsignedLongValue], [looks[k][2] unsignedLongValue], of);
+            const double t = ([times[k] doubleValue] - first) * 1000;
+            const char *when = ended && [times[k] doubleValue] > ended ? "after" : "moving";
+            if (!both) { gone++; continue; }
+            // The mark is the middle 76% of the design, and the ring lies around the design.
+            const double ringW = of[1].right - of[1].left, markW = of[0].right - of[0].left, ringH = of[1].bottom - of[1].top, markH = of[0].bottom - of[0].top;
+            const double dx = (of[0].left + of[0].right - of[1].left - of[1].right) / 2, dy = (of[0].top + of[0].bottom - of[1].top - of[1].bottom) / 2;
+            // Cut off by the window's edge it says nothing.
+            if (of[1].left < 3 || of[1].top < 3 || ringH < ringW * 1.9) { gone++; continue; }
+            if (isnan(restX)) { restX = dx; restY = dy; restWide = ringW - markW / 0.76; }
+            const double grown = markW - (ringW - restWide) * 0.76, off = MAX(hypot(dx - restX, dy - restY), fabs(grown));
+            seen++;
+            worst = MAX(worst, off);
+            if (off > 2.5) {
+                bad++;
+                if (off > 12) {
+                    NSBitmapImageRep *rep = [[NSBitmapImageRep alloc] initWithBitmapDataPlanes:NULL pixelsWide:[looks[k][1] integerValue] pixelsHigh:[looks[k][2] integerValue] bitsPerSample:8 samplesPerPixel:4 hasAlpha:YES isPlanar:NO
+                                                                               colorSpaceName:NSDeviceRGBColorSpace bytesPerRow:[looks[k][1] integerValue] * 4 bitsPerPixel:32];
+                    memcpy(rep.bitmapData, [looks[k][0] bytes], [looks[k][0] length]);
+                    NSString *file = [NSString stringWithFormat:@"%@/bad-%@-%.0f.png", [NSString stringWithUTF8String:getenv("EASEL_DRIVE")].stringByDeletingLastPathComponent, [name componentsSeparatedByString:@":"][0], t];
+                    [[rep representationUsingType:NSBitmapImageFileTypePNG properties:@{}] writeToFile:file atomically:YES];
+                }
+                if (off > worst - 0.01 || bad <= 3) [told appendFormat:@"\n     %4.0f ms %s: off by %.0f, %.0f and %.0f too wide (design %.0f x %.0f, mark %.0f x %.0f)", t, when, dx - restX, dy - restY, grown, ringW, ringH, markW, markH];
+            }
+        }
+        dispatch_async(dispatch_get_main_queue(), ^{
+            const double by = after.zoom / before.zoom, movedX = after.x - (x - (x - before.x) * by), movedY = after.y - (y - (y - before.y) * by);
+            fprintf(stderr, "play %-26s %3d looks, %d bad, worst %.0f, %d unseen | asked %.0f %.0f x%.2f, moved %.0f %.0f x%.2f%s%s\n", name.UTF8String, seen, bad, worst, gone, sumX, sumY, exp2(sumZoom), movedX, movedY, by, pinched || hypot(movedX - sumX, movedY - sumY) < 3 ? "" : " LOST", told.UTF8String);
+        });
     });
 }
 
@@ -327,8 +407,12 @@ static void run(NSString *line) {
         wheel(x, y, 0, 1);
         for (int i = 0; i < 5; i++) wheel(x, y, arg(3).intValue / 5, 2);
         wheel(x, y, 0, 4);
-    } else if ([what isEqual:@"circle"]) {
-        circle(x, y, arg(3).doubleValue, arg(4).doubleValue ?: 8);
+    } else if ([what isEqual:@"play"]) {
+        // play <x> <y> <name> <steps>
+        if (w.count > 4) play(x, y, [w subarrayWithRange:NSMakeRange(4, w.count - 4)], arg(3));
+    } else if ([what isEqual:@"look-at"]) {
+        // Puts the canvas where a test starts: look-at <x> <y> <zoom>
+        ((void (*)(id, SEL, Eye))objc_msgSend)(surface(), NSSelectorFromString(@"flyTo:"), (Eye){x, y, arg(3).doubleValue});
     } else if ([what isEqual:@"rest"]) {
         // The pointer stays there, as the canvas itself is told.
         NSEvent *e = [NSEvent mouseEventWithType:NSEventTypeMouseMoved location:at(x, y) modifierFlags:0 timestamp:NSProcessInfo.processInfo.systemUptime

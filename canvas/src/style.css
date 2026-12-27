@@ -23,6 +23,9 @@ body { overflow: hidden; overscroll-behavior: none; }
 .world iframe.dark { background: var(--ground); }
 .world iframe.light { background: #ffffff; }
 
+/* Its size is how the app finds it among the layers of the page. */
+.turn { position: absolute; top: 0; left: 0; width: 173px; height: 1px; pointer-events: none; will-change: transform; }
+
 /* On a design that was clicked, until it can be used. As big at any zoom. */
 .loading {
   position: absolute; display: flex; align-items: center; gap: 7px; min-height: 28px; padding: 6px; border-radius: 14px; white-space: nowrap; pointer-events: none;
@@ -34,7 +37,9 @@ body { overflow: hidden; overscroll-behavior: none; }
 @keyframes turn { to { transform: rotate(1turn); } }
 
 .empty { display: grid; place-content: center; height: 100vh; margin: 0; padding: 32px; color: var(--quiet); text-align: center; white-space: pre-wrap; }
-[data-moving] .status { opacity: 0; }
+/* These keep their size and stay in the window, so they come back once the canvas has stopped, and not between two short moves. */
+.status, .comment { transition: opacity 0.14s 0.12s; }
+[data-moving] .status, [data-moving] .comment { opacity: 0; transition: opacity 0.06s; }
 .status { position: fixed; top: calc(var(--covered-top) + 16px); left: calc(50% + var(--covered-left) / 2); max-width: 60ch; transform: translateX(-50%); pointer-events: none; }
 .status span { display: block; padding: 8px 14px; border-radius: 18px; background: var(--chip); box-shadow: 0 4px 20px rgb(0 0 0 / 0.16); }
 

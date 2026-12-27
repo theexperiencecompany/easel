@@ -1,6 +1,8 @@
 import type { Camera } from "./layout.ts";
 import type { Told } from "./surface.ts";
 
+/** How far something can still scroll: up, left, down and right. */
+export type Room = [number, number, number, number];
 export type Piece = { y: number; height: number; path: string };
 type Message =
   | { type: "snaps"; job: string; width: number; height: number; pieces: Piece[]; png: boolean }
@@ -9,14 +11,14 @@ type Message =
   | { type: "restart" }
   | ({ type: "scene" } & Told)
   | { type: "claim"; designs: number[][]; boxes: number[][]; all: boolean; slides: boolean }
-  | { type: "scrolls"; on: boolean };
+  | { type: "scrolls"; room: Room };
 
 declare global {
   interface Window {
     webkit?: { messageHandlers: { easel?: { postMessage(message: Message): void } } };
     easelShow?: (id: string) => void;
     /** The canvas came to rest here. */
-    easelRested?: (camera: Camera) => void;
+    easelRested?: (camera: Camera & { turn: number }) => void;
     /** A design was clicked, or the canvas beside them. */
     /** The canvas begins to move, and takes the page along. */
     easelLeaves?: () => void;

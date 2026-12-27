@@ -128,6 +128,7 @@ typedef struct { double fps, worst; int late, frames; double asked, made, chip; 
 - (void)show:(EaselScene *)scene pictures:(EaselPictures *)pictures remembering:(NSString *)ident;
 - (void)goTo:(CGRect)rect;                         // Glides there.
 - (void)zoomBy:(double)factor;
+- (void)pageTurnsTo:(Camera)camera;                // The same, while the page is being put on screen: the slide goes with it.
 - (void)pageIsAt:(Camera)camera;                   // The page over it is drawn for this camera now.
 - (void)wake;                                      // Something looks different.
 @end

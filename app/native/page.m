@@ -68,15 +68,38 @@ static void draw_at_full_speed(WKPreferences *preferences) {
 // A design must not swallow the app's own shortcuts, so the menu bar is asked first.
 @interface EaselWebView : WKWebView
 @property (nonatomic, weak) EaselSurface *surface;  // The canvas below, which gets what two fingers do.
-@property (nonatomic) BOOL scrolls;                 // But for a design in use that scrolls itself.
+@property (nonatomic) NSEdgeInsets room;            // How far what lies under the pointer can still scroll, each way.
 @end
 
 // When the person last moved the canvas, by the clock that stops while the Mac sleeps.
 static NSTimeInterval g_moved;
 
-@implementation EaselWebView
+static const NSTimeInterval kStillMoving = 0.3;  // So soon after the last movement of the canvas the next one is meant for it too.
+static const double kReadable = 0.45;            // In a design smaller than this nobody wants to scroll a list.
+static const double kTurnsAway = 16;             // A hand that goes this far where the design cannot scroll wants to move the canvas.
+
+// Two fingers on a design in use may mean the design or the canvas. How they start decides, and holds until they are lifted.
+@implementation EaselWebView {
+    enum { kOpen, kDesign, kCanvas } _for;
+    double _away;
+}
+
+- (bool)roomFor:(NSEvent *)e {
+    const double x = e.scrollingDeltaX, y = e.scrollingDeltaY;
+    return fabs(y) >= fabs(x) ? (y > 0 ? self.room.top : self.room.bottom) >= 1 : (x > 0 ? self.room.left : self.room.right) >= 1;
+}
+
 - (void)scrollWheel:(NSEvent *)e {
-    if (self.surface && (!self.scrolls || e.modifierFlags & NSEventModifierFlagCommand)) return [self.surface scrollWheel:e];
+    if (!self.surface) return [super scrollWheel:e];
+    const bool still = e.scrollingDeltaX == 0 && e.scrollingDeltaY == 0, wheel = e.phase == NSEventPhaseNone && e.momentumPhase == NSEventPhaseNone;
+    if (e.phase == NSEventPhaseBegan || e.phase == NSEventPhaseMayBegin || wheel) { _for = kOpen; _away = 0; }
+    if (e.modifierFlags & (NSEventModifierFlagCommand | NSEventModifierFlagControl)) _for = kCanvas;
+    if (_for == kOpen && !still) _for = CACurrentMediaTime() - g_moved > kStillMoving && self.surface.camera.zoom >= kReadable && [self roomFor:e] ? kDesign : kCanvas;
+    if (_for == kDesign && e.phase == NSEventPhaseChanged) {
+        _away = [self roomFor:e] ? 0 : _away + hypot(e.scrollingDeltaX, e.scrollingDeltaY);
+        if (_away > kTurnsAway) _for = kCanvas;
+    }
+    if (_for == kCanvas) return [self.surface scrollWheel:e];
     [super scrollWheel:e];
 }
 - (void)magnifyWithEvent:(NSEvent *)e {
@@ -335,7 +358,9 @@ NSString *const kPicturesOnly = @"picturesOnly";
 @property (nonatomic) EaselPictures *pictures;
 @property (nonatomic) EaselPage *web;
 @property (nonatomic) NSView *message;
-@property (nonatomic) NSUInteger visits;
+@property (nonatomic) NSUInteger visits, turn, shown;  // `turn` counts the places the page was sent to, `shown` is the last it is at.
+@property (nonatomic) Camera turned;
+@property (nonatomic) CALayer *marker;
 @end
 
 static __weak EaselCanvas *g_canvas;
@@ -420,21 +445,55 @@ static NSArray<NSValue *> *rects_of(NSArray *told) {
         self.glass.boxes = rects_of(m[@"boxes"]);
         self.glass.all = [m[@"all"] boolValue];
         self.surface.slides = [m[@"slides"] boolValue];
-    } else if ([type isEqual:@"scrolls"]) ((EaselWebView *)self.web.view).scrolls = [m[@"on"] boolValue];
+    } else if ([type isEqual:@"scrolls"]) {
+        NSArray *r = m[@"room"];
+        ((EaselWebView *)self.web.view).room = NSEdgeInsetsMake([r[0] doubleValue], [r[1] doubleValue], [r[2] doubleValue], [r[3] doubleValue]);
+    }
 }
 
 // ---- what the person did
 
 - (void)leaves { [self.web.view evaluateJavaScript:@"window.easelLeaves?.()" completionHandler:nil]; }
 
+// The page's own small layer that says which camera it is drawn for. WebKit changes it together with everything else on the page.
+static CALayer *turn_layer(CALayer *in) {
+    if (in.bounds.size.width == 173 && in.bounds.size.height == 1) return in;
+    for (CALayer *each in in.sublayers) {
+        CALayer *found = turn_layer(each);
+        if (found) return found;
+    }
+    return nil;
+}
+
+- (void)observeValueForKeyPath:(NSString *)path ofObject:(id)layer change:(NSDictionary *)change context:(void *)context {
+    const NSUInteger turn = (NSUInteger)lround(((CALayer *)layer).transform.m41);
+    if (turn != self.turn || turn == self.shown) return;
+    self.shown = turn;
+    [self.surface pageTurnsTo:self.turned];
+}
+
+- (void)watchTurns {
+    if (self.marker.superlayer) return;
+    if (self.marker) [self.marker removeObserver:self forKeyPath:@"transform"];
+    self.marker = turn_layer(self.web.view.layer);
+    [self.marker addObserver:self forKeyPath:@"transform" options:0 context:NULL];
+}
+
 - (void)rested:(Camera)c {
     WKWebView *page = self.web.view;
     if (!self.web.loaded) return;
-    NSString *js = [NSString stringWithFormat:@"window.easelRested?.({ x: %.4f, y: %.4f, zoom: %.8f })", c.x, c.y, c.zoom];
+    [self watchTurns];
+    const NSUInteger turn = ++self.turn;
+    self.turned = c;
+    NSString *js = [NSString stringWithFormat:@"window.easelRested?.({ x: %.4f, y: %.4f, zoom: %.8f, turn: %lu })", c.x, c.y, c.zoom, turn];
     __weak EaselSurface *surface = self.surface;
     [page evaluateJavaScript:js completionHandler:^(id r, NSError *e) {
-        // The page is slid back in the very moment it shows itself in the new place.
-        [page _doAfterNextPresentationUpdate:^{ [surface pageIsAt:c]; }];
+        // The first time there is no layer to watch yet. This comes a frame late.
+        [page _doAfterNextPresentationUpdate:^{
+            if (self.turn != turn || self.shown == turn) return;
+            self.shown = turn;
+            [surface pageIsAt:c];
+        }];
     }];
 }
 

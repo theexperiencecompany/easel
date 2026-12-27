@@ -110,10 +110,12 @@ From `/canvas/...`, since the app draws the canvas and this page only lies over 
 
 - `{ "type": "scene", "project": "<id>", ... }`: what is where, as compact lists. The page lays everything out, the app draws it.
 - `{ "type": "claim", "designs": [[x, y, w, h]], "boxes": [[x, y, w, h]], "all": false, "slides": true }`: where the page wants the mouse. Designs are in canvas points, boxes in window points, and `all` is for commenting. Everywhere else the canvas has it. `slides` says that something on the page belongs to a place on the canvas. Then the app moves the page along, in the same transaction as the canvas, or the two would come apart by two frames. `window.easelLeaves()` says that this begins, and the page hides what stands still in the window.
-- `{ "type": "scrolls", "on": true }`: the pointer is over something in a design that scrolls, so two fingers belong to the page.
+- `{ "type": "scrolls", "room": [up, left, down, right] }`: how far what lies under the pointer in a design can still scroll. Two fingers that start in such a direction scroll the design, all else moves the canvas, and it holds until they are lifted.
 
-The app answers with `window.easelRested({ x, y, zoom })` when the canvas has come to rest, `window.easelPicked("<frame>")` or `(null)` for a click, `window.easelNear("<frame>")` when the pointer came to rest on a design, which then loads out of sight, and `window.easelModeChanged()` after setting `window.easelPicturesOnly`. While the canvas moves the page does nothing.
+The app answers with `window.easelRested({ x, y, zoom, turn })` when the canvas has come to rest. The page draws itself for that place, and moves its `.turn` layer to `turn` in the same frame: the app watches that layer and stops sliding the page in that moment. Then there are `window.easelPicked("<frame>")` or `(null)` for a click, `window.easelNear("<frame>")` when the pointer came to rest on a design, which then loads out of sight, and `window.easelModeChanged()` after setting `window.easelPicturesOnly`. While the canvas moves the page does nothing.
 
 On `/canvas/...` the app runs `window.easelShow("<id>")` to switch project without a page load. The page lies under the app's glass: `--covered-left` and `--covered-top` on the root element say how many points of it are covered, before the page's own code runs and whenever that changes.
 
 The app keeps its open tabs in `~/.easel/app.json`, and removes `~/.easel/open` once it has read it. To see the window, write the path of a PNG to `~/.easel/look`: the app writes a picture of its window there and then removes `look`. It needs no permission and works while other windows cover it. What goes wrong is in `~/.easel/app.log`.
+
+A change to how the canvas moves has to pass `app/tests/hand.sh`: random gestures with the pointer on a design in use, every frame looked at.

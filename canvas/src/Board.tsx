@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
+import { flushSync } from "react-dom";
 import { CommentBox } from "./CommentBox.tsx";
 import { FrameView } from "./FrameView.tsx";
 import { isPlaying, playOrPause } from "./film.ts";
+import type { Room } from "./native.ts";
 import { type Camera, type Canvas, drawable, inView, layout, nearestFirst } from "./layout.ts";
 import { onDesignMessage } from "./messages.ts";
 import { agentation, agentationRoots, claim, onScreen, scrolls, showScene, tell } from "./surface.ts";
@@ -36,7 +38,7 @@ export function Board({ canvas, dataVersion }: { canvas: Canvas; dataVersion: nu
   const [live, setLive] = useState<string[]>([]);
   const [warm, setWarm] = useState<string | null>(null);
   const [focused, setFocused] = useState<string | null>(null);
-  const [camera, setCamera] = useState<Camera | null>(null);
+  const [camera, setCamera] = useState<(Camera & { turn: number }) | null>(null);
   // New pictures bring real heights. They move everything after them, so they count once what is in view is complete.
   // Parts that only work inside another component drop out at the same moment.
   const [known, setKnown] = useState({ pictures: canvas.pictures, failed: canvas.failed });
@@ -77,7 +79,8 @@ export function Board({ canvas, dataVersion }: { canvas: Canvas; dataVersion: nu
     // What stands still in the window would go along with the canvas, so it hides until that has stopped.
     const moving = (is: boolean) => { for (const root of [document.documentElement, ...document.querySelectorAll("agentation-toolbar")]) root.toggleAttribute("data-moving", is); };
     window.easelLeaves = () => moving(true);
-    window.easelRested = (at) => { moving(false); setCamera(at); };
+    // At once: the app takes away how it slid the page as soon as the page has painted, and until React is done that would be the old place.
+    window.easelRested = (at) => { moving(false); flushSync(() => setCamera(at)); };
     window.easelPicked = (name) => {
       setFocused(name);
       if (!name || window.easelPicturesOnly) return;
@@ -167,17 +170,18 @@ export function Board({ canvas, dataVersion }: { canvas: Canvas; dataVersion: nu
   const attach = useCallback((frame: HTMLIFrameElement) => {
     const inside = frame.contentWindow;
     if (!inside) return () => {};
-    let was = false;
-    const look = ({ target }: Event) => {
-      const is = canScroll(target as Element | null);
-      if (is !== was) scrolls((was = is));
-    };
-    const leave = () => { if (was) scrolls((was = false)); };
+    let was = "0,0,0,0", under: Element | null = null;
+    const say = (room: Room) => { if (String(room) !== was) { was = String(room); scrolls(room); } };
+    const look = ({ target }: Event) => say(roomOf((under = target as Element | null)));
+    // What is left of the way changes as it scrolls, without the pointer moving.
+    const scrolled = () => say(roomOf(under));
+    const leave = () => { under = null; say(NO_ROOM); };
     const press = ({ key }: KeyboardEvent) => { if (key === "Escape") setFocused(null); };
     inside.addEventListener("pointermove", look, { passive: true });
     inside.document.documentElement.addEventListener("pointerleave", leave);
+    inside.addEventListener("scroll", scrolled, { passive: true, capture: true });
     inside.addEventListener("keydown", press);
-    return () => { leave(); inside.removeEventListener("pointermove", look); inside.removeEventListener("keydown", press); };
+    return () => { leave(); inside.removeEventListener("pointermove", look); inside.removeEventListener("scroll", scrolled, true); inside.removeEventListener("keydown", press); };
   }, []);
   const focusOn = useCallback((name: string, typing: boolean) => {
     setFocused(name);
@@ -211,17 +215,25 @@ export function Board({ canvas, dataVersion }: { canvas: Canvas; dataVersion: nu
           );
         })}
       </div>
+      {/* The app watches this one move, which it does in the very frame the page shows itself in the new place. */}
+      <i className="turn" style={{ transform: `translateX(${camera?.turn ?? 0}px)` }} />
       {focused && placed.frames.has(focused) && <CommentBox key={focused} project={canvas.id} frame={focused} label={frames[focused]?.label ?? focused} comments={canvas.comments} box={box} onClose={() => setFocused(null)} />}
     </>
   );
 }
 
-function canScroll(from: Element | null): boolean {
+const NO_ROOM: Room = [0, 0, 0, 0];
+
+/** How far this and what it lies in can still scroll: up, left, down and right. */
+function roomOf(from: Element | null): Room {
+  const room: Room = [0, 0, 0, 0];
   for (let element = from; element; element = element.parentElement) {
-    if (element.scrollHeight - element.clientHeight <= 1 && element.scrollWidth - element.clientWidth <= 1) continue;
-    if (element === element.ownerDocument.scrollingElement) return true;
-    const style = element.ownerDocument.defaultView?.getComputedStyle(element);
-    if (/auto|scroll/.test(`${style?.overflowX} ${style?.overflowY}`)) return true;
+    const down = element.scrollHeight - element.clientHeight, right = element.scrollWidth - element.clientWidth;
+    if (down <= 1 && right <= 1) continue;
+    const isPage = element === element.ownerDocument.scrollingElement, style = element.ownerDocument.defaultView?.getComputedStyle(element);
+    const moves = (overflow: string | undefined) => /auto|scroll/.test(overflow ?? "") || (isPage && overflow !== "hidden");
+    if (down > 1 && moves(style?.overflowY)) { room[0] = Math.max(room[0], element.scrollTop); room[2] = Math.max(room[2], down - element.scrollTop); }
+    if (right > 1 && moves(style?.overflowX)) { room[1] = Math.max(room[1], element.scrollLeft); room[3] = Math.max(room[3], right - element.scrollLeft); }
   }
-  return false;
+  return room.map(Math.floor) as Room;
 }
