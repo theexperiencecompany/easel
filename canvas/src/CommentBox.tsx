@@ -1,4 +1,4 @@
-import { type FormEvent, type KeyboardEvent, type RefObject, useEffect, useRef, useState } from "react";
+import { type FormEvent, type KeyboardEvent, type RefObject, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { type Agent, change, lineOf, say, stageOf } from "./comments.ts";
 import { playOrPause } from "./film.ts";
 import type { Comment } from "./layout.ts";
@@ -39,7 +39,14 @@ export function CommentBox({ project, frame, label, comments, agent, box, isOpen
     // What is half typed goes on where it ended.
     field.current.setSelectionRange(field.current.value.length, field.current.value.length);
   }, [isOpen, thread]);
-  useEffect(() => { if (thread === null) list.current?.scrollTo({ top: list.current.scrollHeight }); }, [shown.length, isOpen, thread]);
+  // The newest is in sight, or all of the open thread, or as much of it from its top as there is room for.
+  useLayoutEffect(() => {
+    const all = list.current, one = all?.querySelector<HTMLElement>("li.open, li.edit");
+    if (!all) return;
+    if (!one) return all.scrollTo({ top: all.scrollHeight });
+    const top = one.offsetTop - all.offsetTop;
+    all.scrollTop = Math.min(Math.max(all.scrollTop, top + one.offsetHeight - all.clientHeight), top);
+  }, [shown.length, isOpen, thread, editing, open?.replies.length]);
 
   const type = (next: string) => {
     if (next) unsent.set(key, next);

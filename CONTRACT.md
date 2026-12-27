@@ -70,13 +70,13 @@ It has two halves. `serve/` is always on and does everything that is not compili
 |---|---|
 | `GET /api/health` | `{ "ok": true }` |
 | `GET /api/projects/:id/comments` | `[Comment]`, all of them |
-| `GET /api/projects/:id/wait` | Blocks up to 50 s. `200 [Comment]` that the person sent since the last call, `204` on timeout: call again. Comments sent while nobody was waiting are kept and answer the next call at once |
+| `GET /api/projects/:id/wait` | Blocks up to 50 s. `200 [Comment]` that the person sent since the last call, `204` on timeout: call again. Comments sent while nobody was waiting are kept and answer the next call at once. `?by=Claude` says who waits, and the canvas shows that name |
 | `POST /api/projects/:id/comments/:n/done` `{ "note" }` | `200` |
 | `POST /api/projects/:id/comments/:n/reply` `{ "text" }` | `200` |
 | `POST /api/projects/:id/catalog` `{ "folder": "apps/web/src/features/todo", "variations": 4 }` | `{ "components": [{ "group": "todo", "name": "TodoItem", "file", "export", "width": 480, "height": null, "variations": [{ "seed": 0, "label": "completed" }] }], "skipped": [{ "file", "reason" }] }`. Reads types, writes nothing. Can take a minute the first time |
 | `POST /api/projects/:id/shot` `{ "frames": ["v1"] }` | Empty list means every frame. `[{ "frame", "path", "error": null or text, "notes": ["No sample data for GET /user/me"] }]`. Notes also name the calls that were answered with made-up data, and those that had not come after ten seconds. `503` when no app is there to take pictures. While the picture page starts anew it waits up to 8 s for that |
 
-`Comment`: `{ "n": 3, "status": "open"|"done", "state": "draft"|"sent"|"taken"|"done", "frame": "v1"|null, "text", "element": "button \"Add\""|null, "component": "TodoSidebar > Button", "source": "apps/web/src/.../TodoSidebar.tsx:41"|null, "replies": [{ "from": "you"|"agent", "text" }] }`. `element` is null when the comment is on the whole design. `n` counts up from 1 in each project. Errors are `{ "error": "text" }` with a 4xx or 5xx status.
+`Comment`: `{ "n": 3, "status": "open"|"done", "state": "sent"|"taken"|"done", "frame": "v1"|null, "text", "element": "button \"Add\""|null, "component": "TodoSidebar > Button", "source": "apps/web/src/.../TodoSidebar.tsx:41"|null, "replies": [{ "from": "you"|"agent", "text" }] }`. `element` is null when the comment is on the whole design. `n` counts up from 1 in each project. Errors are `{ "error": "text" }` with a 4xx or 5xx status.
 
 `/data/<id>/@<frame>/...` is the app's API for one design. The frame is in the address because a browser gives one answer to all who ask for the same address at once.
 
@@ -113,13 +113,15 @@ From `/canvas/...`, since the app draws the canvas and this page only lies over 
 - `{ "type": "focus", "name": "v1" }`, or `null`: the chosen design.
 - `{ "type": "scrolls", "room": [up, left, down, right] }`: how far what lies under the pointer in a design can still scroll. Two fingers that start in such a direction scroll the design, all else moves the canvas, and it holds until they are lifted.
 
-The app answers with `window.easelRested({ x, y, zoom, turn })` when the canvas has come to rest. The page draws itself for that place, and moves its `.turn` layer to `turn` in the same frame: the app watches that layer and stops sliding the page in that moment. Then there are `window.easelPicked("<frame>")` or `(null)` for a click, and `window.easelModeChanged()` after setting `window.easelPicturesOnly`. While the canvas moves the page does nothing.
+The app answers with `window.easelRested({ x, y, zoom, turn })` when the canvas has come to rest, and once to a page that is new. macOS calls nobody to draw while the window is covered or the screen is locked; the page hears it all the same. Until the page has followed, a click on a design in use goes to the canvas. The page draws itself for that place, and moves its `.turn` layer to `turn` in the same frame: the app watches that layer and stops sliding the page in that moment. Then there are `window.easelPicked("<frame>")` or `(null)` for a click, and `window.easelModeChanged()` after setting `window.easelPicturesOnly`. While the canvas moves the page does nothing.
 
 On `/canvas/...` the app runs `window.easelShow("<id>")` to switch project without a page load. The page lies under the app's glass: `--covered-left` and `--covered-top` on the root element say how many points of it are covered, before the page's own code runs and whenever that changes.
 
 The app keeps its open tabs in `~/.easel/app.json`, and removes `~/.easel/open` once it has read it. To see the window, write the path of a PNG to `~/.easel/look`: the app writes a picture of its window there and then removes `look`. It needs no permission and works while other windows cover it. What goes wrong is in `~/.easel/app.log`.
 
 A change to how the canvas moves has to pass `app/tests/hand.sh`: random gestures with the pointer on a design in use, every frame looked at.
+
+A change to clicks, comments or what the page tells the app has to pass `app/tests/monkey.sh`: a person who does random things beside an agent that saves, answers, adds and removes all the time. It checks every act: the outline, a design that runs, the keyboard, what the server got, and that neither app nor page is ever stuck.
 
 The person changes and deletes comments with `POST /api/projects/:id/comments/:n/edit` `{ "text": "…" }` and `…/remove`. One that an agent had already, or closed, is `sent` again with `"changed": true`.
 
