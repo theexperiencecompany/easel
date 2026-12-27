@@ -329,6 +329,11 @@ static void run(NSString *line) {
         wheel(x, y, 0, 4);
     } else if ([what isEqual:@"circle"]) {
         circle(x, y, arg(3).doubleValue, arg(4).doubleValue ?: 8);
+    } else if ([what isEqual:@"rest"]) {
+        // The pointer stays there, as the canvas itself is told.
+        NSEvent *e = [NSEvent mouseEventWithType:NSEventTypeMouseMoved location:at(x, y) modifierFlags:0 timestamp:NSProcessInfo.processInfo.systemUptime
+                                    windowNumber:window().windowNumber context:nil eventNumber:0 clickCount:0 pressure:0];
+        [[window().contentView.superview hitTest:at(x, y)] mouseMoved:e];
     } else if ([what isEqual:@"notch"]) {
         // A mouse wheel, one notch.
         CGEventRef cg = CGEventCreateScrollWheelEvent(NULL, kCGScrollEventUnitLine, 1, arg(3).intValue);

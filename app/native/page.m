@@ -440,6 +440,8 @@ static NSArray<NSValue *> *rects_of(NSArray *told) {
 
 - (void)moved { g_moved = CACurrentMediaTime(); }
 
+- (void)near:(NSString *)name { [self.web.view evaluateJavaScript:[NSString stringWithFormat:@"window.easelNear?.(%@)", js_string(name)] completionHandler:nil]; }
+
 - (void)picked:(NSString *)name {
     [self.web.view evaluateJavaScript:[NSString stringWithFormat:@"window.easelPicked?.(%@)", name ? js_string(name) : @"null"] completionHandler:nil];
 }

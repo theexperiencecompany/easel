@@ -20,6 +20,8 @@ declare global {
     /** A design was clicked, or the canvas beside them. */
     /** The canvas begins to move, and takes the page along. */
     easelLeaves?: () => void;
+    /** The pointer came to rest on a design. */
+    easelNear?: (name: string) => void;
     easelPicked?: (name: string | null) => void;
     /** Designs stay pictures, whatever is clicked. */
     easelPicturesOnly?: boolean;

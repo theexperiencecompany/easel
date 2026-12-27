@@ -17,6 +17,7 @@ static const double kGlide = 0.070, kGlideLeast = 0.15, kGlideFresh = 0.050, kGl
 static const double kNotch = 0.045;   // A mouse wheel moves in notches. Each is walked over about this long, or the canvas jumps.
 static const double kFlight = 0.38;   // Going somewhere by name takes this long.
 static const double kRest = 0.110;
+static const double kNear = 0.080;    // A pointer that passes over a design stays for less.
 enum { kReports = 32, kUntilShown = 3, kSheets = 3 };
 
 typedef struct { double at, x, y, zoom; } Report;
@@ -77,6 +78,7 @@ static bool same(Camera a, Camera b) { return a.x == b.x && a.y == b.y && a.zoom
     int _shown, _late, _frames;
     // The main thread's own.
     CGPoint _pressed;
+    NSString *_under;  // The design under the pointer.
     double _travelled;
 }
 
@@ -354,8 +356,19 @@ static Report between(Report a, Report b, double at) {
 - (void)otherMouseDown:(NSEvent *)e { _travelled = 0; }
 - (void)otherMouseDragged:(NSEvent *)e { [self mouseDragged:e]; }
 
-- (void)mouseMoved:(NSEvent *)e { [([_scene designAt:[self pointOf:e] camera:self.camera] ? NSCursor.pointingHandCursor : NSCursor.arrowCursor) set]; }
-- (void)mouseExited:(NSEvent *)e { [NSCursor.arrowCursor set]; }
+- (void)mouseMoved:(NSEvent *)e {
+    EaselDesign *d = [_scene designAt:[self pointOf:e] camera:self.camera];
+    [(d ? NSCursor.pointingHandCursor : NSCursor.arrowCursor) set];
+    [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(rests:) object:nil];
+    _under = d ? d->name : nil;
+    if (_under) [self performSelector:@selector(rests:) withObject:nil afterDelay:kNear];
+}
+
+- (void)rests:(id)nothing { if (_under) [self.owner near:_under]; }
+- (void)mouseExited:(NSEvent *)e {
+    [NSCursor.arrowCursor set];
+    _under = nil;
+}
 - (void)cursorUpdate:(NSEvent *)e { [self mouseMoved:e]; }
 
 - (void)keyDown:(NSEvent *)e {

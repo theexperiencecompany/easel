@@ -23,6 +23,16 @@ body { overflow: hidden; overscroll-behavior: none; }
 .world iframe.dark { background: var(--ground); }
 .world iframe.light { background: #ffffff; }
 
+/* On a design that was clicked, until it can be used. As big at any zoom. */
+.loading {
+  position: absolute; display: flex; align-items: center; gap: 7px; min-height: 28px; padding: 6px; border-radius: 14px; white-space: nowrap; pointer-events: none;
+  transform-origin: 50% 0; transform: translateX(-50%) scale(calc(1 / var(--zoom))) translateY(8px);
+  font-size: 12px; line-height: 16px; background: var(--chip); box-shadow: 0 4px 16px rgb(0 0 0 / 0.4);
+}
+.loading.words { padding-right: 11px; }
+.loading i { width: 16px; height: 16px; border: 2px solid rgb(255 255 255 / 0.22); border-top-color: var(--accent); border-radius: 50%; animation: turn 0.7s linear infinite; }
+@keyframes turn { to { transform: rotate(1turn); } }
+
 .empty { display: grid; place-content: center; height: 100vh; margin: 0; padding: 32px; color: var(--quiet); text-align: center; white-space: pre-wrap; }
 [data-moving] .status { opacity: 0; }
 .status { position: fixed; top: calc(var(--covered-top) + 16px); left: calc(50% + var(--covered-left) / 2); max-width: 60ch; transform: translateX(-50%); pointer-events: none; }

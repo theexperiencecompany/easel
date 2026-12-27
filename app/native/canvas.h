@@ -113,6 +113,7 @@ typedef struct { double fps, worst; int late, frames; double asked, made, chip; 
 - (void)moved;                                     // The person moves it right now.
 - (void)leaves;                                    // The canvas begins to move, and the page with it.
 - (void)rested:(Camera)camera;                     // The canvas stopped here.
+- (void)near:(NSString *)name;                     // The pointer came to rest on a design.
 - (void)picked:(NSString *)name;                   // A design was clicked, or nil: the canvas beside them.
 - (void)measured:(Smoothness)how;                  // How the last movement was, as it really was on screen.
 @end

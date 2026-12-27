@@ -74,7 +74,7 @@ Every component of a large app on one canvas, 3,366 pictures at once, on a MacBo
 
 Where that comes from:
 
-- **A design is a picture until you click it.** Two run at most, besides one that plays a video. With View > Pictures Only none does.
+- **A design is a picture until you click it.** Two run at most, besides one that plays a video. The one under a resting pointer loads ahead, so the click finds it ready. With View > Pictures Only none does.
 - **Small pictures share a few big ones.** The app keeps every design at an eighth of its size, packed by height onto three sheets. Sharper ones are read from disk for what is on screen, and go when it is not.
 - **The app draws the canvas itself**, with Metal, on a thread of its own. A frame only says where each picture goes.
 - **One web page for everything that needs the web.** It lies over the canvas, see-through, with the design in use and the comments.

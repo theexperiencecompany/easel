@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { CommentBox } from "./CommentBox.tsx";
 import { FrameView } from "./FrameView.tsx";
 import { isPlaying, playOrPause } from "./film.ts";
@@ -9,6 +9,8 @@ import { agentation, agentationRoots, claim, onScreen, scrolls, showScene, tell 
 /** The design in use, and the one before it so going back is instant. The rest are pictures: they look the same and cost nothing. */
 const KEEP_LIVE = 2;
 const WAKE_MS = 80;
+/** Points on screen that a design needs for a spinner with words. */
+const ROOMY = 170;
 
 /** The designs that run, once this one does too. */
 const withLive = (name: string) => (before: string[]) => (before[0] === name ? before : [name, ...before.filter((other) => other !== name)].filter((each, index) => index < KEEP_LIVE || isPlaying(each)));
@@ -32,6 +34,7 @@ const ask = (project: string, frames: string[], sharp: boolean) => void fetch(`/
 export function Board({ canvas, dataVersion }: { canvas: Canvas; dataVersion: number }) {
   const [measured, setMeasured] = useState<Record<string, number>>({});
   const [live, setLive] = useState<string[]>([]);
+  const [warm, setWarm] = useState<string | null>(null);
   const [focused, setFocused] = useState<string | null>(null);
   const [camera, setCamera] = useState<Camera | null>(null);
   // New pictures bring real heights. They move everything after them, so they count once what is in view is complete.
@@ -81,7 +84,13 @@ export function Board({ canvas, dataVersion }: { canvas: Canvas; dataVersion: nu
       clicked.current = name;
       setLive(withLive(name));
     };
-    window.easelModeChanged = () => { if (window.easelPicturesOnly) setLive([]); };
+    // The pointer rests on it, so a click may come. Loading takes a second, and by then it is over.
+    window.easelNear = (name) => { if (!window.easelPicturesOnly) setWarm(name); };
+    window.easelModeChanged = () => {
+      if (!window.easelPicturesOnly) return;
+      setLive([]);
+      setWarm(null);
+    };
   }, []);
 
   useEffect(() => onDesignMessage((message) => {
@@ -113,13 +122,18 @@ export function Board({ canvas, dataVersion }: { canvas: Canvas; dataVersion: nu
     let timer: ReturnType<typeof setTimeout>;
     const change = () => {
       clearTimeout(timer);
-      if (document.hidden) timer = setTimeout(() => setLive((before) => before.filter(isPlaying)), HIDDEN_MS);
+      if (document.hidden) timer = setTimeout(() => {
+        setLive((before) => before.filter(isPlaying));
+        setWarm(null);
+      }, HIDDEN_MS);
     };
     document.addEventListener("visibilitychange", change);
     return () => { clearTimeout(timer); document.removeEventListener("visibilitychange", change); };
   }, []);
 
   const running = live.filter((name) => placed.frames.has(name)).toSorted();
+  // A video has nothing to load before it plays.
+  const loaded = warm && !running.includes(warm) && placed.frames.has(warm) && !frames[warm]?.media ? [...running, warm].toSorted() : running;
   // The comment box goes under its design, but never off the window. Then the app hears where this page wants the mouse.
   useLayoutEffect(() => {
     if (!camera) return;
@@ -173,9 +187,9 @@ export function Board({ canvas, dataVersion }: { canvas: Canvas; dataVersion: nu
   if (placed.frames.size === 0) return <p className="empty">Nothing here yet. Designs appear as the agent adds them.</p>;
   return (
     <>
-      <div className="world" style={camera ? { transform: `translate(${camera.x}px, ${camera.y}px) scale(${camera.zoom})` } : { display: "none" }}>
+      <div className="world" style={camera ? { transform: `translate(${camera.x}px, ${camera.y}px) scale(${camera.zoom})`, "--zoom": camera.zoom } as CSSProperties : { display: "none" }}>
         {/* In name order, because moving an iframe in the page reloads it. */}
-        {running.map((name) => {
+        {loaded.map((name) => {
           const rect = placed.frames.get(name);
           return rect && (
             <FrameView
@@ -189,6 +203,8 @@ export function Board({ canvas, dataVersion }: { canvas: Canvas; dataVersion: nu
               height={rect.height}
               hasPicture={pictures[name] !== undefined}
               dataVersion={dataVersion}
+              waits={!running.includes(name)}
+              roomy={rect.width * (camera?.zoom ?? 1) > ROOMY}
               onFocus={focusOn}
               attach={attach}
             />
