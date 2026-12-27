@@ -50,6 +50,8 @@ void easel_start(const uint8_t *state, size_t state_len, const uint8_t *base, si
     g_base = text_of(base, base_len);
     g_app = [EaselApp new];
     [NSApplication sharedApplication].delegate = g_app;
+    // The bubble of a correction takes the next click for itself, wherever that was meant to go.
+    [NSUserDefaults.standardUserDefaults registerDefaults:@{@"WebAutomaticSpellingCorrectionEnabled" : @NO}];
     NSApp.appearance = [NSAppearance appearanceNamed:NSAppearanceNameDarkAqua];
     add_menus();
     // Only what is on Home gets old while nothing happens.

@@ -550,6 +550,28 @@ static void run(NSString *line) {
     } else if ([what isEqual:@"front"]) {
         // Over the other windows, without taking the keyboard from the person.
         [window() orderFrontRegardless];
+    } else if ([what isEqual:@"hits"]) {
+        // From now on says who gets each press and each release.
+        for (Class c in @[ NSApplication.class, NSWindow.class ]) {
+            Method m = class_getInstanceMethod(c == NSWindow.class ? [window() class] : [NSApp class], @selector(sendEvent:));
+            void (*was)(id, SEL, NSEvent *) = (void (*)(id, SEL, NSEvent *))method_getImplementation(m);
+            class_replaceMethod(c == NSWindow.class ? [window() class] : [NSApp class], @selector(sendEvent:), imp_implementationWithBlock(^(id one, NSEvent *e) {
+                if (e.type == NSEventTypeLeftMouseDown || e.type == NSEventTypeLeftMouseUp)
+                    fprintf(stderr, "hit %s %s number %ld of window %ld in %ld, on %s\n", NSStringFromClass([one class]).UTF8String, e.type == NSEventTypeLeftMouseDown ? "down" : "up", (long)e.eventNumber, (long)e.windowNumber, (long)window().windowNumber,
+                            NSStringFromClass([[window().contentView.superview hitTest:e.locationInWindow] class]).UTF8String);
+                was(one, @selector(sendEvent:), e);
+            }), method_getTypeEncoding(m));
+        }
+        for (NSString *name in @[ @"EaselSurface", @"EaselWebView" ]) for (NSString *method in @[ @"mouseDown:", @"mouseUp:" ]) {
+            Class c = NSClassFromString(name);
+            SEL sel = NSSelectorFromString(method);
+            Method m = class_getInstanceMethod(c, sel);
+            void (*was)(id, SEL, NSEvent *) = (void (*)(id, SEL, NSEvent *))method_getImplementation(m);
+            class_replaceMethod(c, sel, imp_implementationWithBlock(^(NSView *view, NSEvent *e) {
+                fprintf(stderr, "hit %s %s at %.0f %.0f clicks %ld there %d\n", name.UTF8String, method.UTF8String, e.locationInWindow.x, window().frame.size.height - e.locationInWindow.y, (long)e.clickCount, [[surface() valueForKey:@"pageIsThere"] boolValue]);
+                was(view, sel, e);
+            }), method_getTypeEncoding(m));
+        }
     } else if ([what isEqual:@"widen"]) {
         // Holds the drawing thread for this many milliseconds between moving the page and handing the frame over. What only goes wrong there now does.
         Method m = class_getInstanceMethod([surface() class], NSSelectorFromString(@"moveGlassFrom:to:"));

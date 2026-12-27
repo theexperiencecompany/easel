@@ -52,7 +52,7 @@ def request(project):
     p = os.environ['EASEL_DIR'] + '/open'; open(p + '.new', 'w').write(project); os.replace(p + '.new', p)
 
 def dump():
-    return json.dumps([js("[document.documentElement.hasAttribute('data-moving'),document.querySelector('.world')?.style.display+' '+(document.querySelector('.turn')?.style.transform),[...document.querySelectorAll('iframe')].map(f=>f.id),document.querySelector('.comment textarea')?.placeholder,document.querySelector('.status')?.innerText,window.__m?.log]"), ask('under', 'under ')])
+    return json.dumps([js("[document.documentElement.hasAttribute('data-moving'),document.querySelector('.world')?.style.display+' '+(document.querySelector('.turn')?.style.transform),[...document.querySelectorAll('iframe')].map(f=>f.id),document.querySelector('.comment textarea')?.placeholder,document.querySelector('.status')?.innerText,window.__m?.log]"), ask('under', 'under '), [l.strip() for l in open(LOG, errors='replace') if l.startswith('hit ')][-9:]])
 
 def api(path, body=None):
     r = urllib.request.Request(f'http://127.0.0.1:{PORT}/api/projects/{ID}/{path}', None if body is None else json.dumps(body).encode(), {'content-type': 'application/json'})
@@ -118,11 +118,11 @@ class Person:
 
     def click(self):
         name = rnd.choice(FRAMES)
-        s = self.spot(name)
-        if not s: self.show_all(); s = self.spot(name)
+        there = self.where(name); s = self.spot(name)
+        if not s: self.show_all(); there = self.where(name); s = self.spot(name)
         if not s: return 'click (nothing free)'
         was = js(f"document.getElementById('frame-{name}')?.className?.includes('drawn')??false")
-        js(HEARD % name); there = self.where(name); began = time.time(); send(f'click {s[0]:.0f} {s[1]:.0f}')
+        js(HEARD % name); began = time.time(); send(f'click {s[0]:.0f} {s[1]:.0f}')
         if self.pointing: time.sleep(.5); send('key  53'); time.sleep(.3); self.pointing = js("!document.querySelector('agentation-toolbar').shadowRoot.querySelector('[class*=collapsed]')"); return f'click {name} while pointing'
         end = time.time() + 2; ring = False
         while time.time() < end and not ring: p = self.where(name); ring = p and p[4]
@@ -147,7 +147,7 @@ class Person:
             at = js(DEEP)
             if at != 'bar': bad(f'the comment field was clicked but the keyboard is at {at}'); return 'type'
         before = js("document.querySelector('.comment .new textarea').value"); self.serial += 1; word = f'w{self.serial}x{"abcdefgh"[:rnd.randint(2, 8)]}'
-        began = time.time(); send('type ' + word); v, _ = until(f"document.querySelector('.comment .new textarea')?.value.toLowerCase()==={json.dumps((before + word).lower())}", 4)
+        began = time.time(); send('type ' + word); v, _ = until(f"document.querySelector('.comment .new textarea')?.value.toLowerCase().replace({json.dumps(word.lower())},'')==={json.dumps(before.lower())}", 4)
         took('typing a word', (time.time() - began) * 1000)
         if not v: bad(f'typed {word!r} after {before!r}, the field has {js("document.querySelector(\'.comment .new textarea\')?.value")!r}, keyboard at {js(DEEP)}')
         return 'type'
@@ -212,13 +212,15 @@ class Person:
     def use(self):
         """Clicks a button inside the live design, where a person would."""
         if self.pointing or self.chosen not in ('plain', 'heavy', 'dialog', 'crash'): return 'use (nothing to press)'
+        # Where the button is, is asked of the page, which knows once it has followed the canvas.
+        time.sleep(.3)
         p = js(f"(()=>{{const f=document.getElementById('frame-{self.chosen}');if(!f?.className.includes('drawn'))return null;const b=f.getBoundingClientRect(),z=b.width/f.offsetWidth,e=f.contentDocument.querySelector('button');if(!e)return null;const r=e.getBoundingClientRect();return [b.x+(r.x+r.width/2)*z,b.y+(r.y+r.height/2)*z,e.innerText,r.height*z]}})()")
         if not p or None in p or p[3] < 6 or not self.free(p[0], p[1]): return 'use (not reachable)'
-        saved = dict(version); send(f'click {p[0]:.0f} {p[1]:.0f}')
+        saved = dict(version); js(HEARD % self.chosen); send(f'click {p[0]:.0f} {p[1]:.0f}')
         if self.chosen in ('plain', 'heavy'):
             v, ms = until(f"(document.getElementById('frame-{self.chosen}')?.contentDocument?.querySelector('button')?.innerText??'')!=={json.dumps(p[2])}", 2)
             took('press in a design', ms)
-            if not v and saved == version: bad(f'the button of {self.chosen} was pressed and nothing happened')
+            if not v and saved == version: bad(f'the button of {self.chosen} was pressed at {p} and nothing happened: {js("window.__c")} {dump()}')
         else: time.sleep(.3)
         return f'use {self.chosen}'
     def move(self):
@@ -287,7 +289,7 @@ def check(p):
 
 def main():
     say('seed', SEED)
-    send('key-window'); send('cover'); time.sleep(.5); js(INSTALL); say('the page is', js('document.visibilityState')); send('choose Show Everything'); time.sleep(.8); ask('beat', 'beat ')
+    send('key-window'); send('cover'); send('hits'); time.sleep(.5); js(INSTALL); say('the page is', js('document.visibilityState')); send('choose Show Everything'); time.sleep(.8); ask('beat', 'beat ')
     send('click 89 620'); time.sleep(.2)
     if 'EaselList' in ask('under', 'under '): send('click 173 26'); time.sleep(.6); send('choose Show Everything'); time.sleep(.6)
     for t in (listener, worker): threading.Thread(target=t, daemon=True).start()
