@@ -39,6 +39,20 @@ export default function NAME() {
 
 """
 
+/// The answers of a new project. The server reads them, and the comments are for the agent.
+const DATA: str = """
+// What the app's API answers in these designs. Paths are without the API's prefix, such as /api/v1.
+// Calls that are not here get made-up answers, and easel shot names them.
+export default {
+  // "GET /todos": [{ id: "1", title: "Water the plants", completed: false }],
+  // "GET /todos/:id": ({ params }) => ({ id: params.id, title: "Water the plants" }),
+  // Every design shares this file. `frame` is the one that asks:
+  // "GET /todos/counts": ({ frame, never, fail }) =>
+  //   frame === "loading" ? never() : frame === "failed" ? fail(500) : { open: 3 },
+};
+
+"""
+
 pub fn Project.at(root: str, slug: str) -> Project {
     let hash = std.crypto.sha256(root)
     let id = "$slug-"
@@ -90,6 +104,7 @@ pub fn create(state: str, w: Worktree, title: str) -> Project needs { std.sys.Fs
         fail misuse("This worktree already has a project \"$slug\". Use it with: easel layout -p $slug\nOr choose another title.")
     }
     p.write(Layout.new(title))?
+    if !std.sys.Fs.exists("${p.dir()}/data.ts")? { std.sys.write_text("${p.dir()}/data.ts", DATA)? }
     p.register(state)?
     p
 }
@@ -261,6 +276,9 @@ pub fn Project.add(p: Project, new: NewFrames) -> Layout needs { std.sys.Fs, std
         if std.sys.Fs.exists(p.file(n))? && (new.copy.is_some() || frame.component.is_some()) {
             fail misuse("${p.file(n)} already exists, so nothing was added. Choose another name, or leave out --copy and --component to use that file.")
         }
+        if std.sys.Fs.exists(p.file(n))? && !has_default_export(std.sys.Fs.read_text(p.file(n))?) {
+            fail misuse("${p.file(n)} already exists and is no design, since it has no default export. If designs share it, move it to ${p.dir()}/parts/$n.tsx, where no frame can have its name. Otherwise choose another name for the frame.")
+        }
     }
     if frame.component is .Some(c) {
         for i in 0..new.names.len() { l.change(new.names[i], FrameEdit { seed: .Some(c.seed + i) })? }
@@ -278,6 +296,8 @@ pub fn Project.add(p: Project, new: NewFrames) -> Layout needs { std.sys.Fs, std
     p.write(l)?
     l
 }
+
+priv fn has_default_export(code: str) -> bool { code.contains("export default") || code.contains("as default") || code.contains("default }") }
 
 /// `v2-phone` as `V2Phone`.
 priv fn component_name(frame: str) -> str {
@@ -301,12 +321,16 @@ pub fn Project.edit(p: Project, change: (mut Layout) -> () fails E) -> Layout ne
 }
 
 /// Takes the frame off the canvas and deletes its file and pictures.
-pub fn Project.remove_frame(p: Project, state: str, name: str) needs { std.sys.Fs, std.sys.Clock } fails { Problem, std.sys.IoError, std.Malformed } {
-    let gone = p.read()?.frame(name)?
-    let left = p.edit { l => l.remove(name)? }?
-    if p.media_file(gone) is .Some(file) && !left.frames.values_view().any({ f => f.media == gone.media }) && std.sys.Fs.exists(file)? { std.sys.Fs.remove(file)? }
-    if std.sys.Fs.exists(p.file(name))? { std.sys.Fs.remove(p.file(name))? }
-    p.forget_pictures(state, [name.clone()])?
+pub fn Project.remove_frames(p: Project, state: str, names: Vec<str>) needs { std.sys.Fs, std.sys.Clock } fails { Problem, std.sys.IoError, std.Malformed } {
+    let before = p.read()?
+    // All or none: one that is not there leaves the others.
+    let left = p.edit { l => for name in names { l.remove(name)? } }?
+    for name in names {
+        let gone = before.frame(name)?
+        if p.media_file(gone) is .Some(file) && !left.frames.values_view().any({ f => f.media == gone.media }) && std.sys.Fs.exists(file)? { std.sys.Fs.remove(file)? }
+        if std.sys.Fs.exists(p.file(name))? { std.sys.Fs.remove(p.file(name))? }
+    }
+    p.forget_pictures(state, names)?
 }
 
 /// Deletes every picture of `frames`: `<frame>.png` and its smaller versions.

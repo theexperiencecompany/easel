@@ -266,10 +266,16 @@ priv fn run(a: Args) -> u8
             print(if json { "${std.json.encode(CatalogReport { project: project.id.clone(), changes: merged, skipped: catalog.skipped.clone() })}\n" } else { catalog_text(project, l, catalog, merged) })?
         }
         .Rm { frame } => {
+            if frame.is_empty() { fail easel.core.misuse("Name the frames to remove, such as: easel rm v1 v2") }
             let p = c.choose()?
-            let had_file = p.read()?.frame(frame)?.component.is_none() && p.read()?.frame(frame)?.media.is_empty()
-            p.remove_frame(c.state, frame)?
-            print(if had_file { "Removed $frame and deleted ${p.file(frame)}\n" } else { "Removed $frame\n" })?
+            let before = p.read()?
+            let names: Vec<str> = []
+            for f in frame { if !names.contains(f) { names.push(f.clone()) } }
+            p.remove_frames(c.state, names)?
+            for f in names {
+                let gone = before.frame(f)?
+                print(if gone.component.is_none() && gone.media.is_empty() { "Removed $f and deleted ${p.file(f)}\n" } else { "Removed $f\n" })?
+            }
         }
         .Layout { section } => {
             let p = c.choose()?

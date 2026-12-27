@@ -136,10 +136,10 @@ test("frames, their files, copies, and where they are", async () => {
   assert.deepEqual(c.frames["v2-phone"], { width: 390, height: 844, theme: "dark" });
   assert.match(await ok(["layout"]), /Versions\n  column 1\n    v2  600 wide, light\n    v2-phone  390x844, dark/);
   // A file that is there already is never replaced.
-  writeFileSync(join(repo, ".easel/todo-sidebar/kept.tsx"), "KEPT");
+  writeFileSync(join(repo, ".easel/todo-sidebar/kept.tsx"), "export default KEPT");
   assert.equal((await easel(["add", "kept", "--copy", "v1"])).code, 2);
   await ok(["add", "kept"]);
-  assert.equal(readFileSync(join(repo, ".easel/todo-sidebar/kept.tsx"), "utf8"), "KEPT");
+  assert.equal(readFileSync(join(repo, ".easel/todo-sidebar/kept.tsx"), "utf8"), "export default KEPT");
   await ok(["rm", "kept"]);
   assert.ok(!existsSync(join(repo, ".easel/todo-sidebar/kept.tsx")));
 });
@@ -387,6 +387,32 @@ test("of many pictures only the failures and a count are printed", async () => {
   const r = await easel(["shot", "--section", "Many", "-p", "race"]);
   assert.equal(r.code, 1);
   assert.match(r.out, /^broken  FAILED: Cannot find module\n11 pictures/);
+});
+
+test("a new project explains its data, rm takes several frames, and shared code is no frame", async () => {
+  await ok(["new", "Shared"]);
+  const dir = join(repo, ".easel/shared");
+  const data = join(dir, "data.ts");
+  assert.match(readFileSync(data, "utf8"), /"GET \/todos\/:id"/);
+  assert.deepEqual((await import(data)).default, {});
+  // The examples in it work once they are no comments any more.
+  const live = join(dir, "live.mts");
+  writeFileSync(live, readFileSync(data, "utf8").replace(/^ {2}\/\/ (?=["']| )/gm, "  "));
+  const samples = (await import(live)).default;
+  assert.deepEqual(samples["GET /todos/:id"]({ params: { id: "7" } }).id, "7");
+  assert.equal(samples["GET /todos/counts"]({ frame: "failed", never: () => "never", fail: (status) => status }), 500);
+  await ok(["add", "a", "b", "c", "-p", "shared"]);
+  const wrong = await easel(["rm", "a", "nope", "-p", "shared"]);
+  assert.equal(wrong.code, 2);
+  assert.ok(existsSync(join(dir, "a.tsx")), "nothing is removed when one is not there");
+  assert.equal((await ok(["rm", "a", "b", "a", "-p", "shared"])).split("\n").length, 3);
+  assert.deepEqual([...Object.keys(canvas(repo, "shared").frames), existsSync(join(dir, "a.tsx")), existsSync(join(dir, "b.tsx"))], ["c", false, false]);
+  writeFileSync(join(dir, "fixtures.tsx"), "export const one = 1;\n");
+  const clash = await easel(["add", "fixtures", "-p", "shared"]);
+  assert.equal(clash.code, 2);
+  assert.match(clash.err, /fixtures\.tsx already exists and is no design.*parts\/fixtures\.tsx/);
+  writeFileSync(join(dir, "ready.tsx"), "export default () => null;\n");
+  await ok(["add", "ready", "-p", "shared"]);
 });
 
 test("rm and rm-project delete their pictures and no others", async () => {

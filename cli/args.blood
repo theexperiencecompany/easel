@@ -98,8 +98,8 @@ pub enum Command {
         @cli.Command(value_name: "TITLE", help: "the project's title (default: from the folder)") title: Option<str>
         @cli.Command(help: "print every change and skipped file as JSON") json: bool
     }
-    @cli.Command(help: "Remove a frame and delete its file")
-    Rm { @cli.Command(positional: true) frame: str }
+    @cli.Command(help: "Remove frames and delete their files")
+    Rm { @cli.Command(positional: true) frame: Vec<str> }
     @cli.Command(help: "Print what is where on the canvas")
     Layout { @cli.Command(value_name: "TITLE", help: "every frame of this section") section: Option<str> }
     @cli.Command(help: "Take pictures and print their paths, of every frame unless named")

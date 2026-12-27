@@ -21,6 +21,8 @@ THE LOOP
        return <TodoItem title="Water the plants" completed />;
      }
    Saving updates the canvas at once. There is nothing to build or restart.
+   What several designs share goes in .easel/<project>/parts/, and they import it
+   as "./parts/shared". Only designs themselves lie beside canvas.json.
 4. Look at your work before anyone else does, and fix what is wrong:
      easel shot v1 v2       prints each picture's path. Open the pictures.
    A frame that fails prints its error instead.
@@ -50,7 +52,7 @@ Screens that lead to each other are a flow. It lays itself out, with arrows:
      easel add signup --section "Sign in" --size desktop
      easel link login signup --label "No account"       a branch
 See where everything is: easel layout
-Change or remove: easel set v1 --size 720x400 --theme light, easel move, easel rm
+Change or remove: easel set v1 --size 720x400 --theme light, easel move, easel rm v1 v2
 
 COMPONENTS WITHOUT WRITING A FILE
 
@@ -68,9 +70,17 @@ A video plays when the person presses play in it. They comment on it as on a des
 
 DATA
 
-Calls to the app's own API get sample data. Describe it in
-.easel/<project>/data.ts, or use a running API: easel api http://localhost:8000
-easel shot names the calls that have no sample yet.
+Calls to the app's own API are answered by .easel/<project>/data.ts, which all of the
+project's designs share. Keys are a method and a path without the API's prefix:
+     export default {
+       "GET /tasks": [{ id: "1", title: "Water the plants" }],
+       "GET /tasks/:id/runs": ({ params }) => ({ task: params.id, runs: [] }),
+       "GET /user/me": ({ frame, never, fail }) =>
+         frame === "loading" ? never() : frame === "failed" ? fail(500) : { name: "Ada" },
+     };
+never() keeps a design loading, and fail(500) makes the call fail. A call that is not
+there gets a made-up answer, and easel shot says so: check that before you show it.
+Or use a running API: easel api http://localhost:8000
 
 To read a private service, add it as a source, once per machine:
      easel source add library https://api.example.com/v1
