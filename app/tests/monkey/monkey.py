@@ -252,7 +252,7 @@ class Person:
                 while time.time() < end and not ok: ok = any(c['text'].lower() == (old + word).lower() for c in api('comments')); time.sleep(.03)
                 if not ok: bad(f'the note {old + word!r} on {name} did not reach the server')
         time.sleep(.3); send('click 1473 910'); time.sleep(.5); self.pointing = js("!document.querySelector('agentation-toolbar').shadowRoot.querySelector('[class*=collapsed]')")
-        return f'point at {name}'
+        self.chosen = self.ringed(); return f'point at {name}'
     def leave(self):
         if len(OTHERS) == 0: return 'leave (no other)'
         request(rnd.choice(OTHERS)); time.sleep(rnd.choice([.3, 1.2])); request(ID)
@@ -267,6 +267,7 @@ class Person:
     def ringed(self):
         return next((f for f in FRAMES if (self.where(f) or [0] * 5)[4]), None)
     def pick(self):
+        self.chosen = self.ringed()
         if self.pointing or self.bar() != 'open' or not self.chosen: return 'pick (no bar)'
         was = js("!!document.querySelector('.comment button.picked')")
         if not self.tap('.comment [aria-label="Pick this one"], .comment button.picked'): return 'pick (not offered)'
@@ -310,7 +311,8 @@ class Person:
         if self.pointing: return 'search (pointing)'
         name = rnd.choice(FRAMES); send('choose Search…'); time.sleep(.3); found = ask(f'find {name}', 'found ', 5)
         if f'| {name} (' not in found: bad(f'{name} was not found: {found}'); send('find-does cancelOperation:'); return 'search'
-        send('find-does insertNewline:'); v, _ = until(f"(document.querySelector('.comment textarea')?.placeholder??document.querySelector('.comment.folded button')?.title??'').includes({json.dumps(name)})", 4)
+        send('find-does insertNewline:'); end = time.time() + 4; v = False
+        while time.time() < end and not v: v = self.ringed() == name; time.sleep(.02)
         if not v: bad(f'{name} was chosen in the search and did not come {dump()}')
         time.sleep(.5); self.chosen = name; self.thread = None; return f'search {name}'
     def quiet(self): send('choose Pictures Only'); time.sleep(.4); n = js("document.querySelectorAll('iframe').length"); send('choose Pictures Only'); time.sleep(.2); return 'pictures only' + ('' if n == 0 else bad('Pictures Only left designs running') or '')
