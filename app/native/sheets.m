@@ -2,6 +2,8 @@
 // Sharper ones are loaded for what is on screen, and go when they are out of sight.
 #import "canvas.h"
 #import <ImageIO/ImageIO.h>
+#include <fcntl.h>
+#include <malloc/malloc.h>
 
 static const struct { NSString *suffix; double scale; int by; } kSizes[kLevels] = {{@".s.rgba", 0.125, 1}, {@".m.jpg", 0.25, 2}, {@".m.jpg", 0.5, 1}, {@".l.jpg", 1, 1}, {@".png", 2, 1}};
 static const double kStretch = 1.25;  // A picture may be drawn this much bigger than it is before a sharper one is worth loading.
@@ -98,8 +100,21 @@ static void shrink(id<MTLTexture> texture) {
     if (missing.count) dispatch_async(_small, ^{ [self pack:missing into:into versions:which.bytes keeping:which]; });
 }
 
+- (NSString *)smallOf:(NSString *)name { return [_folder stringByAppendingFormat:@"/%@%@", name, kSizes[0].suffix]; }
+
 // Copies plain pixels onto sheets, and hands over each sheet when it is full.
 - (void)pack:(NSArray<NSString *> *)names into:(NSArray<EaselPicture *> *)into versions:(const double *)versions keeping:(NSData *)data {
+    // The tallest first, so those side by side are alike. In any other order two thirds of the sheets would be empty.
+    typedef struct { uint32_t name, high; } Next;
+    NSMutableData *order = [NSMutableData dataWithLength:names.count * sizeof(Next)];
+    Next *next = order.mutableBytes;
+    for (uint32_t i = 0; i < names.count; i++) {
+        uint32_t size[2] = {0};
+        int fd = open([self smallOf:names[i]].fileSystemRepresentation, O_RDONLY);
+        if (fd >= 0) { (void)pread(fd, size, sizeof size, 0); close(fd); }
+        next[i] = (Next){i, size[1]};
+    }
+    qsort_b(next, names.count, sizeof *next, ^int(const void *a, const void *b) { return (((Next *)a)->high < ((Next *)b)->high) - (((Next *)a)->high > ((Next *)b)->high); });
     NSUInteger at = 0;
     while (at < names.count) @autoreleasepool {
         uint32_t *px = calloc((size_t)kSide * kSide, 4);
@@ -107,7 +122,7 @@ static void shrink(id<MTLTexture> texture) {
         size_t n = 0;
         uint32_t x = 1, y = 1, row = 0;
         for (; at < names.count && n < 4096; at++) {
-            NSData *file = [NSData dataWithContentsOfFile:[_folder stringByAppendingFormat:@"/%@%@", names[at], kSizes[0].suffix]];
+            NSData *file = [NSData dataWithContentsOfFile:[self smallOf:names[next[at].name]]];
             const uint32_t *in = file.bytes;
             if (file.length < 12 || file.length < 8 + (size_t)in[0] * in[1] * 4) continue;
             uint32_t w = MIN(in[0], kSide - kGutter), h = MIN(in[1], kSide - kGutter);
@@ -121,7 +136,7 @@ static void shrink(id<MTLTexture> texture) {
                 to[-1] = from[0];
                 to[w] = from[w - 1];
             }
-            spots[n].index = at; spots[n].x = x; spots[n].y = y; spots[n].w = w; spots[n].h = h;
+            spots[n].index = next[at].name; spots[n].x = x; spots[n].y = y; spots[n].w = w; spots[n].h = h;
             n++;
             x += w + kGutter;
             row = MAX(row, h + kGutter);
@@ -144,6 +159,8 @@ static void shrink(id<MTLTexture> texture) {
         os_unfair_lock_unlock(&g_pictures);
         _changed();
     }
+    // Reading thousands of files leaves tens of megabytes that nobody uses and malloc keeps.
+    malloc_zone_pressure_relief(NULL, 0);
 }
 
 // A sheet of small pictures goes once each of them has a newer one elsewhere.

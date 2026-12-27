@@ -12,7 +12,7 @@ static const double kClickSlop = 4;   // A press that moves less than this is a 
 // A frame does not add up what the trackpad reported since the last one: some get two reports and some none, and a steady hand looks jerky.
 // It asks where the fingers are at its own moment, a little in the past so there mostly is a report on both sides of it.
 static const double kBehind = 0.012, kAhead = 0.014, kSpeedOver = 0.014, kStopped = 0.040;
-static const double kGlide = 0.070, kGlideLeast = 0.15, kGlideFresh = 0.050;  // After a pinch the zoom runs on and slows down.
+static const double kGlide = 0.070, kGlideLeast = 0.15, kGlideFresh = 0.050, kGlideMost = 6;  // After a pinch the zoom runs on and slows down. In doublings a second.
 static const double kNotch = 0.045;   // A mouse wheel moves in notches. Each is walked over about this long, or the canvas jumps.
 static const double kFlight = 0.38;   // Going somewhere by name takes this long.
 static const double kRest = 0.110;
@@ -285,7 +285,7 @@ static Report between(Report a, Report b, double at) {
     os_unfair_lock_lock(&_lock);
     if (e.phase == NSEventPhaseBegan) _speed = 0;
     // Smoothed, because the steps of a trackpad are uneven.
-    else if (e.timestamp > _pinchedAt && by != 0) _speed = _speed * 0.6 + by / (e.timestamp - _pinchedAt) * 0.4;
+    else if (e.timestamp > _pinchedAt && by != 0) _speed = clamp(_speed * 0.6 + by / MAX(0.004, e.timestamp - _pinchedAt) * 0.4, -kGlideMost, kGlideMost);
     double before = _pinchedAt;
     if (by != 0 || e.phase == NSEventPhaseBegan) _pinchedAt = e.timestamp;
     _glideAt = 0;
