@@ -1,5 +1,5 @@
 // Taking pictures of designs. One look at the page is cut into pieces, and each piece is written as
-// three JPEG copies, and as a 2x PNG too if one was asked for, on all performance cores at once.
+// two JPEG copies and a tiny one, and as a 2x PNG too if one was asked for, on all performance cores at once.
 #import "easel.h"
 #import <Accelerate/Accelerate.h>
 #import <ImageIO/ImageIO.h>
@@ -10,7 +10,7 @@
 
 // The copies: the page's own size, half and an eighth of it, each made from the last. The first is
 // made from the 2x picture, or is the picture itself when the page was painted at 1x.
-static NSString *const kCopies[] = {@"l", @"m", @"s"};
+static NSString *const kCopies[] = {@"l", @"m", nil};
 static const vImagePixelCount kShrink[] = {2, 2, 4};
 static const double kJpegQuality = 0.85;
 // One step below what draws the canvas, so that pictures never cost it a frame.
@@ -68,6 +68,19 @@ static NSString *write_image(const vImage_Buffer *px, bool solid, NSString *path
     return [@"could not write " stringByAppendingString:path];
 }
 
+// Writes the smallest copy as plain pixels: width, height, then red, green, blue and a full fourth for each.
+// The canvas shows thousands of these at once. Unpacking as many JPEGs takes seconds, in the very process that has the screen to draw.
+static NSString *write_pixels(const vImage_Buffer *px, NSString *path) {
+    NSMutableData *all = [NSMutableData dataWithLength:8 + px->width * px->height * 4];
+    uint32_t size[2] = {(uint32_t)px->width, (uint32_t)px->height};
+    memcpy(all.mutableBytes, size, sizeof size);
+    vImage_Buffer to = {.data = (uint8_t *)all.mutableBytes + 8, .width = px->width, .height = px->height, .rowBytes = px->width * 4};
+    const uint8_t order[4] = {2, 1, 0, 3}, full[4] = {0, 0, 0, 255};
+    // The last bit of the mask takes the fourth channel from `full`.
+    if (vImagePermuteChannelsWithMaskedInsert_ARGB8888(px, &to, order, 1, full, kvImageNoFlags) != kvImageNoError) return @"could not order the picture's colours";
+    return [all writeToFile:path atomically:YES] ? nil : [@"could not write " stringByAppendingString:path];
+}
+
 // Whether nothing shows through. A PNG without the fourth channel is written in two thirds of the time.
 static bool is_solid(const vImage_Buffer *px) {
     for (size_t y = 0; y < px->height; y++) {
@@ -120,7 +133,7 @@ static NSString *write_piece(const vImage_Buffer *full, bool twice, NSString *pa
         next += to.rowBytes * to.height;
         vImage_Error failed = vImageScale_ARGB8888(&from, &to, work, kvImageDoNotTile);
         from = to;
-        wrong = failed ? @"could not shrink the picture" : write_image(&to, true, [stem stringByAppendingFormat:@".%@.jpg", kCopies[i]], UTTypeJPEG);
+        wrong = failed ? @"could not shrink the picture" : i == 2 ? write_pixels(&to, [stem stringByAppendingString:@".s.rgba"]) : write_image(&to, true, [stem stringByAppendingFormat:@".%@.jpg", kCopies[i]], UTTypeJPEG);
     }
     if (wrong || small || !twice) return wrong;
     return write_image(full, is_solid(full), path, UTTypePNG);

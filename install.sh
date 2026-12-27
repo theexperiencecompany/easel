@@ -54,5 +54,12 @@ for pid in $(lsof -tiTCP:"$port" -sTCP:LISTEN 2>/dev/null || true); do
     esac
 done
 
-echo "Installed. In a codebase, run: easel guide"
+# So that saying "Easel" is enough: agents read these folders for what they can do. Codex, Cursor and others share the first.
+for skills in "$HOME/.agents/skills" "$HOME/.claude/skills"; do
+    [ -z "${EASEL_NO_SKILL:-}" ] && [ -d "$(dirname "$skills")" ] || continue
+    mkdir -p "$skills"
+    if [ -e "$skills/easel" ] && [ ! -L "$skills/easel" ]; then echo "$skills/easel is something else, so it was left alone."; else ln -sfn "$here/skills/easel" "$skills/easel"; fi
+done
+
+echo "Installed. In a codebase, tell your agent to use Easel, or run: easel guide"
 case ":$PATH:" in *":$bin:"*) ;; *) echo "$bin is not on PATH yet. Add it to use the easel command." ;; esac

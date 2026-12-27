@@ -72,7 +72,7 @@ git clone https://github.com/theexperiencecompany/easel
 cd easel && ./install.sh
 ```
 
-That puts Easel in your Applications and the `easel` command on your path. Then tell your agent to run `easel guide` inside your codebase. That is all it needs to know.
+That puts Easel in your Applications and the `easel` command on your path. It also gives your agents a skill, so saying "use Easel" is enough. Without skills, tell them to run `easel guide` inside your codebase. That is all they need to know.
 
 ## Your codebase
 

@@ -71,7 +71,7 @@ export function FrameMeter() {
         if (frames >= WORTH_LOGGING) log(`moved at ${fps} fps, slowest frame ${worst} ms, ${missed} of ${frames} frames missed`);
         return show();
       }
-      if (times.length >= WORTH_SHOWING && times.length % 12 === 0) show();
+      // Nothing is shown before it stands still: drawing this bar took a fifth of the frames it was there to count.
       running = requestAnimationFrame(tick);
     };
     wake = () => {

@@ -245,11 +245,11 @@ priv fn Server.route(mut s: Server, i: u64, r: Request) needs { std.sys.Fs, std.
 /// files after each other. 0 for one that is not there.
 priv fn small_pictures(folder: str, names: Vec<str>) -> std.bytes.Bytes needs { std.sys.Fs } {
     let lengths = std.bytes.Bytes.with_capacity(names.len() * 4)
-    let files = std.bytes.Bytes.with_capacity(names.len() * 4096)
+    let files = std.bytes.Bytes.with_capacity(names.len() * 12288)
     for name in names {
         let before = files.len()
         // One that is not there adds nothing, and that is what its length says.
-        if easel.core.is_name(name) { let _ = (try std.sys.Fs.read_into("$folder/$name.s.jpg", mut files)).is_ok() }
+        if easel.core.is_name(name) { let _ = (try std.sys.Fs.read_into("$folder/$name.s.rgba", mut files)).is_ok() }
         lengths.push_u32_le((files.len() - before).to_u32())
     }
     lengths.push_bytes(files)

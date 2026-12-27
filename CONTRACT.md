@@ -53,7 +53,7 @@ Optional fields:
 - `node`: path of the Node to run, written by `install.sh`, because an app opened from Finder has no `PATH`.
 - `home`: path of this repo, written by `install.sh`.
 - `projects/<id>.json`: `{ "id", "root", "slug" }`. `id` is `<slug>-<first 6 hex of sha256(root)>`. A project whose `canvas.json` is gone is ignored and its file deleted.
-- `shots/<id>/<frame>.png`: latest picture of a frame. `shots/<id>/cover.png`: 1280x800 picture of the canvas for the home page. Each PNG is at 2x and has three small versions beside it, `.l.jpg` at 1x, `.m.jpg` at 0.5x and `.s.jpg` at 0.125x, so a canvas with hundreds of frames stays light.
+- `shots/<id>/<frame>.png`: latest picture of a frame. `shots/<id>/cover.png`: 1280x800 picture of the canvas for the home page. Each PNG is at 2x and has three small versions beside it, `.l.jpg` at 1x, `.m.jpg` at 0.5x and `.s.rgba` at 0.125x, so a canvas with thousands of frames stays light. The last is plain pixels: width and height as 32 bit numbers, then four bytes for each. It loads without being unpacked.
 - `sources.json`: `{ "library": { "url": "https://api.example.com/v1" } }`, private services that designs may read. Their secrets are never here: they are in the macOS Keychain, service `easel`, account the source's name. `EASEL_KEYCHAIN` is the path of another keychain, for tests.
 - `open`: the project id the app should show. Written by `easel open`, watched by the app.
 - `server.log`.

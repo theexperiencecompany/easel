@@ -4,8 +4,8 @@ import { type Answer, type Ask, LEVELS } from "./pictures.worker.ts";
 
 /** A picture may be drawn this much bigger than it is before a sharper one is worth loading. */
 const STRETCH = 1.25;
-/** Small pictures in one request, and on one sheet. */
-const SMALL_TOGETHER = 256;
+/** Small pictures in one request, and on one sheet: as many as the graphics chip can take in while a frame is made. */
+const SMALL_TOGETHER = 64;
 /** The others: fewer at a time while the canvas moves, because handing a big sheet to the graphics chip takes longer than a frame has. */
 const MOVING = { pictures: 24, pixels: 0.7e6 };
 const RESTING = { pictures: 64, pixels: 4e6 };
@@ -62,6 +62,11 @@ export class Pictures {
 
   get busy(): boolean {
     return this.#loading.size > 0;
+  }
+
+  /** Whether pictures came that are not drawn yet. */
+  get hasNews(): boolean {
+    return this.#arrived.length > 0;
   }
 
   /** The sheets with something to draw this time. */

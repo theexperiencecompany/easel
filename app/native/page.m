@@ -88,6 +88,7 @@ static NSTimeInterval g_moved;
 @property (nonatomic) NSURL *url;
 @property (nonatomic) BOOL loaded, dropped;
 @property (nonatomic) NSString *section;  // To go to once the page is there.
+@property (nonatomic) NSEdgeInsets under;
 @property (nonatomic) NSString *covered;  // Says how much of the page lies under the sidebar and the toolbar.
 @property (nonatomic) NSTimeInterval wait;
 @property (nonatomic) CGFloat scale;  // What it paints at, when that is not the display's own.
@@ -119,6 +120,7 @@ static NSTimeInterval g_moved;
     _asking.tolerance = kAskEvery / 4;
     // The page's own backing would flash white before it paints.
     [_view setValue:@NO forKey:@"drawsBackground"];
+    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(screenChanged:) name:NSWindowDidChangeScreenNotification object:nil];
     return self;
 }
 
@@ -127,8 +129,13 @@ static NSTimeInterval g_moved;
     [self.view loadRequest:[NSURLRequest requestWithURL:self.url cachePolicy:NSURLRequestReloadIgnoringLocalCacheData timeoutInterval:60]];
 }
 
+- (void)screenChanged:(NSNotification *)n { if (n.object == self.view.window) [self cover:self.under]; }
+
 - (void)cover:(NSEdgeInsets)by {
-    NSString *js = [NSString stringWithFormat:@"for (const [k, v] of [['left', %.0f], ['top', %.0f]]) document.documentElement.style.setProperty('--covered-' + k, v + 'px')", by.left, by.top];
+    self.under = by;
+    // The page moves in the display's own rhythm, which a browser does not tell.
+    NSInteger hertz = (self.view.window.screen ?: NSScreen.mainScreen).maximumFramesPerSecond;
+    NSString *js = [NSString stringWithFormat:@"for (const [k, v] of [['left', %.0f], ['top', %.0f]]) document.documentElement.style.setProperty('--covered-' + k, v + 'px'); window.easelHertz = %ld", by.left, by.top, (long)hertz];
     if ([js isEqualToString:self.covered]) return;
     self.covered = js;
     if (self.loaded) return [self.view evaluateJavaScript:js completionHandler:nil];

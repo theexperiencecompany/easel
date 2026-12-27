@@ -29,6 +29,8 @@ pub struct Placement {
 pub enum Command {
     @cli.Command(help: "Show how to work with Easel")
     Guide
+    @cli.Command(help: "The same. For every flag: easel --help")
+    Help
     @cli.Command(help: "Make a project in this git worktree")
     New { @cli.Command(positional: true, help: "what it is about, such as \"Todo sidebar\"") title: str }
     @cli.Command(help: "List every project on this machine")

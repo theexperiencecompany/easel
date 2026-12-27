@@ -1,4 +1,5 @@
 import { type RefObject, useCallback, useEffect, useLayoutEffect, useRef } from "react";
+import { Rhythm, Steady } from "./steady.ts";
 import { type Camera, fit, type Rect, zoomAt } from "./layout.ts";
 
 const SETTLE_MS = 120;
@@ -41,20 +42,23 @@ export function useCamera(options: Options) {
   /** The zoom that runs on after a pinch. */
   const gliding = useRef(0);
 
-  const move = useCallback((next: Camera) => {
+  const draw = useCallback(() => {
+    cancelAnimationFrame(drawing.current);
+    drawing.current = 0;
+    const { world } = latest.current;
+    if (!world.current) return;
+    const { x, y, zoom } = camera.current;
+    world.current.style.transform = `translate(${x}px, ${y}px) scale(${zoom})`;
+    latest.current.onMove(camera.current);
+    // Agentation moves its markers when the page scrolls, and to it this is a scroll. It is slow, so only when there are any.
+    if (latest.current.hasMarkers()) document.dispatchEvent(new Event("scroll"));
+  }, []);
+
+  /** `isFrame` when the browser is making a frame right now. Then it goes into that one, and not a frame later. */
+  const move = useCallback((next: Camera, isFrame = false) => {
     camera.current = next;
-    if (!drawing.current) {
-      drawing.current = requestAnimationFrame(() => {
-        drawing.current = 0;
-        const { world } = latest.current;
-        if (!world.current) return;
-        const { x, y, zoom } = camera.current;
-        world.current.style.transform = `translate(${x}px, ${y}px) scale(${zoom})`;
-        latest.current.onMove(camera.current);
-        // Agentation moves its markers when the page scrolls, and to it this is a scroll. It is slow, so only when there are any.
-        if (latest.current.hasMarkers()) document.dispatchEvent(new Event("scroll"));
-      });
-    }
+    if (isFrame) draw();
+    else drawing.current ||= requestAnimationFrame(draw);
     clearTimeout(settling.current);
     settling.current = setTimeout(() => {
       const { saveAs, onSettle } = latest.current;
@@ -62,7 +66,24 @@ export function useCamera(options: Options) {
       onSettle(camera.current);
       document.dispatchEvent(new Event("scroll"));
     }, SETTLE_MS);
-  }, []);
+  }, [draw]);
+
+  /** What two fingers do: across, down, and doublings of the zoom. */
+  const hand = useRef({ steady: new Steady(3), rhythm: new Rhythm(), done: [0, 0, 0], where: { x: 0, y: 0 }, frame: 0 });
+  const follow = useCallback((at: number, by: [number, number, number]) => {
+    const { current: now } = hand;
+    now.steady.add(at, by);
+    const step = (time: number) => {
+      const { values, isOver } = now.steady.read(now.rhythm.tick(time, window.easelHertz));
+      const [x, y, zoom] = values.map((value, index) => value - (now.done[index] ?? 0)) as [number, number, number];
+      now.done = values;
+      now.frame = isOver ? 0 : requestAnimationFrame(step);
+      if (x === 0 && y === 0 && zoom === 0) return;
+      const { current } = camera;
+      move(zoomAt({ ...current, x: current.x - x, y: current.y - y }, now.where, 2 ** zoom), true);
+    };
+    now.frame ||= requestAnimationFrame(step);
+  }, [move]);
 
   const show = useCallback((rect: Rect) => {
     const view = latest.current.view.current;
@@ -76,11 +97,10 @@ export function useCamera(options: Options) {
     let scale = 1;
     let speed = 0;
     let pinchedAt = 0;
-    let where = { x: 0, y: 0 };
     const glide = (before: number) => {
       gliding.current = requestAnimationFrame((now) => {
         const passed = Math.min(32, Math.max(0, now - before));
-        move(zoomAt(camera.current, where, 2 ** (speed * passed)));
+        move(zoomAt(camera.current, hand.current.where, 2 ** (speed * passed)), true);
         speed *= Math.exp(-passed / GLIDE_MS);
         if (Math.abs(speed) > GLIDE_LEAST) glide(now);
       });
@@ -91,13 +111,14 @@ export function useCamera(options: Options) {
       hold();
       if (event.ctrlKey || event.metaKey) {
         event.preventDefault();
-        return move(zoomAt(camera.current, place(event.clientX, event.clientY), Math.exp(-event.deltaY * WHEEL_ZOOM)));
+        hand.current.where = place(event.clientX, event.clientY);
+        return follow(event.timeStamp, [0, 0, -event.deltaY * WHEEL_ZOOM * Math.LOG2E]);
       }
       if ((event.target as Element | null)?.closest?.(".comment")) return;
       // A design scrolls itself only after it was clicked, so passing over one never traps the canvas.
       if (insideFrame && latest.current.focused === insideFrame && canScroll(event)) return;
       event.preventDefault();
-      move({ ...camera.current, x: camera.current.x - event.deltaX, y: camera.current.y - event.deltaY });
+      follow(event.timeStamp, [event.deltaX, event.deltaY, 0]);
     }, options);
 
     target.addEventListener("gesturestart", (event) => { event.preventDefault(); hold(); scale = 1; speed = 0; pinchedAt = performance.now(); }, options);
@@ -105,8 +126,8 @@ export function useCamera(options: Options) {
       event.preventDefault();
       const gesture = event as Gesture;
       const factor = (gesture.scale / scale) ** PINCH;
-      where = place(gesture.clientX, gesture.clientY);
-      move(zoomAt(camera.current, where, factor));
+      hand.current.where = place(gesture.clientX, gesture.clientY);
+      follow(event.timeStamp, [0, 0, Math.log2(factor)]);
       scale = gesture.scale;
       const now = performance.now();
       // Smoothed, because the steps of a trackpad are uneven.
@@ -136,7 +157,7 @@ export function useCamera(options: Options) {
       event.preventDefault();
     }, options);
     return () => stop.abort();
-  }, [move, show]);
+  }, [move, show, follow]);
 
   useLayoutEffect(() => {
     const { saveAs, bounds } = latest.current;

@@ -9,6 +9,8 @@ declare global {
     webkit?: { messageHandlers: { easel?: { postMessage(message: Message): void } } };
     easelShow?: (id: string) => void;
     easelGo?: (section: string) => void;
+    /** How many frames a second the display shows. Set by the app. */
+    easelHertz?: number;
     easelStress?: (only?: string) => void;
     easelSnapped?: (job: string, error: string | null, megabytes: number) => void;
     easelSized?: () => void;

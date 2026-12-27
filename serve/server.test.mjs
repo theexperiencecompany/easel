@@ -182,8 +182,8 @@ test("pages, files and what is not there", async () => {
 
 test("many small pictures in one answer, and the stress signal", async () => {
   mkdirSync(join(state, "shots", id), { recursive: true });
-  writeFileSync(join(state, "shots", id, "design.s.jpg"), "DESIGN");
-  writeFileSync(join(state, "shots", id, "tall.s.jpg"), "TALL");
+  writeFileSync(join(state, "shots", id, "design.s.rgba"), "DESIGN");
+  writeFileSync(join(state, "shots", id, "tall.s.rgba"), "TALL");
   const r = await fetch(url(`/small/${id}`), { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ names: ["design", "nope", "tall", "../../home"] }) });
   const body = Buffer.from(await r.arrayBuffer());
   assert.deepEqual([0, 4, 8, 12].map((at) => body.readUInt32LE(at)), [6, 0, 4, 0]);

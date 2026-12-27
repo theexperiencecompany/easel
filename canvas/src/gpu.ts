@@ -8,7 +8,7 @@ const PARTS = 4;
 
 const VERTEX = `#version 300 es
 layout(location=0) in vec4 place; layout(location=1) in vec4 sheetPlace; layout(location=2) in vec4 color; layout(location=3) in vec4 form;
-uniform vec3 camera; uniform vec2 size; uniform float still;
+uniform vec3 camera; uniform vec2 size; uniform float still; uniform vec2 shift;
 out vec2 at; out vec2 spot; flat out vec2 reach; flat out vec4 tint; flat out vec3 shape;
 void main() {
   vec2 corner = vec2(gl_VertexID & 1, gl_VertexID >> 1);
@@ -24,7 +24,7 @@ void main() {
   } else {
     // Words and what is behind them are given in pixels of the screen, everything else in those of the canvas.
     bool fixedSize = form.x == 1. || form.x == 3.;
-    vec2 from = fixedSize ? place.xy : place.xy * camera.z + camera.xy, extent = fixedSize ? place.zw : place.zw * camera.z;
+    vec2 from = fixedSize ? place.xy + shift : place.xy * camera.z + camera.xy, extent = fixedSize ? place.zw : place.zw * camera.z;
     // On whole pixels a picture is as sharp as it was taken. Not while it moves: each would jump on its own.
     if (still == 1.) from = floor(from + .5);
     if (!fixedSize) shape.y *= camera.z;
@@ -79,12 +79,19 @@ const NONE: Color = [0, 0, 0, 0];
 
 export type Batch = { shapes: Shapes; sheet: WebGLTexture | null };
 
-/** Draws lists of shapes. One list with one sheet is one call, however long it is. */
+/** Lists of shapes that lie on the graphics chip, ready to be drawn as often as one likes. */
+export class Drawing {
+  readonly buffer: WebGLBuffer;
+  parts: { from: number; count: number; sheet: WebGLTexture | null }[] = [];
+  constructor(buffer: WebGLBuffer) { this.buffer = buffer; }
+}
+
+/** Draws lists of shapes. */
 export class Gpu {
   readonly gl: WebGL2RenderingContext;
   readonly mostSide: number;
   readonly #canvas: HTMLCanvasElement;
-  #uniforms!: { camera: WebGLUniformLocation | null; size: WebGLUniformLocation | null; still: WebGLUniformLocation | null };
+  #uniforms!: { camera: WebGLUniformLocation | null; size: WebGLUniformLocation | null; still: WebGLUniformLocation | null; shift: WebGLUniformLocation | null };
   #all = new Float32Array(0);
 
   constructor(canvas: HTMLCanvasElement) {
@@ -110,8 +117,7 @@ export class Gpu {
     }
     gl.linkProgram(program);
     gl.useProgram(program);
-    this.#uniforms = { camera: gl.getUniformLocation(program, "camera"), size: gl.getUniformLocation(program, "size"), still: gl.getUniformLocation(program, "still") };
-    gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
+    this.#uniforms = { camera: gl.getUniformLocation(program, "camera"), size: gl.getUniformLocation(program, "size"), still: gl.getUniformLocation(program, "still"), shift: gl.getUniformLocation(program, "shift") };
     for (let part = 0; part < PARTS; part++) {
       gl.enableVertexAttribArray(part);
       gl.vertexAttribDivisor(part, 1);
@@ -159,8 +165,27 @@ export class Gpu {
     return texture;
   }
 
-  /** Paints the batches over each other. The camera is in pixels of the screen, not of the page. */
-  draw(batches: Batch[], camera: { x: number; y: number; zoom: number }, size: { width: number; height: number }, ground: Color, isStill: boolean) {
+  makeDrawing = () => new Drawing(this.gl.createBuffer());
+
+  /** Puts these shapes on the graphics chip, in the place of what the drawing held. */
+  fill(drawing: Drawing, batches: Batch[]) {
+    const { gl } = this;
+    const total = batches.reduce((sum, { shapes }) => sum + shapes.count, 0) * FLOATS;
+    if (this.#all.length < total) this.#all = new Float32Array(total * 1.5);
+    drawing.parts = [];
+    let from = 0;
+    for (const { shapes, sheet } of batches) {
+      if (shapes.count > 0) this.#all.set(shapes.data.subarray(0, shapes.count * FLOATS), from * FLOATS);
+      drawing.parts.push({ from, count: shapes.count, sheet });
+      from += shapes.count;
+    }
+    if (total === 0) return;
+    gl.bindBuffer(gl.ARRAY_BUFFER, drawing.buffer);
+    gl.bufferData(gl.ARRAY_BUFFER, this.#all, gl.DYNAMIC_DRAW, 0, total);
+  }
+
+  /** Starts a new picture. The camera is in pixels of the screen, not of the page. `shift` is how far it moved since shapes with a fixed place on the screen were put there. */
+  begin(camera: { x: number; y: number; zoom: number }, shift: { x: number; y: number }, size: { width: number; height: number }, ground: Color, isStill: boolean) {
     const { gl } = this;
     if (this.#canvas.width !== size.width || this.#canvas.height !== size.height) {
       this.#canvas.width = size.width;
@@ -170,25 +195,22 @@ export class Gpu {
     gl.clearColor(...(ground as [number, number, number, number]));
     gl.clear(gl.COLOR_BUFFER_BIT);
     gl.uniform3f(this.#uniforms.camera, camera.x, camera.y, camera.zoom);
+    gl.uniform2f(this.#uniforms.shift, shift.x, shift.y);
     gl.uniform2f(this.#uniforms.size, size.width, size.height);
     gl.uniform1f(this.#uniforms.still, isStill ? 1 : 0);
+  }
 
-    const total = batches.reduce((sum, { shapes }) => sum + shapes.count, 0) * FLOATS;
-    if (total === 0) return;
-    if (this.#all.length < total) this.#all = new Float32Array(total * 1.5);
-    let at = 0;
-    for (const { shapes } of batches) {
-      this.#all.set(shapes.data.subarray(0, shapes.count * FLOATS), at);
-      at += shapes.count * FLOATS;
-    }
-    gl.bufferData(gl.ARRAY_BUFFER, this.#all, gl.STREAM_DRAW, 0, total);
-    at = 0;
-    for (const { shapes, sheet } of batches) {
-      if (shapes.count === 0) continue;
-      for (let part = 0; part < PARTS; part++) gl.vertexAttribPointer(part, 4, gl.FLOAT, false, FLOATS * 4, (at + part * 4) * 4);
+  /** Draws some of a drawing's lists over what is there. One list with one sheet is one call, however long it is. */
+  paint({ buffer, parts }: Drawing, first: number, end: number) {
+    const { gl } = this;
+    let isBound = false;
+    for (const { from, count, sheet } of parts.slice(first, end)) {
+      if (count === 0) continue;
+      if (!isBound) gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
+      isBound = true;
+      for (let part = 0; part < PARTS; part++) gl.vertexAttribPointer(part, 4, gl.FLOAT, false, FLOATS * 4, (from * FLOATS + part * 4) * 4);
       gl.bindTexture(gl.TEXTURE_2D, sheet);
-      gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, shapes.count);
-      at += shapes.count * FLOATS;
+      gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, count);
     }
   }
 }

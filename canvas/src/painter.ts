@@ -1,4 +1,4 @@
-import { type Batch, type Color, Gpu, KIND, readColor, Shapes } from "./gpu.ts";
+import { type Color, type Drawing, Gpu, KIND, readColor, Shapes } from "./gpu.ts";
 import { BOX_GAP, BOX_PADDING, BOX_TITLE, type Camera, type Canvas, GROUP_TITLE, LABEL, type Placed, type Rect, type View } from "./layout.ts";
 import { Pictures } from "./pictures.ts";
 import { Text } from "./text.ts";
@@ -29,15 +29,19 @@ const FAR_ROOM = 0.7;
 const REST_MS = 110;
 /** After this long at rest, only what is on screen keeps its sharp pictures. */
 const TIDY_MS = 4000;
+/** Things are made ready for this share of the window on each side of it, and as long as the zoom stays within this factor. */
+const AROUND = 0.5;
+const ZOOM_KEEPS = 1.2;
 
 export type Scene = { canvas: Canvas; placed: Placed; focused: string | null; labels: boolean };
 type Latest = { scene: () => Scene; camera: () => Camera; view: () => View };
 type Part = { text: string; color: Color };
+/** What lies on the graphics chip, and the camera it was made for. */
+type Made = Scene & Camera & { size: View; ratio: number; isMoving: boolean; words: Camera & { size: View } };
 
 /**
- * Draws every picture, name and outline, all of it again for each frame.
- * The pictures lie on the graphics chip and a frame only says where each goes, so it costs the same however fast the canvas moves,
- * and nothing has to be painted ahead or kept.
+ * Draws every picture, name and outline.
+ * All of it lies on the graphics chip, so a frame mostly says where the camera is, however much there is to see.
  */
 export class Painter {
   readonly #element = document.createElement("canvas");
@@ -49,6 +53,12 @@ export class Painter {
   /** Under the pictures, and over them. */
   readonly #below = new Shapes();
   readonly #above = new Shapes();
+  readonly #lines = new Shapes();
+  readonly #marks = new Shapes();
+  #still: Drawing;
+  #moving: Drawing;
+  #made: Made | null = null;
+  #units: { of: Placed; largest: number } | null = null;
   readonly #resized = new ResizeObserver(() => this.#draw());
   readonly #stop = new AbortController();
   #movedAt = Number.NEGATIVE_INFINITY;
@@ -63,6 +73,8 @@ export class Painter {
     this.#gpu = new Gpu(this.#element);
     this.#pictures = new Pictures(latest.scene().canvas.id, this.#gpu, () => this.#wake());
     this.#text = new Text(this.#gpu);
+    this.#still = this.#gpu.makeDrawing();
+    this.#moving = this.#gpu.makeDrawing();
     const style = getComputedStyle(document.documentElement);
     const read = (name: string) => readColor(style.getPropertyValue(`--${name}`).trim());
     this.#colors = { ground: read("ground"), ink: read("ink"), quiet: read("quiet"), accent: read("accent"), warning: read("warning"), edge: read("edge"), link: read("link") };
@@ -72,6 +84,8 @@ export class Painter {
     this.#element.addEventListener("webglcontextrestored", () => {
       this.#gpu.setUp();
       this.#text.setUp();
+      this.#still = this.#gpu.makeDrawing();
+      this.#moving = this.#gpu.makeDrawing();
       this.forget();
     }, { signal });
     // Also when the window goes to a screen with other pixels.
@@ -85,6 +99,7 @@ export class Painter {
   /** Lets go of every picture, as on the first visit. */
   forget() {
     this.#pictures.forget();
+    this.#made = null;
     this.#wake();
   }
 
@@ -141,41 +156,84 @@ export class Painter {
     if (width === 0 || height === 0 || this.#gpu.gl.isContextLost()) return;
     const ratio = devicePixelRatio;
     const isMoving = performance.now() - this.#movedAt < REST_MS;
-    const { canvas, placed, focused, labels } = this.#latest.scene();
+    const scene = this.#latest.scene();
     const { x, y, zoom } = this.#latest.camera();
     // From here on everything is in pixels of the screen.
     const camera = { x: x * ratio, y: y * ratio, zoom: zoom * ratio };
     const size = { width: Math.round(width * ratio), height: Math.round(height * ratio) };
 
+    // Moving only slides what lies on the graphics chip already. Going through thousands of designs for each frame is what made it stutter.
+    const made = this.#made;
+    const isSame = made !== null && made.ratio === ratio && made.canvas === scene.canvas && made.placed === scene.placed && made.focused === scene.focused && made.labels === scene.labels;
+    const holds = isSame && isMoving === made.isMoving && !this.#pictures.hasNews && !this.#text.isWaiting && covers(made, camera, size);
+    let waits = false;
+    if (!holds) waits = this.#makePictures(scene, camera, size, ratio, isMoving);
+    if (!holds || made.words.zoom !== camera.zoom || !covers(made.words, camera, size)) this.#makeWords(scene, camera, size, ratio);
+
+    const words = (this.#made as Made).words;
+    this.#gpu.begin(camera, { x: camera.x - words.x, y: camera.y - words.y }, size, this.#colors.ground, !isMoving);
+    this.#gpu.paint(this.#still, 0, 1);
+    this.#gpu.paint(this.#moving, 0, 1);
+    this.#gpu.paint(this.#still, 1, this.#still.parts.length);
+    this.#gpu.paint(this.#moving, 1, 3);
+    if (waits || this.#text.isWaiting) this.#wake();
+  }
+
+  /** What only has a place on the canvas: outlines and pictures, for the window and some way around it. Whether more waits for the next frame. */
+  #makePictures(scene: Scene, camera: Camera, size: View, ratio: number, isMoving: boolean): boolean {
+    const { canvas, placed } = scene;
     this.#below.count = this.#above.count = 0;
     this.#pictures.start(isMoving);
-    this.#text.start();
-    this.#outlines(placed, camera, size, ratio);
-    this.#arrows(placed, camera, size, ratio);
+    const room = around(size);
+    for (const box of placed.boxes) if (inside(onScreen(box, camera), size, room)) this.#below.add(KIND.ring, box.x, box.y, box.width, box.height, BOX_RADIUS, ratio, this.#colors.edge);
     const middle = { x: size.width / 2, y: size.height / 2 };
     for (const [name, rect] of placed.frames) {
       const at = onScreen(rect, camera);
-      if (at.x > size.width || at.x + at.width < 0 || at.y - LABEL * rect.unit * camera.zoom > size.height || at.y + at.height < 0) continue;
-      const label = labels ? textSize("label", zoom * rect.unit) * ratio : 0;
-      this.#picture(canvas, name, rect, at, camera.zoom, ratio, Math.hypot(at.x + at.width / 2 - middle.x, at.y + at.height / 2 - middle.y), label);
-      if (name === focused) this.#above.add(KIND.ring, rect.x - RING / zoom, rect.y - RING / zoom, rect.width + (RING * 2) / zoom, rect.height + (RING * 2) / zoom, RADIUS + RING / zoom, 2 * ratio, this.#colors.accent);
+      if (inside(at, size, room)) this.#picture(canvas, name, rect, at, camera.zoom, ratio, Math.hypot(at.x + at.width / 2 - middle.x, at.y + at.height / 2 - middle.y));
+    }
+    this.#gpu.fill(this.#still, [{ shapes: this.#below, sheet: null }, ...this.#pictures.sheets.map(({ shapes, texture }) => ({ shapes, sheet: texture })), { shapes: this.#above, sheet: null }]);
+    this.#made = { ...scene, ...camera, size, ratio, isMoving, words: this.#made?.words ?? { ...camera, size } };
+    return this.#pictures.end(isMoving);
+  }
+
+  /** What has a size on the screen, whatever the zoom: arrows, words and the line around the chosen design. */
+  #makeWords(scene: Scene, camera: Camera, size: View, ratio: number) {
+    const { canvas, placed, focused, labels } = scene;
+    const zoom = camera.zoom / ratio;
+    this.#lines.count = this.#marks.count = 0;
+    this.#text.start();
+    this.#arrows(placed, camera, size, ratio);
+    const chosen = focused === null ? undefined : placed.frames.get(focused);
+    if (chosen) this.#marks.add(KIND.ring, chosen.x - RING / zoom, chosen.y - RING / zoom, chosen.width + (RING * 2) / zoom, chosen.height + (RING * 2) / zoom, RADIUS + RING / zoom, 2 * ratio, this.#colors.accent);
+    if (labels && textSize("label", zoom * this.#largest(placed))) this.#labels(canvas, placed, focused, camera, zoom, size, ratio);
+    if (labels) this.#titles(placed, camera, zoom, size, ratio);
+    this.#gpu.fill(this.#moving, [{ shapes: this.#lines, sheet: null }, { shapes: this.#marks, sheet: null }, { shapes: this.#text.shapes, sheet: this.#text.sheet }]);
+    (this.#made as Made).words = { ...camera, size };
+  }
+
+  #largest(placed: Placed): number {
+    if (this.#units?.of !== placed) this.#units = { of: placed, largest: Math.max(1, ...placed.boxes.map(({ unit }) => unit)) };
+    return this.#units.largest;
+  }
+
+  #labels(canvas: Canvas, placed: Placed, focused: string | null, camera: Camera, zoom: number, size: View, ratio: number) {
+    const room = around(size);
+    for (const [name, rect] of placed.frames) {
+      const label = textSize("label", zoom * rect.unit) * ratio;
       if (!label) continue;
+      const at = onScreen(rect, camera);
+      if (!inside({ ...at, y: at.y - LABEL * rect.unit * camera.zoom, height: at.height + LABEL * rect.unit * camera.zoom }, size, room)) continue;
       const note = missingNote(canvas.missing[name]);
       this.#line(at.x, at.y - label * 0.7, at.width, label, ratio, [
         { text: canvas.frames[name]?.label ?? name, color: name === focused ? this.#colors.accent : this.#colors.quiet },
         ...(note ? [{ text: note, color: this.#colors.warning }] : []),
       ], FONT.label.weight);
+      const failed = canvas.pictures[name] ? undefined : canvas.failed[name];
+      if (failed) this.#line(at.x + 12 * zoom, at.y + label * 2, at.width - 24 * zoom, label, ratio, [{ text: `Could not draw: ${failed.split("\n")[0]}`, color: this.#colors.warning }], 400);
     }
-    if (labels) this.#titles(placed, camera, zoom, size, ratio);
-
-    const batches: Batch[] = [{ shapes: this.#below, sheet: null }];
-    for (const { shapes, texture } of this.#pictures.sheets) batches.push({ shapes, sheet: texture });
-    batches.push({ shapes: this.#above, sheet: null }, { shapes: this.#text.shapes, sheet: this.#text.sheet });
-    this.#gpu.draw(batches, camera, size, this.#colors.ground, !isMoving);
-    if (this.#pictures.end(isMoving) || this.#text.isWaiting) this.#wake();
   }
 
-  #picture(canvas: Canvas, name: string, rect: Rect, at: Rect, zoom: number, ratio: number, far: number, label: number) {
+  #picture(canvas: Canvas, name: string, rect: Rect, at: Rect, zoom: number, ratio: number, far: number) {
     const picture = canvas.pictures[name];
     const piece = picture && this.#pictures.get(name, picture.at, picture.sharp, zoom, far, rect.width * rect.height);
     if (piece) {
@@ -189,62 +247,57 @@ export class Painter {
     }
     if (at.width <= 6 * ratio) return;
     this.#above.add(KIND.ring, rect.x, rect.y, rect.width, rect.height, RADIUS, ratio, this.#colors.edge);
-    const failed = canvas.failed[name];
-    if (failed && label) this.#line(at.x + 12 * zoom, at.y + label * 2, at.width - 24 * zoom, label, ratio, [{ text: `Could not draw: ${failed.split("\n")[0]}`, color: this.#colors.warning }], 400);
-  }
-
-  /** One hairline around each section. */
-  #outlines(placed: Placed, camera: Camera, size: View, ratio: number) {
-    for (const box of placed.boxes) if (touches(onScreen(box, camera), size)) this.#below.add(KIND.ring, box.x, box.y, box.width, box.height, BOX_RADIUS, ratio, this.#colors.edge);
   }
 
   #arrows({ arrows }: Placed, camera: Camera, size: View, ratio: number) {
     const color = this.#colors.link;
+    const near = around(size);
     for (const { points, label, unit } of arrows) {
       const xs = points.map(({ x }) => x);
       const ys = points.map(({ y }) => y);
       const [left, top] = [Math.min(...xs), Math.min(...ys)];
-      if (!touches(onScreen({ x: left - ARROW_HEAD * unit, y: top - ARROW_HEAD * unit, width: Math.max(...xs) - left + ARROW_HEAD * unit * 2, height: Math.max(...ys) - top + ARROW_HEAD * unit * 2 }, camera), size)) continue;
+      if (!inside(onScreen({ x: left - ARROW_HEAD * unit, y: top - ARROW_HEAD * unit, width: Math.max(...xs) - left + ARROW_HEAD * unit * 2, height: Math.max(...ys) - top + ARROW_HEAD * unit * 2 }, camera), size, near)) continue;
       const wide = Math.max(ratio, ARROW_WIDTH * camera.zoom * unit);
       const path = bend(points, ARROW_BEND * unit);
       for (const [index, to] of path.entries()) {
         const from = path[index - 1];
-        if (from) this.#below.add(KIND.line, from.x, from.y, to.x, to.y, wide, 0, color);
+        if (from) this.#lines.add(KIND.line, from.x, from.y, to.x, to.y, wide, 0, color);
       }
       const [before, last] = [path.at(-2), path.at(-1)];
       if (!before || !last) continue;
       const angle = Math.atan2(last.y - before.y, last.x - before.x);
       const head = Math.max((6 * ratio) / camera.zoom, ARROW_HEAD * unit);
-      for (const side of [-0.6, 0.6]) this.#below.add(KIND.line, last.x, last.y, last.x - Math.cos(angle + side) * head, last.y - Math.sin(angle + side) * head, wide, 0, color);
+      for (const side of [-0.6, 0.6]) this.#lines.add(KIND.line, last.x, last.y, last.x - Math.cos(angle + side) * head, last.y - Math.sin(angle + side) * head, wide, 0, color);
 
       const text = textSize("link", (camera.zoom / ratio) * unit) * ratio;
       if (!label || !text) continue;
-      const room = label.room * camera.zoom;
       const middle = { x: label.at.x * camera.zoom + camera.x, y: label.at.y * camera.zoom + camera.y };
-      const width = Math.min(room, this.#text.measure(label.text, text, ratio, FONT.link.weight));
-      // On the line, with the ground behind it so the line does not run through the words.
-      this.#below.add(KIND.fill, middle.x - width / 2 - text / 2, middle.y - text, width + text, text * 2, 0, 0, this.#colors.ground);
-      this.#line(middle.x - width / 2, middle.y + text * 0.35, width + 1, text, ratio, [{ text: label.text, color: this.#colors.ink }], FONT.link.weight);
+      const width = Math.min(label.room * camera.zoom, this.#text.measure(label.text, text, ratio, FONT.link.weight));
+      const isLevel = points.some((to, index) => index > 0 && points[index - 1]?.y === to.y && to.y === label.at.y);
+      // Above the arrow. Where it runs up or down the words stand on it, with the ground behind them.
+      if (!isLevel) this.#lines.add(KIND.fill, middle.x - width / 2 - text / 2, middle.y - text, width + text, text * 2, 0, 0, this.#colors.ground);
+      this.#line(middle.x - width / 2, isLevel ? middle.y - wide / 2 - text * 0.55 : middle.y + text * 0.35, width + 1, text, ratio, [{ text: label.text, color: this.#colors.ink }], FONT.link.weight);
     }
   }
 
   #titles(placed: Placed, camera: Camera, zoom: number, size: View, ratio: number) {
     const { ink, quiet } = this.#colors;
     // The gaps between boxes follow the largest of them.
-    const largest = Math.max(1, ...placed.boxes.map(({ unit }) => unit));
+    const largest = this.#largest(placed);
+    const room = around(size);
     for (const { title: text, note, unit, ...box } of placed.boxes) {
       const title = textSize("title", zoom * unit) * ratio;
       const at = onScreen(box, camera);
       // Too far out for its own title, and nobody else names it: above the box, while there is room between the boxes.
-      if (!title && placed.groups.length === 0 && at.width >= FAR_MIN_WIDTH * ratio && BOX_GAP * camera.zoom * largest >= FAR_TEXT * ratio * FAR_ROOM && touches({ ...at, y: at.y - FAR_TEXT * ratio * 2, height: at.height + FAR_TEXT * ratio * 2 }, size)) this.#line(at.x, at.y - 4 * ratio, at.width, FAR_TEXT * ratio, ratio, [{ text, color: ink }], FONT.title.weight);
-      if (!title || !touches(at, size)) continue;
+      if (!title && placed.groups.length === 0 && at.width >= FAR_MIN_WIDTH * ratio && BOX_GAP * camera.zoom * largest >= FAR_TEXT * ratio * FAR_ROOM && inside({ ...at, y: at.y - FAR_TEXT * ratio * 2, height: at.height + FAR_TEXT * ratio * 2 }, size, room)) this.#line(at.x, at.y - 4 * ratio, at.width, FAR_TEXT * ratio, ratio, [{ text, color: ink }], FONT.title.weight);
+      if (!title || !inside(at, size, room)) continue;
       const inset = BOX_PADDING * camera.zoom * unit;
       this.#line(at.x + inset, at.y + BOX_TITLE * camera.zoom * unit * 0.66, at.width - inset * 2, title, ratio, [{ text, color: ink }, ...(note ? [{ text: note, color: quiet }] : [])], FONT.title.weight);
     }
     const group = textSize("group", zoom) * ratio;
     for (const { title: text, ...rect } of placed.groups) {
       const at = onScreen(rect, camera);
-      if (!touches({ ...at, y: at.y - FAR_TEXT * ratio * 2, height: at.height + FAR_TEXT * ratio * 2 }, size)) continue;
+      if (!inside({ ...at, y: at.y - FAR_TEXT * ratio * 2, height: at.height + FAR_TEXT * ratio * 2 }, size, room)) continue;
       if (group) this.#line(at.x, at.y + GROUP_TITLE * camera.zoom * 0.7, Math.max(at.width, 240 * ratio), group, ratio, [{ text, color: ink }], FONT.group.weight);
       else if (at.width >= FAR_MIN_WIDTH * ratio) this.#line(at.x, at.y - 4 * ratio, at.width, FAR_TEXT * ratio, ratio, [{ text, color: ink }], FONT.title.weight);
     }
@@ -292,7 +345,19 @@ export const onScreen = (rect: Rect, camera: Camera): Rect => ({
   x: rect.x * camera.zoom + camera.x, y: rect.y * camera.zoom + camera.y, width: rect.width * camera.zoom, height: rect.height * camera.zoom,
 });
 
-const touches = ({ x, y, width, height }: Rect, view: View) => x < view.width && y < view.height && x + width > 0 && y + height > 0;
+/** How far around the window things are made ready, so moving there needs nothing new. */
+const around = ({ width, height }: View): View => ({ width: width * AROUND, height: height * AROUND });
+const inside = ({ x, y, width, height }: Rect, view: View, room: View) => x < view.width + room.width && y < view.height + room.height && x + width > -room.width && y + height > -room.height;
+
+/** Whether what was made for one camera has all another one sees, at nearly the same size. */
+function covers(made: Camera & { size: View }, camera: Camera, size: View): boolean {
+  const change = camera.zoom / made.zoom;
+  if (change > ZOOM_KEEPS || change < 1 / ZOOM_KEEPS) return false;
+  const room = around(made.size);
+  // The window's corners, as pixels of the screen it was made for.
+  const [left, top] = [(0 - camera.x) / change + made.x, (0 - camera.y) / change + made.y];
+  return left >= -room.width && top >= -room.height && left + size.width / change <= made.size.width + room.width && top + size.height / change <= made.size.height + room.height;
+}
 
 /** The frame at a point on screen, its name included, or null. */
 export function frameAt(placed: Placed, camera: Camera, x: number, y: number): string | null {

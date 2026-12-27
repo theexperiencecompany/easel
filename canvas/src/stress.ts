@@ -2,7 +2,7 @@ import type { Camera, Rect, View } from "./layout.ts";
 import { fit, zoomAt } from "./layout.ts";
 import { log } from "./log.ts";
 
-type Stage = { bounds: Rect; view: View; move(camera: Camera): void; forget(): void; isBusy(): boolean; takeLongest(): number };
+type Stage = { bounds: Rect; view: View; move(camera: Camera, isFrame?: boolean): void; forget(): void; isBusy(): boolean; takeLongest(): number };
 type Scene = { name: string; seconds: number; cold?: boolean; camera(at: number, stage: Stage): Camera };
 
 const whole = ({ bounds, view }: Stage) => fit(bounds, view, 40);
@@ -41,7 +41,7 @@ export async function stress(stage: Stage, only = "") {
         last = now;
         const at = (now - start) / (seconds * 1000);
         if (at >= 1) return resolve();
-        stage.move(camera(at, stage));
+        stage.move(camera(at, stage), true);
         requestAnimationFrame(step);
       };
       requestAnimationFrame(step);
