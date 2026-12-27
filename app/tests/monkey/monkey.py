@@ -306,7 +306,7 @@ class Person:
     def search(self):
         if self.pointing: return 'search (pointing)'
         name = rnd.choice(FRAMES); send('choose Search…'); time.sleep(.3); found = ask(f'find {name}', 'found ', 5)
-        if f'| {name} (' not in found: bad(f'{name} was not found: {found}'); return 'search'
+        if f'| {name} (' not in found: bad(f'{name} was not found: {found}'); send('find-does cancelOperation:'); return 'search'
         send('find-does insertNewline:'); v, _ = until(f"(document.querySelector('.comment textarea')?.placeholder??document.querySelector('.comment.folded button')?.title??'').includes({json.dumps(name)})", 4)
         if not v: bad(f'{name} was chosen in the search and did not come {dump()}')
         time.sleep(.5); self.chosen = name; self.thread = None; return f'search {name}'
@@ -317,6 +317,7 @@ class Person:
         if not b or not api('comments'): return 'list (empty)'
         send(f'click {b[0]:.0f} {b[1]:.0f}'); v, _ = until("!!document.querySelector('.status .all')", 2)
         if not v: bad(f'the list of comments did not open: click at {b}, {dump()}'); return 'list'
+        time.sleep(.06)  # Nobody clicks sooner in what has just opened.
         b = js("(()=>{const r=[...document.querySelectorAll('.status section button:not(:disabled)')].slice(0,6);if(!r.length)return null;const e=r[Math.floor(Math.random()*r.length)],b=e.getBoundingClientRect();return [b.x+b.width/2,b.y+b.height/2,e.innerText.slice(0,20)]})()")
         if not b: send('key  53'); return 'list'
         send(f'click {b[0]:.0f} {b[1]:.0f}'); time.sleep(.8); v, _ = until("!!document.querySelector('.comment')&&!document.querySelector('.status .all')", 2)

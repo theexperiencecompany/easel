@@ -65,7 +65,7 @@ static NSArray<EaselFound *> *contents_of(NSString *ident, NSString *title, NSDa
 @implementation EaselSearch
 
 - (instancetype)init {
-    self = [super initWithContentRect:NSMakeRect(0, 0, kWide, kField) styleMask:NSWindowStyleMaskBorderless | NSWindowStyleMaskNonactivatingPanel backing:NSBackingStoreBuffered defer:YES];
+    self = [super initWithContentRect:NSMakeRect(0, 0, kWide, kField) styleMask:NSWindowStyleMaskBorderless backing:NSBackingStoreBuffered defer:YES];
     self.opaque = NO;
     self.backgroundColor = NSColor.clearColor;
     self.hasShadow = YES;

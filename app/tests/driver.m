@@ -590,7 +590,7 @@ static void run(NSString *line) {
                 NSArray *found = [panel valueForKey:@"found"];
                 NSMutableString *rows = [NSMutableString new];
                 for (id one in [found subarrayWithRange:NSMakeRange(0, MIN(found.count, 6))]) [rows appendFormat:@" | %@ (%@)", [one valueForKey:@"title"], [one valueForKey:@"below"]];
-                fprintf(stderr, "found %lu, row %ld, %s%s\n", found.count, (long)[[panel valueForKey:@"list"] selectedRow], panel.visible ? "open" : "away", rows.UTF8String);
+                fprintf(stderr, "found %lu%s, row %ld, %s%s\n", found.count, [what isEqual:@"find"] && ![field.stringValue isEqual:[line substringFromIndex:5]] ? " (somebody else typed)" : "", (long)[[panel valueForKey:@"list"] selectedRow], panel.visible ? "open" : "away", rows.UTF8String);
             });
         }
     } else if ([what isEqual:@"project"]) {
