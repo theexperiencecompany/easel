@@ -6,25 +6,17 @@
   --quiet: #a5a5b0;
   --chip: #2c2c30;
   --accent: #0a84ff;
-  --warning: #f0a04b;
-  --edge: rgb(255 255 255 / 0.14);
-  --link: #8e8e98;
   /* How much of the page the app's sidebar and toolbar cover. Set by the app. */
   --covered-left: 0px;
   --covered-top: 0px;
   font: 13px/1.4 -apple-system, system-ui, sans-serif;
   color: var(--ink);
-  background: var(--ground);
+  /* The canvas is behind this page. */
+  background: transparent;
 }
 * { box-sizing: border-box; }
-body { margin: 0; }
-body, .view { overflow: hidden; overscroll-behavior: none; }
-.view { position: fixed; inset: 0; user-select: none; -webkit-user-select: none; cursor: default; }
-/* A little lighter than the window it is shown in, or a card would be an outline around nothing. */
-:root[data-cover] { --ground: #29292d; }
-
-.layers { position: absolute; inset: 0; }
-.layers canvas { position: absolute; top: 0; left: 0; width: 100%; height: 100%; }
+body { margin: 0; user-select: none; -webkit-user-select: none; cursor: default; }
+body { overflow: hidden; overscroll-behavior: none; }
 .world { position: absolute; transform-origin: 0 0; }
 .world iframe { position: absolute; border: 0; border-radius: 12px; opacity: 0; }
 .world iframe.drawn { opacity: 1; }
@@ -52,7 +44,7 @@ body, .view { overflow: hidden; overscroll-behavior: none; }
   flex: 1; min-width: 0; max-height: 160px; padding: 7px 4px 7px 12px; border: 0; outline: 0; resize: none; field-sizing: content;
   font: inherit; font-size: 14px; line-height: 20px; color: var(--ink); background: none;
 }
-.comment textarea::placeholder { color: var(--quiet); }
+.comment textarea::placeholder { color: var(--quiet); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .comment button {
   flex: none; display: grid; place-items: center; cursor: pointer; width: 34px; height: 34px; padding: 0; border: 0; border-radius: 17px;
   color: #ffffff; background: var(--accent); transition: opacity 0.15s, transform 0.1s;
@@ -60,9 +52,3 @@ body, .view { overflow: hidden; overscroll-behavior: none; }
 .comment button:active { transform: scale(0.94); }
 .comment button:disabled { opacity: 0.35; cursor: default; }
 .comment { cursor: default; }
-
-.meter {
-  position: fixed; bottom: 14px; left: calc(50% + var(--covered-left) / 2); display: flex; align-items: center; gap: 10px; padding: 6px 12px;
-  transform: translateX(-50%); border-radius: 16px; background: var(--chip); font-size: 12px; font-variant-numeric: tabular-nums; pointer-events: none;
-}
-.meter span { min-width: 150px; }

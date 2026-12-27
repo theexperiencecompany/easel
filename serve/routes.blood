@@ -198,10 +198,6 @@ priv fn Server.route(mut s: Server, i: u64, r: Request) needs { std.sys.Fs, std.
             s.stream_file(i, r, "${s.open[at].project.dir()}/${easel.core.MEDIA_FOLDER}/${last_part(r.part(2))}")?
         }
         "source" => s.read_source(i, r)?
-        "small" => {
-            let at = s.project(r.part(1))?
-            s.answer(i, 200, "application/octet-stream", "cache-control: no-store\r\n", small_pictures(s.shots(at), read_body<Names>(r)?.names))
-        }
         "w" => {
             let key = r.part(1)
             if r.part(2) == "changed" {
@@ -239,21 +235,6 @@ priv fn Server.route(mut s: Server, i: u64, r: Request) needs { std.sys.Fs, std.
         "api" => s.api(i, r)?
         _ => fail refused(404, "Not found")
     }
-}
-
-/// The smallest size of many pictures in one answer: their lengths as 32 bit numbers, then the
-/// files after each other. 0 for one that is not there.
-priv fn small_pictures(folder: str, names: Vec<str>) -> std.bytes.Bytes needs { std.sys.Fs } {
-    let lengths = std.bytes.Bytes.with_capacity(names.len() * 4)
-    let files = std.bytes.Bytes.with_capacity(names.len() * 12288)
-    for name in names {
-        let before = files.len()
-        // One that is not there adds nothing, and that is what its length says.
-        if easel.core.is_name(name) { let _ = (try std.sys.Fs.read_into("$folder/$name.s.rgba", mut files)).is_ok() }
-        lengths.push_u32_le((files.len() - before).to_u32())
-    }
-    lengths.push_bytes(files)
-    lengths
 }
 
 /// The last part of a path, so an address cannot lead out of a folder.
@@ -399,8 +380,6 @@ priv fn read_body<T: std.Json>(r: Request) -> T fails { Refused } {
 @derive(std.Json)
 struct Say { frame: str = "", text: str = "" }
 @derive(std.Json)
-struct Names { names: Vec<str> = [] }
-@derive(std.Json)
 struct Look { frames: Vec<str> = [], sharp: bool = false }
 @derive(std.Json)
 struct ShotAsk { frames: Vec<str> = [] }
@@ -469,13 +448,6 @@ priv fn Server.api(mut s: Server, i: u64, r: Request) needs { std.sys.Fs, std.sy
         "POST view" => {
             let look = read_body<Look>(r)?
             s.pictures.want(id, look.frames, look.sharp)
-            s.reply(i, ok)
-        }
-        "POST ready" => s.answer(i, if s.net.has(id) { 200 } else { 409 }, JSON, "", "{}")
-        // Runs the hard smoothness test in the open canvas. The results go to the log.
-        "POST stress" => {
-            if !s.net.has(id) { fail refused(409, "The project is not open in the app") }
-            s.net.tell(id, "{\"type\":\"stress\"}")
             s.reply(i, ok)
         }
         "POST send" => {

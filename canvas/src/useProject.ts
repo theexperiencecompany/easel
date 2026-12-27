@@ -10,14 +10,13 @@ type Event =
   | { type: "missing"; missing: Canvas["missing"] }
   | { type: "waiting"; waiting: boolean }
   | { type: "comments"; comments: Canvas["comments"] }
-  | { type: "stress" }
   | { type: "data" }
   | { type: "note"; about: string; text: string };
 
 export type Note = { key: number; text: string };
 
 /** One project's canvas, kept current while agents change it. `dataVersion` moves when its sample data does. */
-export function useProject(id: string, follow: boolean) {
+export function useProject(id: string) {
   const [canvas, setCanvas] = useState<Canvas | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
   const [dataVersion, setDataVersion] = useState(0);
@@ -50,17 +49,15 @@ export function useProject(id: string, follow: boolean) {
         case "missing": return change({ missing: event.missing });
         case "waiting": return change({ waiting: event.waiting });
         case "comments": return change({ comments: event.comments });
-        case "stress": return window.easelStress?.();
         case "data": return setDataVersion((version) => version + 1);
         case "note": return setNote({ key: Date.now(), text: `“${event.about}”: ${event.text}` });
       }
     };
     void load();
-    if (!follow) return () => { current = false; };
     // Loads again on every connection, so nothing sent before it is missed.
     const stop = listen(id, hear, () => void load());
     return () => { current = false; stop(); };
-  }, [id, follow]);
+  }, [id]);
 
   return { canvas, problem, dataVersion, note, setNote };
 }

@@ -28,7 +28,7 @@ start)
         --env "EASEL_DIR=${EASEL_DIR:-$HOME/.easel}" --env "EASEL_PORT=${EASEL_PORT:-4777}" ${EASEL_DRIVE_TRACE:+--env EASEL_DRIVE_TRACE=1}
     for _ in $(seq 50); do [ -p "$dir/pipe" ] && break; sleep 0.1; done
     pgrep -nx Easel | tee "$dir/pid" ;;
-send) shift; for line in "$@"; do printf '%s\n' "$line" > "$dir/pipe"; sleep "${WAIT:-0.4}"; done ;;
+send) shift; pgrep -qx Easel || { echo "no Easel runs"; exit 1; }; for line in "$@"; do printf '%s\n' "$line" > "$dir/pipe"; sleep "${WAIT:-0.4}"; done ;;
 log) tail -n "${2:-20}" "$dir/err.log" ;;
 stop) kill "$(cat "$dir/pid")" ;;
 screen-off) pkill -f "$PWD/.tmp/unseen/display" ;;

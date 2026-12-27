@@ -177,6 +177,16 @@ void add_menus(void) {
     item(view, @"Show Sidebar", @"sidebar.leading", @selector(toggleSidebar:), @"s", cmd | ctrl);
     quiet(item(view, @"Show Sidebar", nil, @selector(toggleSidebar:), @"b", cmd));
     item(view, @"Show Sections", @"sidebar.trailing", @selector(toggleInspector:), @"0", cmd | NSEventModifierFlagOption);
+    [view addItem:NSMenuItem.separatorItem];
+    item(view, @"Zoom In", @"plus.magnifyingglass", @selector(zoomIn:), @"+", cmd);
+    quiet(item(view, @"Zoom In", nil, @selector(zoomIn:), @"=", cmd));
+    item(view, @"Zoom Out", @"minus.magnifyingglass", @selector(zoomOut:), @"-", cmd);
+    item(view, @"Actual Size", @"1.magnifyingglass", @selector(zoomToFull:), @"0", cmd);
+    item(view, @"Show Everything", @"arrow.down.right.and.arrow.up.left", @selector(showAll:), @"1", cmd | NSEventModifierFlagOption);
+    item(view, @"Show the Chosen Design", @"viewfinder", @selector(showChosen:), @"2", cmd | NSEventModifierFlagOption);
+    [view addItem:NSMenuItem.separatorItem];
+    item(view, @"Pictures Only", @"photo", @selector(togglePicturesOnly:), @"p", cmd | shift);
+    [view addItem:NSMenuItem.separatorItem];
     item(view, @"Enter Full Screen", @"arrow.up.left.and.arrow.down.right", @selector(toggleFullScreen:), @"f", cmd | ctrl);
 
     NSMenu *window = menu(@"Window");

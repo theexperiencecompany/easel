@@ -1,6 +1,6 @@
 // Taking pictures of designs. One look at the page is cut into pieces, and each piece is written as
 // two JPEG copies and a tiny one, and as a 2x PNG too if one was asked for, on all performance cores at once.
-#import "easel.h"
+#import "canvas.h"
 #import <Accelerate/Accelerate.h>
 #import <ImageIO/ImageIO.h>
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
@@ -217,7 +217,6 @@ static void take(WKWebView *view, NSString *job, CGRect rect, NSArray<EaselPiece
             CGImageRelease(image);
             dispatch_async(dispatch_get_main_queue(), ^{
                 answer(view, job, wrong);
-                if ([pieces[0].path.lastPathComponent isEqualToString:@"cover.png"]) post(@"files");
             });
         });
     }];
@@ -236,4 +235,30 @@ void snaps(WKWebView *view, NSDictionary *m) {
     }
     NSString *job = [m[@"job"] isKindOfClass:NSString.class] ? m[@"job"] : @"";
     take(view, job, CGRectMake(0, 0, [m[@"width"] doubleValue], [m[@"height"] doubleValue]), pieces);
+}
+
+void cover(WKWebView *view, NSDictionary *m) {
+    NSString *job = m[@"job"], *path = m[@"path"];
+    if (!allowed(path)) return answer(view, job, @"pictures can only be written under the shots folder");
+    NSDictionary *told = m[@"scene"], *at = m[@"camera"];
+    CGSize size = {[m[@"width"] doubleValue], [m[@"height"] doubleValue]};
+    Camera camera = {[at[@"x"] doubleValue], [at[@"y"] doubleValue], [at[@"zoom"] doubleValue]};
+    dispatch_async(dispatch_get_global_queue(kUrgency, 0), ^{
+        NSString *wrong;
+        @autoreleasepool {
+            EaselPictures *pictures = [[EaselPictures alloc] initWithFolder:[g_state stringByAppendingFormat:@"/shots/%@", told[@"project"]] changed:^{}];
+            EaselScene *scene = [[EaselScene alloc] initWith:told pictures:pictures];
+            // A little lighter than the window it is shown in, or a card would be an outline around nothing.
+            CGImageRef image = copy_scene_image(scene, pictures, camera, size, 2, [NSColor colorWithSRGBRed:0.161 green:0.161 blue:0.176 alpha:1]);
+            EaselPiece *all = [EaselPiece new];
+            all.height = size.height;
+            all.path = path;
+            wrong = image ? write_pieces(image, 2, @[ all ]) : @"the canvas could not be drawn";
+            CGImageRelease(image);
+        }
+        dispatch_async(dispatch_get_main_queue(), ^{
+            answer(view, job, wrong);
+            post(@"files");
+        });
+    });
 }

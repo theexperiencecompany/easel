@@ -1,6 +1,7 @@
 import { log } from "./log.ts";
 import { listen } from "./listen.ts";
 import { onDesignMessage } from "./messages.ts";
+import { takeCover } from "./cover.ts";
 import { heldMemory, resizeView, restartPage, snapPieces } from "./native.ts";
 
 type Item = { frame: string; path: string; url: string };
@@ -10,6 +11,8 @@ type Gallery = { load(items: Item[]): Promise<boolean>; preload?(urls: string[])
 /** By frame: the height of what was drawn, or why it was not. */
 type Results = Record<string, { height: number; late?: string[] } | { error: string }>;
 
+/** The name of a project's own picture. The app draws that, there is no page to load. */
+const COVER = "cover";
 const VIEW_HEIGHT = 900;
 const FIRST_HEIGHT = 400;
 const MAX_HEIGHT = 8000;
@@ -36,7 +39,7 @@ export function startRenderer(root: HTMLElement) {
     // The next job arrives while one is being drawn. Loading its files meanwhile uses time that would go to waiting.
     // Loading a design is mostly waiting, so the next ones load while one is drawn.
     if (job.items) pages.preload(job.url, job.needs);
-    else pages.begin(job);
+    else if (job.frame !== COVER) pages.begin(job);
     waiting++;
     last = last.then(() => run(job));
   });
@@ -116,6 +119,10 @@ async function drawTogether(pages: Pages, { job, url, width, height, png, needs 
 
 async function drawAlone(pages: Pages, job: Job): Promise<Results[string]> {
   const { width, height, path, png } = job;
+  if (job.frame === COVER) {
+    const error = await takeCover(job.job, job.url.split("/")[2]?.split("?")[0] ?? "", width, height ?? width, path);
+    return error ? { error } : { height: height ?? width };
+  }
   const started = performance.now();
   const { frame, answered } = pages.begin(job);
   try {

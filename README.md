@@ -51,17 +51,14 @@ Measured on a MacBook Pro (M5 Pro, 24 GB) at 120 Hz, in the real app, with every
 
 | | |
 |---|---|
-| Zooming from everything to one design and back | 119 fps, slowest frame 21 ms |
-| Pinching and panning with everything in view | 119 to 120 fps, slowest frame 12 ms |
-| The same zoom with no picture loaded yet | 105 fps, slowest frame 59 ms |
-| Everything drawn on the canvas after opening | 2.6 s |
+| Making one picture of the canvas while it moves, even while thousands of pictures load | 0.2 to 2.1 ms, and at most 2.9 ms on the graphics chip |
+| The app, idle | 0% of a processor |
 | Every component compiled and pictured from nothing | 3,362 of 3,372 variations in under 5 minutes |
 | 41 full screens pictured | 10 to 18 s |
-| Memory with all of it open | about 250 MB for the canvas, 45 MB graphics, 47 MB app |
-| Highest while zooming hard | 561 MB for the canvas |
+| The app with all of it open, without its web pages | about 290 to 340 MB |
 | The server, idle | 6 MB |
 
-The app, the server and the command are written in [Blood](https://github.com/anomalyco/blood). The canvas is one WebGL surface: pictures lie on shared sheets on the graphics chip, and a frame only says where each goes. Nothing runs until you point at it.
+The app, the server and the command are written in [Blood](https://github.com/anomalyco/blood). The app draws the canvas itself, with Metal, on a thread of its own: pictures lie on shared sheets on the graphics chip, and a frame only says where each goes. One see-through web page lies over it for whatever needs the web, which is the design in use and the comments. Nothing runs until you click it, and with View > Pictures Only nothing does at all.
 
 ## Install
 

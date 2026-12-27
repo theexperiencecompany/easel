@@ -96,7 +96,7 @@ A picture waits until the page was still for 300 ms and every call, image and vi
 - `/usr/bin/curl` makes the connection, in a thread for each request, and gets the secret on its input. The secret is in no argument, file, log, page or error.
 - The source's own errors are passed on. Without an answer it is `502 { "error": "Source \"library\": Could not resolve host" }`. The page of a design covers the frame with that text when a `/source/` call fails, and takes it away once the same address answers. An image or video that is only missing (`404`) does not do that.
 
-Pages: `/canvas/<id>` is what the person sees. `/render` is a hidden page that draws frames for pictures.
+Pages: `/canvas/<id>` is the see-through page over the canvas, which the app draws. In a browser it only says so. `/render` is a hidden page that draws frames for pictures.
 
 ## Web page to app
 
@@ -106,6 +106,14 @@ Both pages call `window.webkit.messageHandlers.easel.postMessage(...)`:
 - `{ "type": "restart" }` from `/render`: it has drawn enough and has no work left. End its web content process and load `/render` again in a new one. WebKit gives the memory back only that way.
 - `{ "type": "size", "width": 1440, "height": 900, "scale": 1 }` from `/render`: resize the hidden web view and paint at that scale (1 when only JPEGs are wanted: a quarter of the memory), then run `window.easelSized()`.
 
-On `/canvas/...` the app runs `window.easelShow("<id>")` to switch project without a page load, and `window.easelGo("<section title>")` to pan to a section. The page lies under the app's glass: `--covered-left` and `--covered-top` on the root element say how many points of it are covered, before the page's own code runs and whenever that changes.
+From `/canvas/...`, since the app draws the canvas and this page only lies over it (`canvas/src/surface.ts`):
+
+- `{ "type": "scene", "project": "<id>", ... }`: what is where, as compact lists. The page lays everything out, the app draws it.
+- `{ "type": "claim", "designs": [[x, y, w, h]], "boxes": [[x, y, w, h]], "all": false }`: where the page wants the mouse. Designs are in canvas points, boxes in window points, and `all` is for commenting. Everywhere else the canvas has it.
+- `{ "type": "scrolls", "on": true }`: the pointer is over something in a design that scrolls, so two fingers belong to the page.
+
+The app answers with `window.easelRested({ x, y, zoom })` when the canvas has come to rest, `window.easelPicked("<frame>")` or `(null)` for a click, and `window.easelModeChanged()` after setting `window.easelPicturesOnly`. While the canvas moves the app slides the page along, and the page does nothing.
+
+On `/canvas/...` the app runs `window.easelShow("<id>")` to switch project without a page load. The page lies under the app's glass: `--covered-left` and `--covered-top` on the root element say how many points of it are covered, before the page's own code runs and whenever that changes.
 
 The app keeps its open tabs in `~/.easel/app.json`, and removes `~/.easel/open` once it has read it. To see the window, write the path of a PNG to `~/.easel/look`: the app writes a picture of its window there and then removes `look`. It needs no permission and works while other windows cover it. What goes wrong is in `~/.easel/app.log`.

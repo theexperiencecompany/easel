@@ -234,7 +234,12 @@ static void run(NSString *line) {
         [NSNotificationCenter.defaultCenter postNotificationName:NSApplicationDidBecomeActiveNotification object:NSApp];
         for (NSWindow *w in NSApp.windows) [w.contentView.superview setNeedsDisplay:YES];
     } else if ([what isEqual:@"move"]) mouse(NSEventTypeMouseMoved, x, y, 0);
-    else if ([what isEqual:@"click"]) {
+    else if ([what isEqual:@"over"]) {
+        // What the page's own tracking area would tell it, were the real pointer there.
+        NSEvent *e = [NSEvent mouseEventWithType:NSEventTypeMouseMoved location:at(x, y) modifierFlags:0 timestamp:NSProcessInfo.processInfo.systemUptime
+                                    windowNumber:window().windowNumber context:nil eventNumber:0 clickCount:0 pressure:0];
+        for (NSTrackingArea *a in web(0).trackingAreas) if ([a.owner respondsToSelector:@selector(mouseMoved:)]) [(NSResponder *)a.owner mouseMoved:e];
+    } else if ([what isEqual:@"click"]) {
         mouse(NSEventTypeMouseMoved, x, y, 0);
         mouse(NSEventTypeLeftMouseDown, x, y, 1);
         mouse(NSEventTypeLeftMouseUp, x, y, 1);
@@ -242,6 +247,10 @@ static void run(NSString *line) {
         wheel(x, y, 0, 1);
         for (int i = 0; i < 5; i++) wheel(x, y, arg(3).intValue / 5, 2);
         wheel(x, y, 0, 4);
+    } else if ([what isEqual:@"notch"]) {
+        // A mouse wheel, one notch.
+        CGEventRef cg = CGEventCreateScrollWheelEvent(NULL, kCGScrollEventUnitLine, 1, arg(3).intValue);
+        post_cg(cg, x, y);
     } else if ([what isEqual:@"pinch"]) {
         pinch(x, y, 0, 1);
         for (int i = 0; i < 5; i++) pinch(x, y, arg(3).doubleValue / 5, 2);
@@ -310,6 +319,17 @@ static void run(NSString *line) {
         [NSNotificationCenter.defaultCenter postNotificationName:NSWindowDidChangeOcclusionStateNotification object:window()];
     } else if ([what isEqual:@"pos"]) {
         [window() setFrameOrigin:NSMakePoint(x, y)];
+    } else if ([what isEqual:@"choose"]) {
+        // An item of the menu bar by its title: choose Pictures Only
+        NSString *title = [line substringFromIndex:7];
+        for (NSMenuItem *top in NSApp.mainMenu.itemArray) {
+            NSInteger i = [top.submenu indexOfItemWithTitle:title];
+            if (i < 0) continue;
+            NSMenuItem *item = [top.submenu itemAtIndex:i];
+            // Never the active app, so its window has to be asked by name.
+            bool did = [window() tryToPerform:item.action with:item];
+            fprintf(stderr, "chose %s%s\n", title.UTF8String, did ? "" : ", and nobody listened");
+        }
     } else if ([what isEqual:@"js"] || [what isEqual:@"js2"]) {
         NSString *js = [line substringFromIndex:what.length + 1];
         [web([what isEqual:@"js2"]) evaluateJavaScript:js completionHandler:^(id r, NSError *e) {
@@ -413,6 +433,11 @@ static void before(Class class, SEL name, void (^first)(id)) {
 // A test copy is never seen: no icon in the Dock, never the active app, and only on the unseen screen.
 static void stay_unseen(void) {
     for (NSString *name in @[@"orderFront:", @"makeKeyAndOrderFront:", @"orderFrontRegardless", @"orderBack:", @"orderWindow:relativeTo:"]) before(NSWindow.class, NSSelectorFromString(name), ^(id w) { hide_away(w); });
+    // macOS moves windows to another screen when one is plugged in or wakes up.
+    for (NSNotificationName name in @[NSApplicationDidChangeScreenParametersNotification, NSWindowDidMoveNotification, NSWindowDidChangeScreenNotification])
+        [NSNotificationCenter.defaultCenter addObserverForName:name object:nil queue:nil usingBlock:^(NSNotification *n) {
+            for (NSWindow *w in NSApp.windows) if (w.visible) hide_away(w);
+        }];
     IMP nothing = imp_implementationWithBlock(^(id me) {});
     for (NSString *name in @[@"activate", @"activateIgnoringOtherApps:"]) {
         Method method = class_getInstanceMethod(NSApplication.class, NSSelectorFromString(name));

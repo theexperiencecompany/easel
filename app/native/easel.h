@@ -97,10 +97,15 @@ NSScrollView *scroll_of(NSView *document);
 @interface EaselCanvas : NSViewController
 @property (nonatomic, readonly) NSView *page;  // What takes the keyboard.
 - (void)showProject:(NSString *)ident;
+- (void)zoomBy:(double)factor;  // 0 for full size.
+- (void)showAll;
+- (void)showChosen;
+- (void)picturesOnly;           // The setting changed.
 - (void)drawCovered:(BOOL)on;  // Whether the page goes on drawing behind other windows. It sleeps there otherwise.
 @end
 
 void go_to_section(NSString *title);  // On the canvas on screen.
+extern NSString *const kPicturesOnly;  // The setting that keeps every design a picture.
 CGFloat side_widths(void);            // Of the sidebar and the section list, while they are open.
 void point_at_controls(NSWindow *window);
 NSString *js_string(NSString *s);
@@ -112,7 +117,6 @@ NSString *js_string(NSString *s);
 - (instancetype)initWithPath:(NSString *)path sleeps:(BOOL)sleeps;  // Whether it stops while it is out of sight.
 - (void)load;
 - (void)show:(NSString *)ident path:(NSString *)path;
-- (void)goToSection:(NSString *)title;
 - (void)cover:(NSEdgeInsets)by;  // Tells the page how much of it lies under something.
 - (void)drop;
 @end
@@ -121,3 +125,5 @@ double megabytes_of(WKWebView *view);
 
 // Answers a page's `snaps` message: takes the pictures, writes them and tells the page.
 void snaps(WKWebView *view, NSDictionary *message);
+// The same for `cover`, a picture of a whole canvas, which the app draws itself.
+void cover(WKWebView *view, NSDictionary *message);

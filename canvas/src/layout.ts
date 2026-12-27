@@ -1,7 +1,7 @@
 import { type Arrow, layoutFlow, type Link } from "./flow.ts";
 
 export type Theme = "dark" | "light";
-export type Frame = { width: number; height: number | null; theme: Theme; label?: string; /** Set by the catalogue on what it added itself. */ made?: string; component?: { file: string; export: string; seed: number } };
+export type Frame = { width: number; height: number | null; theme: Theme; label?: string; /** Set by the catalogue on what it added itself. */ made?: string; component?: { file: string; export: string; seed: number }; /** An image or video, not a design. */ media?: string };
 /** `sharp` when it also exists at twice the size. */
 export type Picture = { at: number; ratio: number; sharp: boolean };
 export type Section = { title: string; group?: string; note?: string; columns: string[][] };
@@ -93,6 +93,14 @@ function between(start: Rect, end: Rect, text: string | undefined): Arrow {
   return { unit: unitOf(Math.max(start.width, end.width)), points: [from, ...corners, to], ...(text && { label: { text, at: { x: (corners[0]!.x + corners[1]!.x) / 2, y: (corners[0]!.y + corners[1]!.y) / 2 }, room: 200 } }) };
 }
 
+/** Leaves out components that were put on the canvas by the catalogue and cannot be drawn on their own. Designs always stay: their error is news. */
+export function drawable(sections: Section[], frames: Canvas["frames"], failed: Canvas["failed"]): Section[] {
+  return sections.flatMap((section) => {
+    const columns = section.columns.map((column) => column.filter((name) => !(failed[name] && frames[name]?.made))).filter((column) => column.length > 0);
+    return columns.length > 0 ? [{ ...section, columns }] : [];
+  });
+}
+
 /** Neighbouring sections of one group go together. A section without a group stands alone. */
 function runs(sections: Section[]): { group?: string; sections: Section[] }[] {
   const found: { group?: string; sections: Section[] }[] = [];
@@ -174,8 +182,7 @@ function pack(blocks: Block[], gap: number): Block & { places: { x: number; y: n
 }
 
 export type Camera = { x: number; y: number; zoom: number };
-export const MIN_ZOOM = 0.01;
-export const MAX_ZOOM = 4;
+const MIN_ZOOM = 0.01;
 
 /** The camera that shows all of `rect` in the part of the view not covered at the left and top, never above full size. */
 export function fit(rect: Rect, view: View, padding: number, covered = { left: 0, top: 0 }): Camera {
@@ -183,13 +190,6 @@ export function fit(rect: Rect, view: View, padding: number, covered = { left: 0
   const height = view.height - covered.top;
   const zoom = Math.min(1, Math.max(MIN_ZOOM, Math.min((width - padding * 2) / rect.width, (height - padding * 2) / rect.height)));
   return { zoom, x: covered.left + (width - rect.width * zoom) / 2 - rect.x * zoom, y: covered.top + (height - rect.height * zoom) / 2 - rect.y * zoom };
-}
-
-/** Zooms while keeping the canvas point under `at` still. */
-export function zoomAt(camera: Camera, at: { x: number; y: number }, factor: number): Camera {
-  const zoom = Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, camera.zoom * factor));
-  const change = zoom / camera.zoom;
-  return { zoom, x: at.x - (at.x - camera.x) * change, y: at.y - (at.y - camera.y) * change };
 }
 
 /** How far a frame is from the middle of the view, in screen pixels. */

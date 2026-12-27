@@ -1,25 +1,37 @@
+import type { Camera } from "./layout.ts";
+import type { Told } from "./surface.ts";
+
 export type Piece = { y: number; height: number; path: string };
 type Message =
   | { type: "snaps"; job: string; width: number; height: number; pieces: Piece[]; png: boolean }
+  | { type: "cover"; job: string; width: number; height: number; path: string; scene: Told; camera: Camera }
   | { type: "size"; width: number; height: number; scale: 1 | 2 }
-  | { type: "restart" };
+  | { type: "restart" }
+  | ({ type: "scene" } & Told)
+  | { type: "claim"; designs: number[][]; boxes: number[][]; all: boolean }
+  | { type: "scrolls"; on: boolean };
 
 declare global {
   interface Window {
     webkit?: { messageHandlers: { easel?: { postMessage(message: Message): void } } };
     easelShow?: (id: string) => void;
-    easelGo?: (section: string) => void;
-    /** How many frames a second the display shows. Set by the app. */
-    easelHertz?: number;
-    easelStress?: (only?: string) => void;
+    /** The canvas came to rest here. */
+    easelRested?: (camera: Camera) => void;
+    /** A design was clicked, or the canvas beside them. */
+    easelPicked?: (name: string | null) => void;
+    /** Designs stay pictures, whatever is clicked. */
+    easelPicturesOnly?: boolean;
+    easelModeChanged?: () => void;
     easelSnapped?: (job: string, error: string | null, megabytes: number) => void;
     easelSized?: () => void;
   }
 }
 
-function send(message: Message) {
+export const isInApp = () => window.webkit?.messageHandlers.easel !== undefined;
+
+export function send(message: Message) {
   const app = window.webkit?.messageHandlers.easel;
-  if (!app) throw new Error("Pictures need the Easel app. This page is open in a browser");
+  if (!app) throw new Error("This page needs the Easel app. It is open in a browser");
   app.postMessage(message);
 }
 
@@ -36,6 +48,9 @@ export const restartPage = () => send({ type: "restart" });
 
 /** Saves many pictures out of one look at the page. The PNG is at 2x and takes most of the time, so it is optional. */
 export const snapPieces = (job: string, width: number, height: number, pieces: Piece[], png: boolean) => answered(job, { type: "snaps", job, width, height, pieces, png });
+
+/** Has the app draw a whole canvas and save that. */
+export const drawCover = (job: string, width: number, height: number, path: string, scene: Told, camera: Camera) => answered(job, { type: "cover", job, width, height, path, scene, camera });
 
 /** What this page's process held after the last picture, in megabytes. */
 export let heldMemory = 0;

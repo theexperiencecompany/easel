@@ -1,6 +1,7 @@
 import { createRoot } from "react-dom/client";
 import { App } from "./App.tsx";
 import { log } from "./log.ts";
+import { isInApp } from "./native.ts";
 import { startRenderer } from "./render.ts";
 import "./style.css";
 
@@ -9,9 +10,5 @@ addEventListener("unhandledrejection", ({ reason }) => log(reason instanceof Err
 
 const root = document.getElementById("root") as HTMLElement;
 if (location.pathname === "/render") startRenderer(root);
-else {
-  const cover = location.search === "?cover";
-  // Before anything reads its colours.
-  if (cover) document.documentElement.dataset.cover = "";
-  createRoot(root).render(<App cover={cover} />);
-}
+else if (isInApp()) createRoot(root).render(<App />);
+else root.innerHTML = '<p class="empty">The Easel app draws this canvas. Open it there with: easel open</p>';

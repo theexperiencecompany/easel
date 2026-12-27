@@ -180,22 +180,6 @@ test("pages, files and what is not there", async () => {
   assert.match(unknown.body.error, /easel ls/);
 });
 
-test("many small pictures in one answer, and the stress signal", async () => {
-  mkdirSync(join(state, "shots", id), { recursive: true });
-  writeFileSync(join(state, "shots", id, "design.s.rgba"), "DESIGN");
-  writeFileSync(join(state, "shots", id, "tall.s.rgba"), "TALL");
-  const r = await fetch(url(`/small/${id}`), { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ names: ["design", "nope", "tall", "../../home"] }) });
-  const body = Buffer.from(await r.arrayBuffer());
-  assert.deepEqual([0, 4, 8, 12].map((at) => body.readUInt32LE(at)), [6, 0, 4, 0]);
-  assert.equal(body.subarray(16).toString(), "DESIGNTALL");
-  assert.deepEqual([(await post(api("/stress"))).status, (await post(api("/ready"))).status], [409, 409]);
-  const canvas = await page(id);
-  assert.equal((await post(api("/ready"))).status, 200);
-  assert.equal((await post(api("/stress"))).status, 200);
-  await canvas.next("stress");
-  await canvas.close();
-});
-
 test("the canvas: its layout as written, and what the server knows", async () => {
   const { body } = await ask(api("/canvas"));
   assert.equal(body.id, id);

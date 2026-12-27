@@ -1,0 +1,59 @@
+import type { Camera, Canvas, Placed, Rect } from "./layout.ts";
+import { send } from "./native.ts";
+
+/** What the app needs to draw the canvas. Lists, not objects: there can be thousands of designs. The order is that of scene.m. */
+export type Told = {
+  project: string; focused: string | null; labels: boolean; bounds: number[];
+  frames: (string | number | boolean | null)[][]; boxes: (string | number | null)[][]; groups: (string | number)[][];
+  arrows: { points: number[]; unit: number; label: { text: string; x: number; y: number; room: number } | null }[];
+};
+
+const corners = ({ x, y, width, height }: Rect) => [x, y, width, height];
+const missingNote = (missing: string[] | undefined) => (missing?.length ? `No sample data for ${missing.join(", ")}` : null);
+
+export function tell(canvas: Canvas, placed: Placed, focused: string | null, labels: boolean): Told {
+  return {
+    project: canvas.id, focused, labels, bounds: corners(placed.bounds),
+    frames: [...placed.frames].map(([name, rect]) => {
+      const frame = canvas.frames[name];
+      const picture = canvas.pictures[name];
+      const failed = canvas.failed[name];
+      return [name, ...corners(rect), rect.unit, frame?.label ?? null, missingNote(canvas.missing[name]), picture?.at ?? 0, picture?.sharp ?? false, frame?.made !== undefined, failed && !picture ? `Could not draw: ${failed.split("\n")[0]}` : null];
+    }),
+    boxes: placed.boxes.map(({ unit, title, note, ...rect }) => [...corners(rect), unit, title, note ?? null]),
+    groups: placed.groups.map(({ title, ...rect }) => [...corners(rect), title]),
+    arrows: placed.arrows.map(({ points, unit, label }) => ({ unit, points: points.flatMap(({ x, y }) => [x, y]), label: label ? { text: label.text, x: label.at.x, y: label.at.y, room: label.room } : null })),
+  };
+}
+
+export const showScene = (told: Told) => send({ type: "scene", ...told });
+
+/** Where this page lies over the canvas and wants the mouse: `designs` on the canvas, `boxes` on the page. `all` while the person points at things to comment on. */
+export const claim = (designs: Rect[], boxes: Rect[], all: boolean) => send({ type: "claim", designs: designs.map(corners), boxes: boxes.map(corners), all });
+
+/** Whether the design under the pointer scrolls itself right now. Everything else moves the canvas. */
+export const scrolls = (on: boolean) => send({ type: "scrolls", on });
+
+export const onScreen = (rect: Rect, camera: Camera): Rect => ({
+  x: rect.x * camera.zoom + camera.x, y: rect.y * camera.zoom + camera.y, width: rect.width * camera.zoom, height: rect.height * camera.zoom,
+});
+
+/** Its dot pulses for as long as an agent could listen, and that alone keeps a page that shows nothing new painting. */
+const pulseOnce = new CSSStyleSheet();
+pulseOnce.replaceSync("* { animation-iteration-count: 1 !important }");
+
+export function agentationRoots(): ShadowRoot[] {
+  const roots = [...document.querySelectorAll("agentation-toolbar")].flatMap(({ shadowRoot }) => shadowRoot ?? []);
+  for (const root of roots) if (!root.adoptedStyleSheets.includes(pulseOnce)) root.adoptedStyleSheets.push(pulseOnce);
+  return roots;
+}
+
+/** Agentation's own parts on the page, and whether it is on. It says so only by how its button looks. */
+export function agentation(): { boxes: Rect[]; isOn: boolean } {
+  const hosts = [...document.querySelectorAll<HTMLElement>("agentation-toolbar, [data-agentation-root]")];
+  const roots: ParentNode[] = [document, ...hosts.map(({ shadowRoot }) => shadowRoot).filter((root) => root !== null)];
+  const parts = roots.flatMap((root) => [...root.querySelectorAll<HTMLElement>('[class*="toolbarContainer"], [data-annotation-popup], [data-annotation-marker], [data-agentation-settings-panel]')]);
+  const bar = parts.find(({ className }) => String(className).includes("toolbarContainer"));
+  const boxes = parts.map((part) => part.getBoundingClientRect()).filter(({ width }) => width > 0).map(({ x, y, width, height }) => ({ x, y, width, height }));
+  return { boxes, isOn: bar !== undefined && !String(bar.className).includes("collapsed") };
+}

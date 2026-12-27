@@ -136,6 +136,16 @@ static EaselWindow *g_window;
 
 - (void)goHome:(id)sender { post([@"open " stringByAppendingString:kHome]); }
 - (void)showInFinder:(id)sender { post([@"reveal " stringByAppendingString:g_active]); }
+- (void)zoomIn:(id)sender { [self.main.canvas zoomBy:1.4]; }
+- (void)zoomOut:(id)sender { [self.main.canvas zoomBy:1 / 1.4]; }
+- (void)zoomToFull:(id)sender { [self.main.canvas zoomBy:0]; }
+- (void)showAll:(id)sender { [self.main.canvas showAll]; }
+- (void)showChosen:(id)sender { [self.main.canvas showChosen]; }
+- (void)togglePicturesOnly:(id)sender {
+    NSUserDefaults *d = NSUserDefaults.standardUserDefaults;
+    [d setBool:![d boolForKey:kPicturesOnly] forKey:kPicturesOnly];
+    [self.main.canvas picturesOnly];
+}
 - (void)closeTab:(id)sender { post(@"close-current"); }
 - (void)nextTab:(id)sender { post(@"next"); }
 - (void)previousTab:(id)sender { post(@"previous"); }
@@ -143,6 +153,9 @@ static EaselWindow *g_window;
 
 - (BOOL)validateMenuItem:(NSMenuItem *)item {
     if (item.action == @selector(showInFinder:)) return ![g_active isEqualToString:kHome];
+    if (item.action == @selector(togglePicturesOnly:)) item.state = [NSUserDefaults.standardUserDefaults boolForKey:kPicturesOnly] ? NSControlStateValueOn : NSControlStateValueOff;
+    SEL needs[] = {@selector(zoomIn:), @selector(zoomOut:), @selector(zoomToFull:), @selector(showAll:), @selector(showChosen:)};
+    for (int i = 0; i < 5; i++) if (item.action == needs[i]) return ![g_active isEqualToString:kHome];
     if (item.action == @selector(nextTab:) || item.action == @selector(previousTab:)) return g_tabs.count > 0;
     if (item.action == @selector(closeTab:)) item.title = [g_active isEqualToString:kHome] ? @"Close Window" : @"Close Tab";
     return YES;

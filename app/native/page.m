@@ -1,5 +1,5 @@
 // The web views: the canvas in a tab, and the hidden page that draws designs for pictures.
-#import "easel.h"
+#import "canvas.h"
 #import <QuartzCore/QuartzCore.h>
 #include <libproc.h>
 
@@ -36,6 +36,7 @@ static bool is_local(NSURL *url) {
 static bool is_web(NSURL *url) { return [@[ @"http", @"https", @"mailto" ] containsObject:url.scheme.lowercaseString ?: @""]; }
 
 @interface WKWebView (EaselPrivate)
+- (void)_doAfterNextPresentationUpdate:(void (^)(void))block;
 - (void)_setOverrideDeviceScaleFactor:(CGFloat)scale;
 - (void)_setWindowOcclusionDetectionEnabled:(BOOL)on;
 - (void)_killWebContentProcessAndResetState;
@@ -66,29 +67,38 @@ static void draw_at_full_speed(WKPreferences *preferences) {
 
 // A design must not swallow the app's own shortcuts, so the menu bar is asked first.
 @interface EaselWebView : WKWebView
+@property (nonatomic, weak) EaselSurface *surface;  // The canvas below, which gets what two fingers do.
+@property (nonatomic) BOOL scrolls;                 // But for a design in use that scrolls itself.
 @end
 
-// When the person last moved a page, by the clock that stops while the Mac sleeps.
+// When the person last moved the canvas, by the clock that stops while the Mac sleeps.
 static NSTimeInterval g_moved;
 
 @implementation EaselWebView
 - (void)scrollWheel:(NSEvent *)e {
-    g_moved = CACurrentMediaTime();
+    if (self.surface && (!self.scrolls || e.modifierFlags & NSEventModifierFlagCommand)) return [self.surface scrollWheel:e];
     [super scrollWheel:e];
 }
 - (void)magnifyWithEvent:(NSEvent *)e {
-    g_moved = CACurrentMediaTime();
+    if (self.surface) return [self.surface magnifyWithEvent:e];
     [super magnifyWithEvent:e];
 }
+- (void)smartMagnifyWithEvent:(NSEvent *)e {
+    if (self.surface) return [self.surface smartMagnifyWithEvent:e];
+    [super smartMagnifyWithEvent:e];
+}
 - (BOOL)performKeyEquivalent:(NSEvent *)e { return [NSApp.mainMenu performKeyEquivalent:e] || [super performKeyEquivalent:e]; }
+@end
+
+@interface EaselCanvas (Page)
+- (void)hear:(NSDictionary *)message;
 @end
 
 @interface EaselPage () <WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler>
 @property (nonatomic, readwrite) WKWebView *view;
 @property (nonatomic) NSURL *url;
 @property (nonatomic) BOOL loaded, dropped;
-@property (nonatomic) NSString *section;  // To go to once the page is there.
-@property (nonatomic) NSEdgeInsets under;
+@property (nonatomic, weak) EaselCanvas *canvas;  // For the page that lies over it.
 @property (nonatomic) NSString *covered;  // Says how much of the page lies under the sidebar and the toolbar.
 @property (nonatomic) NSTimeInterval wait;
 @property (nonatomic) CGFloat scale;  // What it paints at, when that is not the display's own.
@@ -120,7 +130,6 @@ static NSTimeInterval g_moved;
     _asking.tolerance = kAskEvery / 4;
     // The page's own backing would flash white before it paints.
     [_view setValue:@NO forKey:@"drawsBackground"];
-    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(screenChanged:) name:NSWindowDidChangeScreenNotification object:nil];
     return self;
 }
 
@@ -129,13 +138,8 @@ static NSTimeInterval g_moved;
     [self.view loadRequest:[NSURLRequest requestWithURL:self.url cachePolicy:NSURLRequestReloadIgnoringLocalCacheData timeoutInterval:60]];
 }
 
-- (void)screenChanged:(NSNotification *)n { if (n.object == self.view.window) [self cover:self.under]; }
-
 - (void)cover:(NSEdgeInsets)by {
-    self.under = by;
-    // The page moves in the display's own rhythm, which a browser does not tell.
-    NSInteger hertz = (self.view.window.screen ?: NSScreen.mainScreen).maximumFramesPerSecond;
-    NSString *js = [NSString stringWithFormat:@"for (const [k, v] of [['left', %.0f], ['top', %.0f]]) document.documentElement.style.setProperty('--covered-' + k, v + 'px'); window.easelHertz = %ld", by.left, by.top, (long)hertz];
+    NSString *js = [NSString stringWithFormat:@"for (const [k, v] of [['left', %.0f], ['top', %.0f]]) document.documentElement.style.setProperty('--covered-' + k, v + 'px'); window.easelPicturesOnly = %d", by.left, by.top, [NSUserDefaults.standardUserDefaults boolForKey:kPicturesOnly]];
     if ([js isEqualToString:self.covered]) return;
     self.covered = js;
     if (self.loaded) return [self.view evaluateJavaScript:js completionHandler:nil];
@@ -172,22 +176,15 @@ static NSTimeInterval g_moved;
     self.wait = 0;
     post(@"server up");
     if (self.covered) [view evaluateJavaScript:self.covered completionHandler:nil];
-    if (self.section) [self goToSection:self.section];
 }
 
 // Shows another project on the page that is there, which is quicker than a new page.
 - (void)show:(NSString *)ident path:(NSString *)path {
     self.url = [NSURL URLWithString:[g_base stringByAppendingString:path]];
-    self.section = nil;
     if (!self.loaded) return [self load];
     [self quiet];
     [self.view evaluateJavaScript:[NSString stringWithFormat:@"window.easelShow(%@)", js_string(ident)] completionHandler:nil];
     check_server();
-}
-
-- (void)goToSection:(NSString *)title {
-    self.section = self.loaded ? nil : title;
-    if (self.loaded) [self.view evaluateJavaScript:[NSString stringWithFormat:@"window.easelGo(%@)", js_string(title)] completionHandler:nil];
 }
 
 // Something was asked for: stay awake until a while after the last such time, then start over.
@@ -286,6 +283,7 @@ static NSTimeInterval g_moved;
     NSDictionary *m = message.body;
     if (![m isKindOfClass:NSDictionary.class]) return;
     if (self.hidden) [self draw:m since:CACurrentMediaTime()];
+    else [self.canvas hear:m];
 }
 
 - (void)draw:(NSDictionary *)m since:(NSTimeInterval)asked {
@@ -294,6 +292,7 @@ static NSTimeInterval g_moved;
     if ([m[@"type"] isEqual:@"restart"]) return [self startOver];
     NSTimeInterval now = CACurrentMediaTime();
     if (now - g_moved < kStill && now - asked < kLongestWait) return later(kStill / 3, ^{ [self draw:m since:asked]; });
+    if ([m[@"type"] isEqual:@"cover"]) cover(self.view, m);
     if ([m[@"type"] isEqual:@"snaps"]) snaps(self.view, m);
     if ([m[@"type"] isEqual:@"size"]) {
         // At 1 the page takes a quarter of the memory. Only pictures an agent looks at need 2.
@@ -306,8 +305,34 @@ static NSTimeInterval g_moved;
 
 // ---- the canvas
 
-@interface EaselCanvas ()
+NSString *const kPicturesOnly = @"picturesOnly";
+
+// Holds the page over the canvas, and lets the mouse through where the page has nothing.
+@interface EaselGlass : NSView
+@property (nonatomic, weak) EaselSurface *surface;
+@property (nonatomic) NSArray<NSValue *> *designs, *boxes;  // On the canvas, and on the page.
+@property (nonatomic) BOOL all;
+@end
+
+@implementation EaselGlass
+- (BOOL)isFlipped { return YES; }
+- (NSView *)hitTest:(NSPoint)point {
+    CGPoint p = [self convertPoint:point fromView:self.superview];
+    if (!NSPointInRect(p, self.bounds)) return nil;
+    bool ours = self.all;
+    for (NSValue *box in self.boxes) ours |= CGRectContainsPoint(box.rectValue, p);
+    Camera c = self.surface.camera;
+    CGPoint on = {(p.x - c.x) / c.zoom, (p.y - c.y) / c.zoom};
+    for (NSValue *design in self.designs) ours |= CGRectContainsPoint(design.rectValue, on);
+    return ours ? [super hitTest:point] : nil;
+}
+@end
+
+@interface EaselCanvas () <EaselSurfaceOwner>
 @property (nonatomic, copy) NSString *ident;
+@property (nonatomic) EaselSurface *surface;
+@property (nonatomic) EaselGlass *glass;
+@property (nonatomic) EaselPictures *pictures;
 @property (nonatomic) EaselPage *web;
 @property (nonatomic) NSView *message;
 @property (nonatomic) NSUInteger visits;
@@ -315,17 +340,45 @@ static NSTimeInterval g_moved;
 
 static __weak EaselCanvas *g_canvas;
 
-void go_to_section(NSString *title) { [g_canvas.web goToSection:title]; }
+void go_to_section(NSString *title) {
+    CGRect box = [g_canvas.surface.scene boxOf:title];
+    if (!CGRectIsNull(box)) [g_canvas.surface goTo:box];
+}
+
+static void fill(NSView *view, NSView *in) {
+    view.translatesAutoresizingMaskIntoConstraints = NO;
+    [in addSubview:view];
+    [NSLayoutConstraint activateConstraints:@[
+        [view.topAnchor constraintEqualToAnchor:in.topAnchor], [view.bottomAnchor constraintEqualToAnchor:in.bottomAnchor],
+        [view.leadingAnchor constraintEqualToAnchor:in.leadingAnchor],
+        // Under the sidebar and the toolbar, but only up to the section list.
+        [view.trailingAnchor constraintEqualToAnchor:in.safeAreaLayoutGuide.trailingAnchor],
+    ]];
+}
+
+static NSArray<NSValue *> *rects_of(NSArray *told) {
+    NSMutableArray *out = [NSMutableArray new];
+    for (NSArray *r in told) [out addObject:[NSValue valueWithRect:NSMakeRect([r[0] doubleValue], [r[1] doubleValue], [r[2] doubleValue], [r[3] doubleValue])]];
+    return out;
+}
 
 @implementation EaselCanvas
 
-- (NSView *)page { return self.web.view; }
+- (NSView *)page { return self.surface; }
 
 - (void)loadView {
     g_canvas = self;
     self.view = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 900, 700)];
     self.view.wantsLayer = YES;
     self.view.layer.backgroundColor = ground().CGColor;
+    self.surface = [[EaselSurface alloc] initWithFrame:self.view.bounds];
+    self.surface.owner = self;
+    fill(self.surface, self.view);
+    self.glass = [EaselGlass new];
+    self.glass.wantsLayer = YES;
+    self.glass.surface = self.surface;
+    fill(self.glass, self.view);
+    self.surface.glass = self.glass.layer;
     [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(serverChanged) name:kServerChanged object:nil];
     // What a page asked of a server that is gone never comes, so it starts over and waits for the new one.
     [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(serverGone) name:kServerGone object:nil];
@@ -335,24 +388,78 @@ void go_to_section(NSString *title) { [g_canvas.web goToSection:title]; }
     NSString *path = [@"/canvas/" stringByAppendingString:ident];
     if (self.web && [ident isEqualToString:self.ident]) return;
     self.ident = ident;
+    [self loadViewIfNeeded];
+    self.glass.designs = self.glass.boxes = @[];
+    self.glass.all = NO;
     if (self.web) return [self.web show:ident path:path];
     self.web = [[EaselPage alloc] initWithPath:path sleeps:YES];
-    NSView *page = self.web.view;
-    page.translatesAutoresizingMaskIntoConstraints = NO;
-    [self.view addSubview:page];
-    [NSLayoutConstraint activateConstraints:@[
-        [page.topAnchor constraintEqualToAnchor:self.view.topAnchor], [page.bottomAnchor constraintEqualToAnchor:self.view.bottomAnchor],
-        [page.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor],
-        // Under the sidebar and the toolbar, but only up to the section list.
-        [page.trailingAnchor constraintEqualToAnchor:self.view.safeAreaLayoutGuide.trailingAnchor],
-    ]];
+    self.web.canvas = self;
+    ((EaselWebView *)self.web.view).surface = self.surface;
+    fill(self.web.view, self.glass);
     [self viewDidLayout];
     [self.web load];
     [self serverChanged];
 }
 
+// ---- what the page says
+
+- (void)hear:(NSDictionary *)m {
+    NSString *type = m[@"type"];
+    if ([type isEqual:@"scene"]) {
+        NSString *project = m[@"project"];
+        if (![project isEqualToString:self.ident]) return;
+        if (!self.pictures || ![self.pictures.project isEqualToString:project]) {
+            __weak EaselSurface *surface = self.surface;
+            self.pictures = [[EaselPictures alloc] initWithFolder:[g_state stringByAppendingFormat:@"/shots/%@", project] changed:^{ [surface wake]; }];
+            self.pictures.project = project;
+        }
+        [self.surface show:[[EaselScene alloc] initWith:m pictures:self.pictures] pictures:self.pictures remembering:project];
+    } else if ([type isEqual:@"claim"]) {
+        self.glass.designs = rects_of(m[@"designs"]);
+        self.glass.boxes = rects_of(m[@"boxes"]);
+        self.glass.all = [m[@"all"] boolValue];
+    } else if ([type isEqual:@"scrolls"]) ((EaselWebView *)self.web.view).scrolls = [m[@"on"] boolValue];
+}
+
+// ---- what the person did
+
+- (void)rested:(Camera)c {
+    WKWebView *page = self.web.view;
+    if (!self.web.loaded) return;
+    NSString *js = [NSString stringWithFormat:@"window.easelRested?.({ x: %.4f, y: %.4f, zoom: %.8f })", c.x, c.y, c.zoom];
+    __weak EaselSurface *surface = self.surface;
+    [page evaluateJavaScript:js completionHandler:^(id r, NSError *e) {
+        // The page is slid back in the very moment it shows itself in the new place.
+        [page _doAfterNextPresentationUpdate:^{ [surface pageIsAt:c]; }];
+    }];
+}
+
+- (void)moved { g_moved = CACurrentMediaTime(); }
+
+- (void)picked:(NSString *)name {
+    [self.web.view evaluateJavaScript:[NSString stringWithFormat:@"window.easelPicked?.(%@)", name ? js_string(name) : @"null"] completionHandler:nil];
+}
+
+- (void)measured:(Smoothness)how {
+    note([NSString stringWithFormat:@"%@ on %@: %.0f pictures a second on screen, slowest %.0f ms, %d of %d late. At most %.1f ms until the next was asked for, %.1f ms to make it, %.1f ms on the chip",
+        self.ident, self.view.window.screen.localizedName, how.fps, how.worst, how.late, how.frames, how.asked, how.made, how.chip]);
+}
+
+- (void)zoomBy:(double)factor { [self.surface zoomBy:factor]; }
+- (void)showAll { if (self.surface.scene) [self.surface goTo:self.surface.scene->bounds]; }
+- (void)showChosen {
+    EaselScene *scene = self.surface.scene;
+    EaselDesign *chosen = [scene designNamed:scene ? scene->focused : nil];
+    if (chosen) [self.surface goTo:chosen->rect];
+}
+- (void)picturesOnly {
+    [self viewDidLayout];
+    [self.web.view evaluateJavaScript:@"window.easelModeChanged?.()" completionHandler:nil];
+}
+
 - (void)viewDidLayout {
     [super viewDidLayout];
+    self.surface.covered = self.view.safeAreaInsets;
     [self.web cover:self.view.safeAreaInsets];
 }
 
@@ -369,12 +476,15 @@ void go_to_section(NSString *title) { [g_canvas.web goToSection:title]; }
         if (now != self.visits) return;
         [self.web drop];
         self.web = nil;
+        self.pictures = nil;
+        [self.surface show:nil pictures:nil remembering:@""];
     });
 }
 
 - (void)drawCovered:(BOOL)on {
-    if (![self.page respondsToSelector:@selector(_setWindowOcclusionDetectionEnabled:)]) return;
-    [self.web.view _setWindowOcclusionDetectionEnabled:!on];
+    WKWebView *page = self.web.view;
+    if (![page respondsToSelector:@selector(_setWindowOcclusionDetectionEnabled:)]) return;
+    [page _setWindowOcclusionDetectionEnabled:!on];
     // WebKit looks again only when it hears this.
     [NSNotificationCenter.defaultCenter postNotificationName:NSWindowDidChangeOcclusionStateNotification object:self.view.window];
 }
@@ -384,7 +494,7 @@ void go_to_section(NSString *title) { [g_canvas.web goToSection:title]; }
 - (void)serverChanged {
     [self.message removeFromSuperview];
     self.message = nil;
-    self.web.view.hidden = g_server_problem.length > 0;
+    self.glass.hidden = self.surface.hidden = g_server_problem.length > 0;
     if (!g_server_problem.length || !self.viewLoaded) return;
     self.message = message_view(@"exclamationmark.triangle", @"Easel’s server did not start", g_server_problem, nil);
     [self.view addSubview:self.message];

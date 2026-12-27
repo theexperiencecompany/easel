@@ -79,7 +79,11 @@ async function film() {
   const known = still ? painted(video) : once(video, "loadedmetadata");
   // With a time to start at, WebKit fetches the part around it and no more, however long the film is.
   // Until it plays it goes on showing the picture the canvas showed. Without one, a moment after the start, or WebKit shows nothing.
-  if (!still && poster) video.poster = poster;
+  if (!still && poster) {
+    video.poster = poster;
+    // The poster goes the moment it plays, which can be seconds before the first picture has come.
+    video.style.background = `url("${poster}") center / contain no-repeat`;
+  }
   video.src = !still && poster ? src : `${src}#t=0.001`;
   if (!still) document.body.append(video);
   await known;

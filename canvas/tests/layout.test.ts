@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { type Canvas, type Frame, layout, zoomAt } from "../src/layout.ts";
-import { levelFor } from "../src/pictures.ts";
+import { type Canvas, type Frame, layout } from "../src/layout.ts";
 
 /** Repeatable random numbers, so a failure can be run again. */
 function random(seed: number) {
@@ -90,16 +89,4 @@ test("arrows never run through a screen", () => {
       }
     }
   }
-});
-
-test("zooming keeps the point under the pointer still", () => {
-  const before = { x: -300, y: 120, zoom: 0.7 };
-  const at = { x: 412, y: 88 };
-  const after = zoomAt(before, at, 1.6);
-  assert.ok(Math.abs((at.x - before.x) / before.zoom - (at.x - after.x) / after.zoom) < 1e-9);
-  assert.ok(Math.abs((at.y - before.y) / before.zoom - (at.y - after.y) / after.zoom) < 1e-9);
-});
-
-test("the picture size follows the zoom", () => {
-  assert.deepEqual([0.1, 0.3, 0.6, 1.2, 2].map(levelFor), [0, 1, 2, 3, 4]);
 });
