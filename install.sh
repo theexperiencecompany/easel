@@ -48,7 +48,8 @@ for pid in $(lsof -tiTCP:"$port" -sTCP:LISTEN 2>/dev/null || true); do
     case "$(ps -o command= -p "$pid")" in
         */build/easel\ serve)
             kill "$pid"
-            while kill -0 "$pid" 2>/dev/null; do sleep 0.05; done
+            # One that ended stays listed until whoever started it asks, and an agent that waits never does.
+            while case "$(ps -o stat= -p "$pid")" in ""|Z*) false ;; esac; do sleep 0.05; done
             EASEL_DIR="$state" EASEL_PORT="$port" nohup "$here/build/easel" serve >> "$state/server.log" 2>&1 < /dev/null &
             ;;
     esac
