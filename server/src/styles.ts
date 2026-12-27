@@ -1,6 +1,6 @@
 import { type ChildProcess, fork } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, statSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { Scanner } from "@tailwindcss/oxide";
@@ -36,6 +36,11 @@ export class Styles {
   /** The compiled CSS of a stylesheet. */
   async css(file: string): Promise<string> {
     return readFile((await this.#sheet(file)).output, "utf8");
+  }
+
+  /** When the compiled CSS was last written. */
+  async stamp(file: string): Promise<number> {
+    return statSync((await this.#sheet(file)).output).mtimeMs;
   }
 
   async version(file: string): Promise<number> {

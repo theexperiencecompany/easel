@@ -17,6 +17,8 @@ const KEEP_MS: u64 = 500
 const TOGETHER: u64 = 16
 /// One job is drawn while the next one loads.
 const AT_ONCE: u64 = 2
+/// Designs are mostly waited for, each in a page of its own, so more of them load side by side.
+const DESIGNS_AT_ONCE: u64 = 8
 /// How far ahead to look for components that can share a page.
 const AHEAD: u64 = 96
 /// The gallery's name in addresses. No frame can have it: frame names are lower case.
@@ -123,6 +125,11 @@ fn Pictures.busy(q: Pictures) -> u64 {
     n
 }
 
+fn Pictures.at_once(q: Pictures) -> u64 {
+    for job in q.jobs { if !job.done && job.wanted[0].settings.component.is_some() { return AT_ONCE } }
+    DESIGNS_AT_ONCE
+}
+
 /// Whether everything asked for is done.
 fn Pictures.is_idle(q: Pictures) -> bool { q.jobs.is_empty() && q.asked.is_empty() && q.seen.is_empty() }
 
@@ -155,7 +162,7 @@ fn Server.start_pictures(mut s: Server) needs { std.sys.Fs, std.sys.Clock, std.s
         // The newest left. An older one may still be there.
         for i in 0..s.net.list.len() { if s.net.list[i].role is .Page && s.net.list[i].topic == RENDERER { s.pictures.page = s.net.token(i) } }
     }
-    while !s.pictures.leaving && !s.pictures.off && s.pictures.busy() < AT_ONCE && s.net.find(s.pictures.page).is_some() {
+    while !s.pictures.leaving && !s.pictures.off && s.pictures.busy() < s.pictures.at_once() && s.net.find(s.pictures.page).is_some() {
         let asked: Vec<Wanted> = [w.clone() for w in s.pictures.asked if !s.pictures.is_running(w.id, w.frame)]
         let suspect = asked.find_index({ w => s.pictures.suspects.contains("${w.id}/${w.frame}") })
         let wanted: Vec<Wanted> = if suspect is .Some(k) { [asked[k].clone()] } else { together(asked, TOGETHER) }

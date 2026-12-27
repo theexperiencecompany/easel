@@ -99,7 +99,7 @@ export class Compiler {
   async remember(): Promise<Memory> {
     return {
       // A save that was not taken in yet is taken in again.
-      at: Date.now() - 1000, packages: this.#packages, changedAt: this.changedAt, sheets: await this.styles.remember(),
+      at: Date.now() - 1000, packages: this.packages, changedAt: this.changedAt, sheets: await this.styles.remember(),
       modules: [...this.#modules].map(([file, { version, boundary, imports, needs }]) => [file, version, boundary, [...imports], needs]),
     };
   }
@@ -107,7 +107,7 @@ export class Compiler {
   /** Goes on where an earlier run stopped, so its open pages can be patched and need not start again. False when they must. */
   restore({ packages, changedAt, modules, sheets }: Memory): boolean {
     // Two builds of React in one page break it.
-    if (packages !== this.#packages) return false;
+    if (packages !== this.packages) return false;
     this.changedAt = changedAt;
     for (const [file, version, boundary, imports, needs] of modules) Object.assign(this.#module(file), { version, boundary, imports: new Set(imports), needs });
     for (const [file, , , imports] of modules) for (const imported of imports) this.#module(imported).importers.add(file);
@@ -122,8 +122,14 @@ export class Compiler {
     if (saved.length > 0) await this.#saved(saved);
   }
 
+  /** Changes whenever the text of this file, or the CSS made from it, does. It means the same in the next run. */
+  async stamp(file: string): Promise<string> {
+    const at = statSync(file, { throwIfNoEntry: false })?.mtimeMs ?? 0;
+    return file.endsWith(".css") ? `${at}-${await this.styles.stamp(file)}` : `${at}`;
+  }
+
   /** Changes when the packages are built anew. */
-  get #packages(): string {
+  get packages(): string {
     return this.#libraries.build;
   }
 

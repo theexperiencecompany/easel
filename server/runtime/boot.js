@@ -1,6 +1,8 @@
 // Runs in every design before its code. Plain script, so nothing of the design can run first.
 (() => {
   const LONGEST_MS = 4000;
+  /** The most that one look at the page counts for. */
+  const LOOK_MS = 24;
   const tell = (message) => parent.postMessage({ easel: true, frame: __EASEL__.frame, ...message }, location.origin);
 
   // Frames share an origin. Each gets its own storage, so one design's saved state never leaks into another.
@@ -65,6 +67,8 @@
     failed = text !== "";
     document.getElementById("easel-error")?.remove();
     if (!failed) return tell({ type: "ready" });
+    // The code of a bundle says less about what went wrong, and not where. Module by module is slow, but only for the few that fail.
+    if (broken && __EASEL__.bundled) return location.replace(`${location.href}&alone`);
     const box = document.createElement("pre");
     box.id = "easel-error";
     box.style.cssText = "position:fixed;inset:0;z-index:2147483647;margin:0;padding:24px;overflow:auto;background:#2a1214;color:#ffd9d9;font:13px/1.5 ui-monospace,monospace;white-space:pre-wrap;overflow-wrap:anywhere";
@@ -126,7 +130,8 @@
     };
     socket.onclose = () => setTimeout(listen, 1000);
   };
-  listen();
+  // The page of a bundle is gone in a second, and nothing in it can be replaced.
+  if (!__EASEL__.bundled) listen();
 
   __EASEL__.rest = async (quiet, patience, longest) => {
     let changedAt = performance.now();
@@ -136,12 +141,19 @@
     const loads = new PerformanceObserver(changed);
     loads.observe({ type: "resource" });
     const start = performance.now();
+    // Pages share one thread. Time another one held it is no time in which this one could have changed.
+    let calm = 0;
+    let looked = start;
+    let last = changedAt;
     // Some designs never stop moving. They get `patience`, and only what is still loading gets longer.
     const loading = () => calls > 0 || document.fonts.status !== "loaded" || [...document.images].some((image) => !image.complete && image.loading !== "lazy");
-    while (performance.now() - start < (loading() ? longest : patience) && (performance.now() - changedAt < quiet || loading())) {
+    while (performance.now() - start < (loading() ? longest : patience) && (calm < quiet || loading())) {
       await new Promise((resolve) => setTimeout(resolve, 16));
+      calm = changedAt === last ? calm + Math.min(performance.now() - looked, LOOK_MS) : 0;
+      last = changedAt;
+      looked = performance.now();
       // A picture shows where an entrance animation ends, not where it was.
-      if (performance.now() - changedAt > quiet / 2) for (const animation of document.getAnimations()) if (Number.isFinite(animation.effect?.getComputedTiming().endTime)) animation.finish();
+      if (calm > quiet / 2) for (const animation of document.getAnimations()) if (Number.isFinite(animation.effect?.getComputedTiming().endTime)) animation.finish();
     }
     page.disconnect();
     loads.disconnect();

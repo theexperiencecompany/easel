@@ -1,4 +1,3 @@
-import { builtinModules } from "node:module";
 import { createReadStream, existsSync, mkdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from "node:fs";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import path from "node:path";
@@ -7,6 +6,7 @@ import { pipeline } from "node:stream/promises";
 import type { ReadableStream as WebStream } from "node:stream/web";
 import { setFlagsFromString } from "node:v8";
 import { runInNewContext } from "node:vm";
+import { Bundles } from "./bundles.ts";
 import { makeCatalog } from "./catalog.ts";
 import type { Memory } from "./compiler.ts";
 import { Libraries } from "./libraries.ts";
@@ -14,7 +14,7 @@ import { HOME, ORIGIN, STATE } from "./paths.ts";
 import { type ComponentSource, getProject, type Project, pictureFile, readCanvas, sourceFile, UserError } from "./projects.ts";
 import { sampleAnswer } from "./sample.ts";
 import { type Compiled, originalSource } from "./source.ts";
-import { frameEntry, framePage, GALLERY, galleryItems, type Workspace, Workspaces } from "./workspace.ts";
+import { compilerFor, frameEntry, framePage, GALLERY, galleryItems, missingCode, type Workspace, Workspaces } from "./workspace.ts";
 
 /**
  * The half of Easel that compiles. `easel serve` starts it on a socket of its own when a page needs code,
@@ -26,6 +26,7 @@ setFlagsFromString("--max-semi-space-size=4");
 setFlagsFromString("--expose-gc");
 const collectGarbage = runInNewContext("gc") as () => void;
 
+const FOREVER = "max-age=31536000, immutable";
 const QUIET_MS = 3000;
 /** Names this run. Pages know which one made them. */
 const RUN = Number(process.env.EASEL_COMPILE_RUN ?? 0);
@@ -97,7 +98,7 @@ async function handle(req: IncomingMessage, res: ServerResponse) {
       if (typeof root === "string") await open(root);
       return code(req, res, url, id);
     }
-    case "frame": return frame(res, getProject(id), rest[0] ?? "", url.searchParams.get("theme") === "light" ? "light" : "dark", url.searchParams.has("still"));
+    case "frame": return frame(res, getProject(id), rest[0] ?? "", url.searchParams.get("theme") === "light" ? "light" : "dark", url.searchParams.has("still"), url.searchParams.has("alone"));
     case "data": return data(req, res, getProject(id), url);
     case "api": return api(req, res, getProject(rest[0] ?? ""), rest.slice(1));
     case "internal": return internal(req, res, id);
@@ -142,14 +143,14 @@ async function internal(req: IncomingMessage, res: ServerResponse, action: strin
   }
   if (action === "parts") {
     const { frames } = readCanvas(project);
-    return json(res, 200, { parts: Object.fromEntries((asked.frames ?? []).map((name) => [name, (frames[name]?.component ? workspace.still : workspace.compiler).parts(sourceFile(project, name, frames[name]))])) });
+    return json(res, 200, { parts: Object.fromEntries((asked.frames ?? []).map((name) => [name, workspace.bundles.parts(project, name) ?? compilerFor(workspace, frames[name]?.component ? GALLERY : name).parts(sourceFile(project, name, frames[name]))])) });
   }
   throw new UserError(404, "Not found");
 }
 
-async function frame(res: ServerResponse, project: Project, name: string, theme: string, still: boolean) {
+async function frame(res: ServerResponse, project: Project, name: string, theme: string, still: boolean, alone: boolean) {
   if (name !== GALLERY && !existsSync(sourceFile(project, name, readCanvas(project).frames[name]))) throw new UserError(404, `No design ${name}.tsx in ${project.dir}`);
-  send(res, 200, { "content-type": "text/html", "cache-control": "no-store" }, await framePage(await open(project.root), project, name, theme, still));
+  send(res, 200, { "content-type": "text/html", "cache-control": "no-store" }, await framePage(await open(project.root), project, name, theme, still, alone));
 }
 
 /** Everything a design's page loads: `f` is a file as code, `a` a file as it is, `lib` a package, `public` the app's public folder. */
@@ -171,18 +172,18 @@ async function code(req: IncomingMessage, res: ServerResponse, url: URL, key: st
     case "lib": {
       const library = await Libraries.read(compiler.base, compiler.standIns, name.slice(1));
       if (library === null) throw new UserError(404, `No library ${name}`);
-      return script(res, library, { "cache-control": "max-age=31536000, immutable" });
+      return script(res, library, { "cache-control": FOREVER });
     }
     case "entry": {
       const [, id = "", frame = ""] = name.match(/^\/([^/]+)\/([^/]+)\.js$/) ?? [];
-      return script(res, await frameEntry(workspace, getProject(id), frame), { "cache-control": "no-store" });
+      return script(res, await frameEntry(workspace, compiler, getProject(id), frame), { "cache-control": "no-store" });
     }
-    case "none": {
-      const [from = "", names = ""] = rest.slice(1).split("/");
-      const target = decodeURIComponent(from);
-      const why = target.startsWith("next/") || builtinModules.includes(target.replace(/^node:/, "")) ? "only works on the server" : "is not in this worktree";
-      const fail = (name: string) => `() => { throw new Error(${JSON.stringify(`${name} from ${target} ${why}`)}); }`;
-      return script(res, names.split(",").filter(Boolean).map((name) => (name === "default" ? `export default ${fail(name)};` : `export const ${name} = ${fail(name)};`)).join("\n"), { "cache-control": "no-cache" });
+    case "none": return script(res, missingCode(rest), { "cache-control": "no-cache" });
+    case "still": {
+      const [, id = "", built = ""] = name.match(/^\/([^/]+)\/([^/]+\.js)$/) ?? [];
+      const known = path.join(Bundles.folder(getProject(id)), built);
+      if (!existsSync(known)) throw new UserError(404, `No file ${built}`);
+      return script(res, readFileSync(known, "utf8"), { "cache-control": FOREVER });
     }
     case "a": return file(res, allowed(workspace, name));
     case "public": return file(res, path.join(workspace.app, "public", path.normalize(name)));

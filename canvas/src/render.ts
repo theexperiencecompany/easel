@@ -34,7 +34,9 @@ export function startRenderer(root: HTMLElement) {
   listen("renderer", (message) => {
     const job = message as Job;
     // The next job arrives while one is being drawn. Loading its files meanwhile uses time that would go to waiting.
+    // Loading a design is mostly waiting, so the next ones load while one is drawn.
     if (job.items) pages.preload(job.url, job.needs);
+    else pages.begin(job);
     waiting++;
     last = last.then(() => run(job));
   });
@@ -100,22 +102,26 @@ async function drawTogether(pages: Pages, { job, url, width, height, png, needs 
   return results;
 }
 
-async function drawAlone(pages: Pages, { job, url, width, height, path, png }: Job): Promise<Results[string]> {
-  const scale = png ? 2 : 1;
-  const frame = pages.fresh(url);
-  const answered = answer(frame, "ready");
-  await size(frame, width, height ?? FIRST_HEIGHT, scale);
-  const { error, height: content } = await answered;
-  if (error === null) {
+async function drawAlone(pages: Pages, job: Job): Promise<Results[string]> {
+  const { width, height, path, png } = job;
+  const started = performance.now();
+  const { frame, answered } = pages.begin(job);
+  try {
+    const { error, height: content } = await answered;
+    if (error !== null) return { error };
+    const loaded = performance.now();
     const full = height ?? Math.min(MAX_HEIGHT, Math.max(1, content));
-    await size(frame, width, full, scale);
-    await onScreen();
-    const failed = await snapPieces(job, width, full, [{ y: 0, height: full, path }], png);
     pages.clear();
+    pages.show(frame);
+    await size(frame, width, full, png ? 2 : 1);
+    await onScreen();
+    const drawn = performance.now();
+    const failed = await snapPieces(job.job, width, full, [{ y: 0, height: full, path }], png);
+    log(`${job.frame}: waited ${Math.round(loaded - started)}, drew ${Math.round(drawn - loaded)}, saved ${Math.round(performance.now() - drawn)} ms`);
     return failed ? { error: failed } : { height: full };
+  } finally {
+    pages.end(job);
   }
-  pages.clear();
-  return { error };
 }
 
 const DRAWN_MS = 60;
@@ -156,6 +162,8 @@ class PageReloaded extends Error {}
 class Pages {
   readonly #root: HTMLElement;
   #gallery: { url: string; frame: HTMLIFrameElement; uses: number } | null = null;
+  /** Designs that load, or are drawn, by job. */
+  readonly #designs = new Map<string, { frame: HTMLIFrameElement; answered: ReturnType<typeof answer> }>();
 
   #onReload: ((error: Error) => void) | null = null;
 
@@ -179,6 +187,7 @@ class Pages {
     const known = this.#gallery;
     if (known?.url === url && known.uses < GALLERY_USES) {
       known.uses += uses;
+      this.show(known.frame);
       return known.frame;
     }
     const frame = this.fresh(url);
@@ -194,19 +203,46 @@ class Pages {
     gallery.preload(needs);
   }
 
+  /** Starts loading a design under what is drawn now, unless it does already. */
+  begin(job: Job): { frame: HTMLIFrameElement; answered: ReturnType<typeof answer> } {
+    const known = this.#designs.get(job.job);
+    if (known) return known;
+    const frame = document.createElement("iframe");
+    // At the same place as all others, so it is in view for whatever waits to be seen.
+    frame.style.cssText = `position:absolute;top:0;left:0;border:0;opacity:0;width:${job.width}px;height:${job.height ?? FIRST_HEIGHT}px`;
+    frame.src = job.url;
+    const design = { frame, answered: answer(frame, "ready") };
+    this.#designs.set(job.job, design);
+    this.#root.append(frame);
+    return design;
+  }
+
+  /** Has only this page on screen. */
+  show(frame: HTMLIFrameElement) {
+    for (const each of this.#root.children) (each as HTMLElement).style.opacity = each === frame ? "1" : "0";
+  }
+
+  end({ job }: Job) {
+    this.#designs.get(job)?.frame.remove();
+    this.#designs.delete(job);
+  }
+
   fresh(url: string): HTMLIFrameElement {
     const frame = document.createElement("iframe");
     frame.style.cssText = `display:block;border:0;width:480px;height:${VIEW_HEIGHT}px`;
     frame.src = url;
     let loads = 0;
     frame.onload = () => { if (++loads > 1) this.#onReload?.(new PageReloaded()); };
-    this.#root.replaceChildren(frame);
-    this.#gallery = null;
+    this.clear();
+    this.#root.append(frame);
+    this.show(frame);
     return frame;
   }
 
   clear() {
-    this.#root.replaceChildren();
+    this.#gallery?.frame.remove();
     this.#gallery = null;
+    // What is left loads for a job of its own.
+    for (const each of [...this.#root.children]) if (![...this.#designs.values()].some(({ frame }) => frame === each)) each.remove();
   }
 }

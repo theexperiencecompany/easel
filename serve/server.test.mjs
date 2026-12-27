@@ -37,6 +37,8 @@ const open = new Set();
 const put = (file, text) => { mkdirSync(dirname(file), { recursive: true }); writeFileSync(`${file}.new`, text); renameSync(`${file}.new`, file); };
 const component = (name, seed = 0) => ({ width: 300, height: null, theme: "dark", component: { file: `apps/web/src/${name}.tsx`, export: name, seed, props: {} } });
 const frames = { design: { width: 480, height: null, theme: "dark" }, tall: { width: 480, height: 900, theme: "light" }, ...Object.fromEntries(Array.from({ length: 20 }, (_, i) => [`card-${i}`, component("Card", i)])), other: component("Other") };
+const DESIGN = 'import { Card } from "@/Card";\nexport default function Design() { return <Card title="Hi" />; }\n';
+const TALL = "export default function Tall() { return <p>Tall</p>; }\n";
 const canvasFile = join(dir, "canvas.json");
 const writeCanvas = (more = {}) => put(canvasFile, `${JSON.stringify({ title: "P", api: "sample", sections: [{ title: "All", columns: Object.keys(frames).map((f) => [f]) }], frames, extra: { kept: [1, 2] }, ...more }, null, 2)}\n`);
 
@@ -122,8 +124,8 @@ before(async () => {
   put(join(root, "apps/web/src/label.ts"), 'export const label = "one";\n');
   put(join(root, "apps/web/src/Card.tsx"), 'import { label } from "./label";\nexport function Card({ title }: { title: string }) { return <b>{title}{label}</b>; }\n');
   put(join(root, "apps/web/src/Other.tsx"), "export function Other({ n }: { n: number }) { return <i>{n}</i>; }\n");
-  put(join(dir, "design.tsx"), 'import { Card } from "@/Card";\nexport default function Design() { return <Card title="Hi" />; }\n');
-  put(join(dir, "tall.tsx"), "export default function Tall() { return <p>Tall</p>; }\n");
+  put(join(dir, "design.tsx"), DESIGN);
+  put(join(dir, "tall.tsx"), TALL);
   writeCanvas();
   port = await new Promise((done) => { const s = createServer().listen(0, "127.0.0.1", () => { const { port } = s.address(); s.close(() => done(port)); }); });
   await start();
@@ -335,6 +337,54 @@ test("code made before the packages were built anew is not used again: its React
   assert.equal(await raw(file("first"), { "if-none-match": before.headers.get("etag") }), 200);
   const again = await ask(url(file("first")));
   assert.equal(build(again), build(other));
+});
+
+/** What every design's page needs of the app, as small as it can be. */
+function app() {
+  const wrap = (name) => `export const ${name} = ({ children }) => children;\n`;
+  const packages = { "@openuidev/react-ui": ["ThemeProvider", wrap("ThemeProvider")], "@tanstack/react-query": [".", wrap("QueryClientProvider")], motion: ["react", `${wrap("LazyMotion")}export const domMax = {}; export const MotionGlobalConfig = {};\n`], "next-intl": [".", wrap("NextIntlClientProvider")] };
+  for (const [name, [part, code]] of Object.entries(packages)) {
+    put(join(root, `apps/web/node_modules/${name}/package.json`), JSON.stringify({ name, version: "1.0.0", type: "module", exports: { [part === "." ? "." : `./${part}`]: "./index.js" } }));
+    put(join(root, `apps/web/node_modules/${name}/index.js`), code);
+  }
+  const files = { "app/fonts.ts": 'export const defaultFont = { className: "" }; export const getAllFontVariables = () => "";', "config/openui/theme.ts": "export const gaiaOpenUITheme = {};", "layouts/HeroUIProvider.tsx": wrap("HeroUIProvider"), "lib/queryClient.ts": "export const getQueryClient = () => ({});", "app/styles/base.css": "p { color: red; }", "app/styles/app.css": "b { color: red; }" };
+  for (const [name, code] of Object.entries(files)) put(join(root, "apps/web/src", name), code);
+}
+
+test("a picture's page is one file and what it shares, made anew after a save, and one broken design leaves the others alone", async () => {
+  const page = async (name) => /<script type="module" src="([^"]+)"/.exec((await ask(url(`/frame/${id}/${name}?theme=dark&still`))).body)[1];
+  /** Everything the page loads, as text. */
+  const all = async (start, seen = new Set()) => {
+    if (seen.has(start)) return "";
+    seen.add(start);
+    const { status, body, headers } = await ask(url(start));
+    assert.equal(status, 200, `${start} ${JSON.stringify(body)}`);
+    assert.match(headers.get("cache-control"), /immutable/);
+    let text = String(body);
+    for (const [, next] of text.matchAll(/(?:from|import)\s*"\.\/([^"]+)"/g)) text += await all(new URL(next, `http://x${start}`).pathname, seen);
+    return text;
+  };
+  app();
+  put(join(root, "apps/web/src/words.ts"), 'export const words = "before-the-save";\n');
+  put(join(dir, "design.tsx"), 'import { words } from "../../apps/web/src/words";\nexport default function Design() { return <p>{words}</p>; }\n');
+  const first = await page("design");
+  assert.match(first, new RegExp(`^/w/${key}-still/still/${id}/design-`));
+  assert.match(await all(first), /before-the-save/);
+  assert.equal(await page("design"), first, "nothing was saved, so nothing is built");
+  put(join(root, "apps/web/src/words.ts"), 'export const words = "after-the-save";\n');
+  const text = await all(await page("design"));
+  assert.match(text, /after-the-save/);
+  assert.doesNotMatch(text, /before-the-save/);
+  // What does not load says why only when it is loaded by itself.
+  for (const broken of ["export default function (", 'import { nothing } from "../../apps/web/src/words";\nexport default () => nothing;']) {
+    put(join(dir, "tall.tsx"), broken);
+    assert.match(await page("tall"), /\/entry\//);
+    assert.match(await page("design"), /\/still\//);
+  }
+  put(join(dir, "tall.tsx"), TALL);
+  assert.match(await page("tall"), /\/still\//);
+  put(join(dir, "design.tsx"), DESIGN);
+  assert.equal(await raw(`/w/${key}-still/still/${id}/..%2findex.json`), 404);
 });
 
 test("many requests on one connection, some passed on and some not, stay in order", async () => {
@@ -786,11 +836,12 @@ test("a save reaches an open page as an address to load again, and old pictures 
 
 test("a rest loses nothing: a page made before it is patched after it, and the next one too", async () => {
   const app = await renderer();
-  await post(api("/shot"), {});
-  const canvas = await page(id);
+  // As its page does, so it is known what the design is made of.
   await ask(url(`/frame/${id}/design?theme=dark`));
   await ask(url(`/w/${key}/f${dir}/design.tsx`));
   await ask(url(`/w/${key}/f${root}/apps/web/src/Card.tsx`));
+  await post(api("/shot"), {});
+  const canvas = await page(id);
   const old = await page(`code-${key}`);
   const gallery = await page(`code-${key}-still`);
   await sleep(REST_MS + 800);
