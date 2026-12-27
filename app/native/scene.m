@@ -306,17 +306,17 @@ static bool touches(CGRect r, CGSize view) { return r.origin.x < view.width && r
         if (piece ? !d->made : at.size.width > 6 * scale) add(&_above, RING(r, kRadius, scale, kEdge));
         const bool chosen = scene->focused && [d->name isEqualToString:scene->focused];
         if (chosen) add(&_above, RING(CGRectInset(r, -kRingRoom / view.zoom, -kRingRoom / view.zoom), kRadius + kRingRoom / view.zoom, 2 * scale, kAccent));
+        double room = at.size.width;
         if (d->mark >= 0) {
-            // On the corner, as big at any zoom, so what was said where can be seen from far away.
+            // Above the corner, where a design in use cannot cover it. As big at any zoom, so what was said where can be seen from far away.
             static const simd_float4 kMarks[] = {{0.647f, 0.647f, 0.69f, 1}, {0.039f, 0.518f, 1, 1}, {0.941f, 0.627f, 0.294f, 1}};
-            const double r = MIN(kMark * scale, MAX(2.5 * scale, at.size.width / 5)), x = at.origin.x + at.size.width, y = at.origin.y;
-            const MTLClearColor g = self.ground;
-            add(&_above, (Shape){{x - r * 1.5, y - r * 1.5, r * 3, r * 3}, {0}, {g.red, g.green, g.blue, 1}, {kFill, r * 1.5, 0, 0}});
-            add(&_above, (Shape){{x - r, y - r, r * 2, r * 2}, {0}, kMarks[MIN(d->mark, 2)], {kFill, r, 0, 0}});
+            const double r = MIN(kMark * scale, MAX(2.5 * scale, at.size.width / 5));
+            add(&_above, (Shape){{at.origin.x + at.size.width - r * 2, at.origin.y - (kRingRoom + 2) * scale - r * 2, r * 2, r * 2}, {0}, kMarks[MIN(d->mark, 2)], {kFill, r, 0, 0}});
+            room -= r * 3;
         }
         const double label = scene->labels ? size_of(kLabelFont, view.zoom * d->unit) * scale : 0;
         if (!label) continue;
-        [self line:d->label then:d->note x:at.origin.x y:at.origin.y - label * 0.7 room:at.size.width size:label scale:scale weight:400 color:chosen ? kAccent : kQuiet more:kWarning];
+        [self line:d->label then:d->note x:at.origin.x y:at.origin.y - label * 0.7 room:room size:label scale:scale weight:400 color:chosen ? kAccent : kQuiet more:kWarning];
         if (d->problem && !piece) [self line:d->problem then:nil x:at.origin.x + 12 * z y:at.origin.y + label * 2 room:at.size.width - 24 * z size:label scale:scale weight:400 color:kWarning more:kWarning];
     }
     if (scene->labels) [self titlesOf:scene camera:c zoom:view.zoom size:size scale:scale];

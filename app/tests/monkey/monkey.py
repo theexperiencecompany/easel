@@ -238,8 +238,8 @@ class Person:
         name = rnd.choice(['plain', 'grabs', 'heavy', 'ticks']); s = self.spot(name)
         if s:
             send(f'over {s[0]:.0f} {s[1]:.0f}'); send(f'over {s[0]+2:.0f} {s[1]:.0f}'); until(f"document.getElementById('frame-{name}')?.className?.includes('drawn')??false", 6); time.sleep(.15)
-            send(f'click {s[0]+2:.0f} {s[1]:.0f}'); v, _ = until("!!document.querySelector('agentation-toolbar').shadowRoot.querySelector('[data-annotation-popup] textarea')", 2)
-            if not v: bad(f'pointing at {name}: no popup')
+            js(HEARD % name); send(f'click {s[0]+2:.0f} {s[1]:.0f}'); v, _ = until("!!document.querySelector('agentation-toolbar').shadowRoot.querySelector('[data-annotation-popup] textarea')", 2)
+            if not v: bad(f'pointing at {name}: no popup {js("[window.__c,document.getElementById(\'frame-%s\')?.className,document.getElementById(\'frame-%s\')?.style.pointerEvents]" % (name, name))} {dump()}')
             else:
                 time.sleep(.2); self.serial += 1; word = f'p{self.serial}'; old = js("document.querySelector('agentation-toolbar').shadowRoot.querySelector('[data-annotation-popup] textarea').value"); send('type ' + word)
                 v, _ = until(f"document.querySelector('agentation-toolbar').shadowRoot.querySelector('[data-annotation-popup] textarea')?.value.toLowerCase()==={json.dumps((old + word).lower())}", 3)
