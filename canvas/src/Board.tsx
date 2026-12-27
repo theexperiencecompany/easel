@@ -1,13 +1,16 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { flushSync } from "react-dom";
 import { CommentBox } from "./CommentBox.tsx";
+import { Compare } from "./Compare.tsx";
 import { FrameView } from "./FrameView.tsx";
-import { type Agent, stageOf } from "./comments.ts";
+import { Status } from "./Status.tsx";
+import { type Agent, change, pick, pickOf, stageOf } from "./comments.ts";
 import { isPlaying, playOrPause } from "./film.ts";
 import type { Room } from "./native.ts";
-import { type Camera, type Canvas, drawable, inView, layout, nearestFirst } from "./layout.ts";
+import { type Camera, type Canvas, type Comment, drawable, inView, layout, nearestFirst } from "./layout.ts";
 import { onDesignMessage } from "./messages.ts";
-import { agentation, agentationRoots, claim, onScreen, scrolls, showFocus, showScene, tell } from "./surface.ts";
+import { useNews } from "./news.ts";
+import { agentation, agentationRoots, claim, claimAll, goTo, onScreen, scrolls, showFocus, showScene, tell } from "./surface.ts";
 
 /** The design in use, and the one before it so going back is instant. The rest are pictures: they look the same and cost nothing. */
 const KEEP_LIVE = 2;
@@ -41,9 +44,9 @@ const ask = (project: string, frames: string[], sharp: boolean) => void fetch(`/
  * One project's canvas. The app draws it and moves it: this page only says what is where.
  * It lies over the canvas, see-through, with the design in use and the comments on it.
  */
-type Props = { canvas: Canvas; dataVersion: number; agent: Agent; thread: number | null; onThread(n: number | null): void; onRewrite(): void };
+type Props = { canvas: Canvas; dataVersion: number; agent: Agent; thread: number | null; onThread(n: number | null): void; onRewrite(): void; note: string | null; onGo(comment: Comment): void };
 
-export function Board({ canvas, dataVersion, agent, thread, onThread, onRewrite }: Props) {
+export function Board({ canvas, dataVersion, agent, thread, onThread, onRewrite, note, onGo }: Props) {
   const [measured, setMeasured] = useState<Record<string, number>>({});
   const [live, setLive] = useState<string[]>([]);
   // Hidden or not, it stays that way, whatever is clicked next.
@@ -63,8 +66,36 @@ export function Board({ canvas, dataVersion, agent, thread, onThread, onRewrite 
   const box = useRef<HTMLFormElement>(null);
   const clicked = useRef<string | null>(null);
 
+  const { news, see } = useNews(canvas, placed.frames, camera);
+  useEffect(() => { if (focused) see([focused]); }, [focused]);
+  const last = useRef("");
+  const goToNews = () => {
+    const names = [...placed.frames.keys()].filter((name) => news.includes(name));
+    const next = names.find((name) => [...placed.frames.keys()].indexOf(name) > [...placed.frames.keys()].indexOf(last.current)) ?? names[0];
+    if (next === undefined) return;
+    last.current = next;
+    goTo(next);
+  };
+
+  /** One that waits for the other to be clicked, and then both. */
+  const [first, setFirst] = useState<string | null>(null);
+  const [pair, setPair] = useState<[string, string] | null>(null);
+  const waits = useRef(first);
+  waits.current = first;
+  /** Whether a click was meant for the comparison. */
+  const compares = useRef((name: string | null) => {
+    const one = waits.current;
+    if (one === null) return false;
+    setFirst(null);
+    if (name === null || name === one) return false;
+    setLive([]);
+    setPair([one, name]);
+    return true;
+  });
+  const closePair = useCallback(() => setPair(null), []);
+
   // Tells the app what is on the canvas. At once when the person did something, else gathered.
-  const marks = canvas.comments.map((comment) => `${comment.frame} ${stageOf(comment)}`).join();
+  const marks = `${canvas.comments.map((comment) => `${comment.frame} ${stageOf(comment)} ${comment.pick}`).join()} ${news.join()}`;
   const told = useRef({ at: 0, placed, marks });
   const chosen = useRef(focused);
   useLayoutEffect(() => {
@@ -75,7 +106,7 @@ export function Board({ canvas, dataVersion, agent, thread, onThread, onRewrite 
     const isUrgent = told.current.placed !== placed || told.current.marks !== marks;
     const timer = setTimeout(() => {
       told.current = { at: performance.now(), placed, marks };
-      showScene(tell(canvas, placed, chosen.current, true));
+      showScene(tell(canvas, placed, chosen.current, true, news));
     }, isUrgent ? 0 : Math.max(0, TELL_MS - (performance.now() - told.current.at)));
     return () => clearTimeout(timer);
     // Not for all of `canvas`: of the comments the app only draws where they are.
@@ -104,6 +135,7 @@ export function Board({ canvas, dataVersion, agent, thread, onThread, onRewrite 
     // At once: the app takes away how it slid the page as soon as the page has painted, and until React is done that would be the old place.
     window.easelRested = (at) => { moving(false); flushSync(() => setCamera(at)); };
     window.easelPicked = (name) => {
+      if (compares.current(name)) return true;
       setFocused(name);
       if (name && !window.easelPicturesOnly) {
         clicked.current = name;
@@ -191,6 +223,7 @@ export function Board({ canvas, dataVersion, agent, thread, onThread, onRewrite 
     };
     put();
     const report = () => {
+      if (pair) return claimAll();
       const { boxes, marks, isOn } = agentation();
       const own = box.current?.style.visibility === "hidden" ? undefined : box.current?.getBoundingClientRect();
       claim(running.flatMap((name) => placed.frames.get(name) ?? []), [...boxes, ...(own ? [own] : [])], isOn, running.length > 0 || own !== undefined || marks || isOn);
@@ -231,13 +264,24 @@ export function Board({ canvas, dataVersion, agent, thread, onThread, onRewrite 
     return () => { leave(); inside.removeEventListener("pointermove", look); inside.removeEventListener("scroll", scrolled, true); inside.removeEventListener("keydown", press); };
   }, []);
   const focusOn = useCallback((name: string, typing: boolean) => {
+    if (compares.current(name)) return;
     setFocused(name);
     if (typing) box.current?.querySelector<HTMLTextAreaElement>(".new textarea")?.focus({ preventScroll: true });
   }, []);
 
-  if (placed.frames.size === 0) return <p className="empty">Nothing here yet. Designs appear as the agent adds them.</p>;
+  const beside = focused ? canvas.sections.find(({ columns }) => columns.some((column) => column.includes(focused)))?.columns.flat() ?? [] : [];
+  const status = <Status canvas={canvas} agent={agent} note={first ? "Click the design to compare it with" : note} onGo={onGo} news={news} onNext={goToNews} onSeen={() => see(news)} />;
+  if (placed.frames.size === 0) return <>{status}<p className="empty">Nothing here yet. Designs appear as the agent adds them.</p></>;
+  if (pair) {
+    const pickIn = (name: string) => {
+      const picked = pickOf(canvas.comments, name);
+      void (picked ? change(canvas.id, picked.n, "remove") : pick(canvas.id, name));
+    };
+    return <Compare canvas={canvas} frames={placed.frames} pair={pair} isPicked={(name) => pickOf(canvas.comments, name) !== undefined} onPick={pickIn} onClose={closePair} />;
+  }
   return (
     <>
+      {status}
       <div className="world" style={camera ? { transform: `translate(${camera.x}px, ${camera.y}px) scale(${camera.zoom})`, "--zoom": camera.zoom } as CSSProperties : { display: "none" }}>
         {/* In name order, because moving an iframe in the page reloads it. */}
         {running.map((name) => {
@@ -264,7 +308,7 @@ export function Board({ canvas, dataVersion, agent, thread, onThread, onRewrite 
       </div>
       {/* The app watches this one move, which it does in the very frame the page shows itself in the new place. */}
       <i className="turn" style={{ transform: `translateX(${camera?.turn ?? 0}px)` }} />
-      {focused && placed.frames.has(focused) && <CommentBox key={focused} project={canvas.id} frame={focused} label={frames[focused]?.label ?? focused} comments={canvas.comments} agent={agent} thread={thread} onThread={onThread} box={box} isOpen={isOpen} onOpen={openBox} onRewrite={onRewrite} onClose={() => setFocused(null)} />}
+      {focused && placed.frames.has(focused) && <CommentBox key={focused} project={canvas.id} frame={focused} label={frames[focused]?.label ?? focused} comments={canvas.comments} agent={agent} thread={thread} onThread={onThread} box={box} isOpen={isOpen} onOpen={openBox} onRewrite={onRewrite} onClose={() => setFocused(null)} hasOthers={beside.length > 1} onCompare={() => setFirst(focused)} />}
     </>
   );
 }

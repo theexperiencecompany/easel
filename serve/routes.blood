@@ -380,7 +380,7 @@ priv fn read_body<T: std.Json>(r: Request) -> T fails { Refused } {
 }
 
 @derive(std.Json)
-struct Say { frame: str = "", text: str = "" }
+struct Say { frame: str = "", text: str = "", pick: bool = false }
 @derive(std.Json)
 struct Look { frames: Vec<str> = [], sharp: bool = false }
 @derive(std.Json)
@@ -441,9 +441,14 @@ priv fn Server.api(mut s: Server, i: u64, r: Request) needs { std.sys.Fs, std.sy
         }
         "POST say" => {
             let said = read_body<Say>(r)?
-            if s.frame(at, said.frame)?.is_none() || said.text.trim().is_empty() { fail refused(400, "A comment needs a design and some text") }
+            if s.frame(at, said.frame)?.is_none() || said.text.trim().is_empty() && !said.pick { fail refused(400, "A comment needs a design and some text") }
             s.comments(at)?
-            s.open[at].comments[0].say(said.frame, said.text.trim())
+            if said.pick {
+                let l = s.open[at].canvas[0].layout.clone()
+                let others: Vec<str> = []
+                for section in l.sections { if section.columns.any({ c => c.contains(said.frame) }) { for c in section.columns { for f in c { others.push(f.clone()) } } } }
+                s.open[at].comments[0].pick(said.frame, others)
+            } else { s.open[at].comments[0].say(said.frame, said.text.trim()) }
             s.comments_changed(at)?
             s.wake_agents(at)?
             s.reply(i, ok)

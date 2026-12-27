@@ -18,10 +18,10 @@ function headline(comments: Comment[], agent: Agent): { stage: Stage | null; tex
   return comments.length > 0 ? { stage: "done", text: `All ${many(comments.length)} done` } : null;
 }
 
-type Props = { canvas: Canvas; agent: Agent; note: string | null; onGo(comment: Comment): void };
+type Props = { canvas: Canvas; agent: Agent; note: string | null; onGo(comment: Comment): void; /** Designs that changed since they were looked at. */ news: string[]; onNext(): void; onSeen(): void };
 
 /** At the top: whether an agent listens and what it does. Opens into every comment of the canvas. */
-export function Status({ canvas, agent, note, onGo }: Props) {
+export function Status({ canvas, agent, note, onGo, news, onNext, onSeen }: Props) {
   const [isOpen, setOpen] = useState(false);
   const { comments, frames } = canvas;
   const head = headline(comments, agent);
@@ -32,14 +32,22 @@ export function Status({ canvas, agent, note, onGo }: Props) {
     return () => removeEventListener("keydown", press);
   }, [isOpen]);
 
-  if (!head && !note) return null;
+  if (!head && !note && news.length === 0) return null;
   return (
     <div className="status" {...NOT_A_DESIGN}>
-      <button type="button" data-claims className="head" aria-expanded={isOpen} onClick={() => setOpen(!isOpen && comments.length > 0)}>
+      <div className="row">
+      {(head || note) && <button type="button" data-claims className="head" aria-expanded={isOpen} onClick={() => setOpen(!isOpen && comments.length > 0)}>
         <i className={`dot ${note ? "" : head?.stage ?? "listening"}`} />
         <span role="status">{note ?? head?.text}</span>
         {comments.length > 0 && <b>{comments.length}</b>}
-      </button>
+      </button>}
+      {news.length > 0 && (
+        <span className="news" data-claims>
+          <button type="button" onClick={onNext} title="Go to the next one that changed"><i className="dot listening" />{news.length} changed</button>
+          <button type="button" className="seen" onClick={onSeen} aria-label="I have seen them all" title="I have seen them all"><svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M4.5 4.5l7 7M11.5 4.5l-7 7" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" /></svg></button>
+        </span>
+      )}
+      </div>
       {isOpen && (
         <div className="all" data-claims>
           {ORDER.filter((stage) => STAGES.includes(stage) && count(comments, stage) > 0).map((stage) => (

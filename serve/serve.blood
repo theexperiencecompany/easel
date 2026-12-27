@@ -200,7 +200,7 @@ priv fn Server.catch_up(mut s: Server, root: str) needs { std.sys.Clock, std.sys
         if s.open[k].project.root != root || !s.net.has(id) { continue }
         for name in ["canvas.json", "data.ts"] { if changed_at("${s.open[k].project.dir()}/$name") / MS >= s.open[k].joined { s.after(FILE_MS, .File { id: id.clone(), name: name.clone() }) } }
         let stale = s.stale(k, s.names(k) ?? []) ?? []
-        if !stale.is_empty() { s.net.tell(id, "{\"type\":\"stale\",\"frames\":${std.json.encode(stale)}}") }
+        if !stale.is_empty() { s.net.tell(id, s.stale_news(k, stale)) }
     }
 }
 
@@ -288,7 +288,8 @@ priv fn Server.project_file(mut s: Server, id: str, name: str) needs { std.sys.F
         // An image or video was replaced.
         let shown: Vec<str> = []
         for f in s.names(at) ?? [] { if (s.frame(at, f) ?? .None) is .Some(known) && known.media == name { shown.push(f.clone()) } }
-        if !shown.is_empty() { s.net.tell(id, "{\"type\":\"stale\",\"frames\":${std.json.encode(shown)}}") }
+        s.read_fresh(at)
+        if !shown.is_empty() { s.net.tell(id, s.stale_news(at, shown)) }
         return
     }
     let state = s.canvas_state(at) catch { Refused { message, .. } => { std.sys.Stdio.eprintln(message); return } }

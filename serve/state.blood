@@ -200,6 +200,12 @@ fn Server.is_waiting(s: Server, i: u64) -> bool {
     false
 }
 
+/// News that these frames look another way now.
+fn Server.stale_news(s: Server, i: u64, frames: [str]) -> str needs { std.sys.Fs } {
+    let saved = s.open[i].fresh[0].saved(s.open[i].project, s.open[i].canvas[0].layout.frames, frames)
+    "{\"type\":\"stale\",\"frames\":${std.json.encode([f.clone() for f in frames])},\"saved\":${std.json.encode(saved)}}"
+}
+
 /// Everything a canvas page needs to draw, as JSON: the layout, and what the server knows of its frames.
 fn Server.canvas_state(mut s: Server, i: u64) -> std.bytes.Bytes needs { std.sys.Fs, std.sys.Random } fails { Refused } {
     let names = s.names(i)?
@@ -223,6 +229,7 @@ fn Server.canvas_state(mut s: Server, i: u64) -> std.bytes.Bytes needs { std.sys
     }
     out.push_str("},\"failed\":${std.json.encode(s.open[i].fresh[0].taken.failed)}")
     out.push_str(",\"stale\":${std.json.encode(stale)},\"waiting\":${s.is_waiting(i)},\"agent\":${std.json.encode(s.open[i].agent)},\"missing\":${std.json.encode(s.open[i].missing)}")
+    out.push_str(",\"saved\":${std.json.encode(s.open[i].fresh[0].saved(s.open[i].project, s.open[i].canvas[0].layout.frames, names))}")
     out.push_str(",\"comments\":${s.comments_json(i)}}")
     out
 }

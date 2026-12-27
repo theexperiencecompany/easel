@@ -317,7 +317,7 @@ fn Server.reached(mut s: Server, root: str, files: Vec<str>, compiled: bool) nee
         s.read_canvas(i) catch { Refused { .. } => continue }
         s.read_fresh(i)
         let frames = s.open[i].fresh[0].reached(s.open[i].project, s.open[i].canvas[0].layout.frames, files)
-        if !frames.is_empty() { s.net.tell(s.open[i].project.id.clone(), "{\"type\":\"stale\",\"frames\":${std.json.encode(frames)}}") }
+        if !frames.is_empty() { s.net.tell(s.open[i].project.id.clone(), s.stale_news(i, frames)) }
     }
     if !s.is_shown(root, files) { return }
     s.restart_pages(root, STILL, if compiled { s.compiler.run } else { 0 })

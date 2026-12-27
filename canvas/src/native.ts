@@ -10,7 +10,7 @@ type Message =
   | { type: "size"; width: number; height: number; scale: 1 | 2 }
   | { type: "restart" }
   | ({ type: "scene" } & Told)
-  | { type: "claim"; designs: number[][]; boxes: number[][]; all: boolean; slides: boolean }
+  | { type: "claim"; designs: number[][]; boxes: number[][]; all: boolean; slides: boolean; /** What two fingers do is for the page as well. */ keeps: boolean }
   | { type: "go"; name: string }
   | { type: "focus"; name: string | null }
   | { type: "scrolls"; room: Room };

@@ -25,6 +25,8 @@ pub struct Comment {
     pub replies: Vec<Reply> = []
     /// The words changed after an agent had it.
     pub changed: bool = false
+    /// The person chose this design over the others of its section.
+    pub pick: bool = false
 }
 
 @derive(Eq, std.Json)

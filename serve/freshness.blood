@@ -114,6 +114,30 @@ fn Freshness.stale(f: Freshness, p: easel.core.Project, frames: Map<str, easel.c
     out
 }
 
+/// When the files that `names` have in the project's own folder were last saved, in milliseconds. What the app is made of
+/// changes for other reasons, and so does the sample data.
+fn Freshness.saved(f: Freshness, p: easel.core.Project, frames: Map<str, easel.core.Frame>, names: [str]) -> Map<str, i64> needs { std.sys.Fs } {
+    let out: Map<str, i64> = Map.new()
+    let own = "${p.dir()}/"
+    let times: Map<str, i64> = Map.new()
+    for name in names {
+        let .Some(frame) = frames.get_view(name) else { continue }
+        if frame.component.is_some() { continue }
+        let source = source_of(p, name, frame)
+        let latest: i64 = 0
+        let files: Vec<str> = [source.clone()]
+        if f.taken.uses.get_view(source) is .Some(uses) { for i in uses { if i < f.taken.files.len() { files.push(f.taken.files[i].clone()) } } }
+        for file in files {
+            if !file.starts_with(own) || file.ends_with("/data.ts") { continue }
+            let at = times.lookup(file) ?? changed_at(file)
+            times.insert(file.clone(), at)
+            latest = std.num.max(latest, at)
+        }
+        out.insert(name.clone(), latest / MS)
+    }
+    out
+}
+
 /// Which of the frames are made of one of these files.
 fn Freshness.reached(f: Freshness, p: easel.core.Project, frames: Map<str, easel.core.Frame>, files: Vec<str>) -> Vec<str> {
     let ids: Set<u64> = Set.new()

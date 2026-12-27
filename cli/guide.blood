@@ -38,6 +38,8 @@ THE LOOP
      easel reply 4 "Which of the two lists?"
    One that says "changed since you had it" has new words: do what they say now,
    also when you had closed it.
+   PICKED means that they chose this version over the others of its section. Go on
+   with that one, close the comment, and leave the others where they are.
 8. Always go back to 6. Comments arrive one at a time while the person looks, so
    you are finished only when they tell you so.
 

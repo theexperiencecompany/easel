@@ -1,6 +1,6 @@
 import type { Room } from "./native.ts";
 import type { Camera, Canvas, Placed, Rect } from "./layout.ts";
-import { markOf } from "./comments.ts";
+import { markOf, pickOf } from "./comments.ts";
 import { send } from "./native.ts";
 
 /** What the app needs to draw the canvas. Lists, not objects: there can be thousands of designs. The order is that of scene.m. */
@@ -13,7 +13,9 @@ export type Told = {
 const corners = ({ x, y, width, height }: Rect) => [x, y, width, height];
 const missingNote = (missing: string[] | undefined) => (missing?.length ? `No sample data for ${missing.join(", ")}` : null);
 
-export function tell(canvas: Canvas, placed: Placed, focused: string | null, labels: boolean): Told {
+/** `news` are the designs that changed since they were looked at. */
+export function tell(canvas: Canvas, placed: Placed, focused: string | null, labels: boolean, news: string[] = []): Told {
+  const isNews = new Set(news);
   const comments = Map.groupBy(canvas.comments, ({ frame }) => frame);
   return {
     project: canvas.id, focused, labels, bounds: corners(placed.bounds),
@@ -21,7 +23,7 @@ export function tell(canvas: Canvas, placed: Placed, focused: string | null, lab
       const frame = canvas.frames[name];
       const picture = canvas.pictures[name];
       const failed = canvas.failed[name];
-      return [name, ...corners(rect), rect.unit, frame?.label ?? null, missingNote(canvas.missing[name]), picture?.at ?? 0, picture?.sharp ?? false, frame?.made !== undefined, failed && !picture ? `Could not draw: ${failed.split("\n")[0]}` : null, markOf(comments.get(name) ?? [])];
+      return [name, ...corners(rect), rect.unit, pickOf(comments.get(name) ?? [], name) ? `${frame?.label ?? name} · Picked` : frame?.label ?? null, missingNote(canvas.missing[name]), picture?.at ?? 0, picture?.sharp ?? false, frame?.made !== undefined, failed && !picture ? `Could not draw: ${failed.split("\n")[0]}` : null, markOf(comments.get(name) ?? []), isNews.has(name)];
     }),
     boxes: placed.boxes.map(({ unit, title, note, ...rect }) => [...corners(rect), unit, title, note ?? null]),
     groups: placed.groups.map(({ title, ...rect }) => [...corners(rect), title]),
@@ -37,7 +39,9 @@ export const showFocus = (name: string | null) => send({ type: "focus", name });
 export const showScene = (told: Told) => send({ type: "scene", ...told });
 
 /** Where this page lies over the canvas and wants the mouse: `designs` on the canvas, `boxes` on the page. `all` while the person points at things to comment on. */
-export const claim = (designs: Rect[], boxes: Rect[], all: boolean, slides: boolean) => send({ type: "claim", designs: designs.map(corners), boxes: boxes.map(corners), all, slides });
+export const claim = (designs: Rect[], boxes: Rect[], all: boolean, slides: boolean) => send({ type: "claim", designs: designs.map(corners), boxes: boxes.map(corners), all, slides, keeps: false });
+/** For something that covers the canvas: mouse and fingers are for this page alone. */
+export const claimAll = () => send({ type: "claim", designs: [], boxes: [], all: true, slides: false, keeps: true });
 
 /** How far what lies under the pointer can still scroll: up, left, down and right. Two fingers that go another way move the canvas. */
 export const scrolls = (room: Room) => send({ type: "scrolls", room });

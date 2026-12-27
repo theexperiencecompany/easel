@@ -75,6 +75,7 @@ static void draw_at_full_speed(WKPreferences *preferences) {
 
 @interface EaselWebView : WKWebView
 @property (nonatomic, weak) EaselSurface *surface;  // The canvas below, which gets what two fingers do.
+@property (nonatomic) BOOL keeps;                   // The page covers the canvas, and two fingers are for it.
 @property (nonatomic) NSEdgeInsets room;            // How far what lies under the pointer can still scroll, each way.
 @end
 
@@ -97,7 +98,7 @@ static const double kTurnsAway = 16;             // A hand that goes this far wh
 }
 
 - (void)scrollWheel:(NSEvent *)e {
-    if (!self.surface) return [super scrollWheel:e];
+    if (!self.surface || self.keeps) return [super scrollWheel:e];
     const bool still = e.scrollingDeltaX == 0 && e.scrollingDeltaY == 0, wheel = e.phase == NSEventPhaseNone && e.momentumPhase == NSEventPhaseNone;
     if (e.phase == NSEventPhaseBegan || e.phase == NSEventPhaseMayBegin || wheel) { _for = kOpen; _away = 0; }
     if (e.modifierFlags & (NSEventModifierFlagCommand | NSEventModifierFlagControl)) _for = kCanvas;
@@ -110,10 +111,12 @@ static const double kTurnsAway = 16;             // A hand that goes this far wh
     [super scrollWheel:e];
 }
 - (void)magnifyWithEvent:(NSEvent *)e {
+    if (self.keeps) return;
     if (self.surface) return [self.surface magnifyWithEvent:e];
     [super magnifyWithEvent:e];
 }
 - (void)smartMagnifyWithEvent:(NSEvent *)e {
+    if (self.keeps) return;
     if (self.surface) return [self.surface smartMagnifyWithEvent:e];
     [super smartMagnifyWithEvent:e];
 }
@@ -466,6 +469,7 @@ static NSArray<NSValue *> *rects_of(NSArray *told) {
 - (void)pageIsNew {
     self.glass.designs = self.glass.boxes = @[];
     self.glass.all = NO;
+    ((EaselWebView *)self.web.view).keeps = NO;
     self.surface.slides = false;
     self.told = NO;
     self.early = nil;
@@ -507,6 +511,7 @@ static NSArray<NSValue *> *rects_of(NSArray *told) {
         self.glass.designs = rects_of(m[@"designs"]);
         self.glass.boxes = rects_of(m[@"boxes"]);
         self.glass.all = [m[@"all"] boolValue];
+        ((EaselWebView *)self.web.view).keeps = [m[@"keeps"] boolValue];
         const bool slides = [m[@"slides"] boolValue];
         if (slides != self.surface.slides) {
             self.surface.slides = slides;

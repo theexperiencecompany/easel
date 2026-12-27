@@ -67,6 +67,7 @@ static void bend(Arrow *arrow, NSArray *told, double radius) {
         d->made = [row[10] boolValue];
         d->problem = text_or_nil(row[11]);
         d->mark = [row[12] isKindOfClass:NSNumber.class] ? [row[12] intValue] : -1;
+        d->news = [row[13] boolValue];
         d->picture = [pictures named:d->name];
         versions[all.count] = d->version;
         [all addObject:d];
@@ -306,14 +307,16 @@ static bool touches(CGRect r, CGSize view) { return r.origin.x < view.width && r
         if (piece ? !d->made : at.size.width > 6 * scale) add(&_above, RING(r, kRadius, scale, kEdge));
         const bool chosen = scene->focused && [d->name isEqualToString:scene->focused];
         if (chosen) add(&_above, RING(CGRectInset(r, -kRingRoom / view.zoom, -kRingRoom / view.zoom), kRadius + kRingRoom / view.zoom, 2 * scale, kAccent));
-        double room = at.size.width;
-        if (d->mark >= 0) {
-            // Above the corner, where a design in use cannot cover it. As big at any zoom, so what was said where can be seen from far away.
-            static const simd_float4 kMarks[] = {{0.647f, 0.647f, 0.69f, 1}, {0.039f, 0.518f, 1, 1}, {0.941f, 0.627f, 0.294f, 1}};
-            const double r = MIN(kMark * scale, MAX(2.5 * scale, at.size.width / 5));
-            add(&_above, (Shape){{at.origin.x + at.size.width - r * 2, at.origin.y - (kRingRoom + 2) * scale - r * 2, r * 2, r * 2}, {0}, kMarks[MIN(d->mark, 2)], {kFill, r, 0, 0}});
-            room -= r * 3;
-        }
+        __block double room = at.size.width;
+        // Above the corner, where a design in use cannot cover it. As big at any zoom, so what was said where can be seen from far away.
+        static const simd_float4 kMarks[] = {{0.647f, 0.647f, 0.69f, 1}, {0.039f, 0.518f, 1, 1}, {0.941f, 0.627f, 0.294f, 1}}, kNews = {0.373f, 0.824f, 0.498f, 1};
+        const double round = MIN(kMark * scale, MAX(2.5 * scale, at.size.width / 5));
+        void (^dot)(simd_float4) = ^(simd_float4 color) {
+            add(&self->_above, (Shape){{at.origin.x + room - round * 2, at.origin.y - (kRingRoom + 2) * scale - round * 2, round * 2, round * 2}, {0}, color, {kFill, round, 0, 0}});
+            room -= round * 3;
+        };
+        if (d->mark >= 0) dot(kMarks[MIN(d->mark, 2)]);
+        if (d->news) dot(kNews);
         const double label = scene->labels ? size_of(kLabelFont, view.zoom * d->unit) * scale : 0;
         if (!label) continue;
         [self line:d->label then:d->note x:at.origin.x y:at.origin.y - label * 0.7 room:room size:label scale:scale weight:400 color:chosen ? kAccent : kQuiet more:kWarning];

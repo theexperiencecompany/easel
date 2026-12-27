@@ -5,7 +5,7 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { appendFileSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { createServer as createService, get, request } from "node:http";
 import { createServer } from "node:net";
 import { networkInterfaces } from "node:os";
@@ -215,7 +215,7 @@ test("a comment on an element waits a moment, and one on a design goes to the wa
   assert.equal((await post(api("/say"), { frame: "tall", text: "  Go with this " })).status, 200);
   const { status, body } = await waiting;
   assert.equal(status, 200);
-  assert.deepEqual(body[1], { n: 2, state: "taken", status: "open", frame: "tall", text: "Go with this", element: null, component: null, source: null, replies: [], changed: false });
+  assert.deepEqual(body[1], { n: 2, state: "taken", status: "open", frame: "tall", text: "Go with this", element: null, component: null, source: null, replies: [], changed: false, pick: false });
   assert.deepEqual(body.map(({ n }) => n), [1, 2]);
   assert.equal((await canvas.next((m) => m.type === "waiting" && !m.waiting)).waiting, false);
   assert.deepEqual((await comments()).map(({ n, state, frame, element }) => ({ n, state, frame, element })), [{ n: 1, state: "taken", frame: "design", element: "button" }, { n: 2, state: "taken", frame: "tall", element: null }]);
@@ -279,6 +279,25 @@ test("an agent that left does not take a comment meant for the next one", async 
   await sleep(200);
   await post(api("/say"), { frame: "design", text: "For the next" });
   assert.deepEqual((await ask(api("/wait"))).body.map(({ text }) => text), ["Next", "For the next"]);
+});
+
+test("one design of a section is picked at a time, and the agent hears which", async () => {
+  const picked = async () => (await comments()).filter(({ pick }) => pick).map(({ frame }) => frame);
+  assert.equal((await post(api("/say"), { frame: "design", pick: true })).status, 200);
+  assert.deepEqual(await picked(), ["design"]);
+  assert.equal((await post(api("/say"), { frame: "tall", pick: true })).status, 200);
+  assert.deepEqual(await picked(), ["tall"], "the one before it is not picked any more");
+  assert.deepEqual((await ask(api("/wait"))).body.map(({ frame, pick }) => ({ frame, pick })), [{ frame: "tall", pick: true }]);
+  // Taking it back is deleting it.
+  const [{ n }] = (await comments()).filter(({ pick }) => pick);
+  assert.equal((await post(api(`/comments/${n}/remove`))).status, 200);
+  assert.deepEqual(await picked(), []);
+});
+
+test("a canvas knows when each design was last saved, but not a component's card", async () => {
+  const { saved } = (await ask(api("/canvas"))).body;
+  assert.ok(Math.abs(saved.design - statSync(join(dirname(canvasFile), "design.tsx")).mtimeMs) < 2);
+  assert.ok(!Object.keys(saved).some((name) => frames[name].component));
 });
 
 test("the person changes and deletes comments; an agent that had one gets it again", async () => {

@@ -41,12 +41,18 @@ body { overflow: hidden; overscroll-behavior: none; }
 .status, .comment { transition: opacity 0.14s 0.12s; }
 [data-moving] .status, [data-moving] .comment { opacity: 0; transition: opacity 0.06s; }
 .status { position: fixed; z-index: 1; top: calc(var(--covered-top) + 12px); left: calc(50% + var(--covered-left) / 2); display: grid; justify-items: center; gap: 8px; transform: translateX(-50%); pointer-events: none; }
-.status > * { pointer-events: auto; background: rgb(44 44 48 / 0.86); backdrop-filter: blur(24px) saturate(1.6); -webkit-backdrop-filter: blur(24px) saturate(1.6); box-shadow: 0 4px 20px rgb(0 0 0 / 0.3), inset 0 0.5px 0 rgb(255 255 255 / 0.14); }
+.status .row { display: flex; gap: 8px; }
+.status .head, .status .news, .status .all { pointer-events: auto; background: rgb(44 44 48 / 0.86); backdrop-filter: blur(24px) saturate(1.6); -webkit-backdrop-filter: blur(24px) saturate(1.6); box-shadow: 0 4px 20px rgb(0 0 0 / 0.3), inset 0 0.5px 0 rgb(255 255 255 / 0.14); }
 .status button { border: 0; font: inherit; color: var(--ink); cursor: pointer; }
 .status button:focus-visible { outline: 2px solid var(--accent); }
 .status .head { display: flex; align-items: center; gap: 8px; max-width: 60ch; padding: 7px 12px; border-radius: 17px; }
 .status .head:hover { background: rgb(58 58 63 / 0.9); }
 .status .head span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.status .news { display: flex; align-items: center; border-radius: 17px; }
+.status .news button { display: flex; align-items: center; gap: 8px; height: 100%; padding: 7px 4px 7px 12px; border-radius: 17px 0 0 17px; white-space: nowrap; background: none; }
+.status .news .dot { margin-top: 0; }
+.status .news button.seen { padding: 0 10px 0 6px; border-radius: 0 17px 17px 0; color: var(--quiet); }
+.status .news button:hover { background: rgb(255 255 255 / 0.08); color: var(--ink); }
 .status b { font-weight: 500; font-variant-numeric: tabular-nums; color: var(--quiet); }
 .status .all { width: 420px; max-height: min(60vh, 560px); padding: 8px; overflow: auto; overscroll-behavior: contain; border-radius: 20px; }
 .status h3 { margin: 0; padding: 8px 10px 4px; font-size: 12px; font-weight: 600; color: var(--quiet); }
@@ -105,6 +111,7 @@ body { overflow: hidden; overscroll-behavior: none; }
 .comment button:hover { color: var(--ink); background: rgb(255 255 255 / 0.1); }
 .comment button:focus-visible { outline: 2px solid var(--accent); }
 .comment button[type="submit"], .comment button.save { color: #ffffff; background: var(--accent); }
+.comment button.picked { color: #5fd27f; }
 .comment button:active { transform: scale(0.94); }
 .comment button:disabled { opacity: 0.35; cursor: default; }
 .comment .edit { display: flex; align-items: flex-end; gap: 4px; padding-left: 8px; background: rgb(255 255 255 / 0.08); }
@@ -113,3 +120,16 @@ body { overflow: hidden; overscroll-behavior: none; }
 .comment.folded { width: auto; padding: 4px; overflow: visible; }
 .comment.folded button { display: flex; align-items: center; justify-content: center; gap: 5px; width: auto; min-width: 34px; padding: 0 9px; font-variant-numeric: tabular-nums; }
 .comment { cursor: default; }
+
+/* Two designs beside each other, instead of the canvas. */
+.compare { position: fixed; z-index: 2; inset: 0; display: grid; grid-template-columns: 1fr 1fr; padding: calc(var(--covered-top) + 12px) 24px 0 calc(var(--covered-left) + 24px); background: var(--ground); }
+.compare section { display: grid; grid-template-rows: auto 1fr; gap: 12px; min-width: 0; min-height: 0; }
+.compare header { display: flex; align-items: center; gap: 8px; }
+.compare h2 { flex: 1; min-width: 0; margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; font-weight: 600; }
+.compare button { flex: none; height: 30px; padding: 0 12px; border: 0; border-radius: 15px; font: inherit; color: var(--ink); background: var(--chip); cursor: pointer; }
+.compare button:hover { background: rgb(62 62 68); }
+.compare button:focus-visible { outline: 2px solid var(--accent); }
+.compare button.picked { color: #5fd27f; }
+.compare .side { overflow: auto; overscroll-behavior: contain; padding: 1px 1px 24px; }
+.compare .side > div { margin: 0 auto; overflow: hidden; border-radius: 12px; box-shadow: 0 0 0 1px rgb(255 255 255 / 0.1); }
+.compare iframe { display: block; border: 0; transform-origin: 0 0; }

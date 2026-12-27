@@ -30,7 +30,8 @@ priv fn push_comment(mut out: str, c: easel.core.Comment) {
         "done" => " (done)"
         _ => if c.changed { " (changed since you had it)" } else { "" }
     }
-    out.push("  #${c.n}$mark ${c.text.trim().replace("\n", "\n     ")}\n")
+    let picked = if c.pick { " PICKED:" } else { "" }
+    out.push("  #${c.n}$mark$picked ${c.text.trim().replace("\n", "\n     ")}\n")
     let on: Vec<str> = []
     if c.element is .Some(e) && !e.is_empty() { on.push(e.clone()) }
     if c.component is .Some(name) && !name.is_empty() { on.push(name.clone()) }

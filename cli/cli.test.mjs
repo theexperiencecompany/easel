@@ -32,6 +32,7 @@ const comments = [
   { n: 2, status: "done", state: "done", frame: "v1", text: "Old", element: null, component: null, source: null, replies: [] },
   { n: 3, status: "open", state: "sent", frame: null, text: "Nice", element: null, component: null, source: null, replies: [] },
   { n: 4, status: "open", state: "taken", frame: "v1", text: "Half a thought", element: "h1", component: null, source: null, replies: [] },
+  { n: 5, status: "done", state: "done", frame: "v1", text: "This one", pick: true, element: null, component: null, source: null, replies: [] },
 ];
 createServer(async (req, res) => {
   let body = "";
@@ -335,8 +336,8 @@ test("five commands at once start one server, and comments read well", async () 
 Whole canvas
   #3 Nice
 `);
-  assert.match(await ok(["comments", "--all", "-p", "todo-sidebar"]), /#2 \(done\) Old/);
-  assert.equal(JSON.parse(await ok(["comments", "--all", "--json", "-p", "todo-sidebar"])).length, 4);
+  assert.match(await ok(["comments", "--all", "-p", "todo-sidebar"]), /#2 \(done\) Old[^]*#5 \(done\) PICKED: This one/);
+  assert.equal(JSON.parse(await ok(["comments", "--all", "--json", "-p", "todo-sidebar"])).length, 5);
 });
 
 test("wait outlasts empty answers and a server restart, then prints what was sent", async () => {

@@ -35,4 +35,7 @@ export function markOf(comments: Comment[]): number | null {
 const post = (path: string, body: object) => fetch(path, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) }).then(({ ok }) => ok, () => false);
 /** These are true when the server has it. */
 export const say = (project: string, frame: string, text: string) => post(`/api/projects/${project}/say`, { frame, text });
+/** Says that this design is the one, instead of the others in its section. */
+export const pick = (project: string, frame: string) => post(`/api/projects/${project}/say`, { frame, pick: true });
+export const pickOf = (comments: Comment[], frame: string) => comments.find((comment) => comment.pick && comment.frame === frame);
 export const change = (project: string, n: number, what: "edit" | "answer" | "remove", text?: string) => post(`/api/projects/${project}/comments/${n}/${what}`, text === undefined ? {} : { text });

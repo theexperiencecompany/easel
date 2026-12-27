@@ -1,5 +1,5 @@
 import { type FormEvent, type KeyboardEvent, type RefObject, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { type Agent, change, lineOf, say, stageOf } from "./comments.ts";
+import { type Agent, change, lineOf, pick, pickOf, say, stageOf } from "./comments.ts";
 import { playOrPause } from "./film.ts";
 import type { Comment } from "./layout.ts";
 
@@ -13,13 +13,16 @@ type Props = {
   thread: number | null; onThread(n: number | null): void;
   /** A comment on one element has new words, or is gone. */
   onRewrite(): void;
+  /** Whether there are others beside it that it can be chosen over. */
+  hasOthers: boolean;
+  onCompare(): void;
 };
 
 /** What was typed and not sent. It is still there when the person comes back to it. */
 const unsent = new Map<string, string>();
 
 /** Under the design that was clicked: what was said about it, and one field, for a new comment or an answer. */
-export function CommentBox({ project, frame, label, comments, agent, box, isOpen, onOpen, onClose, thread, onThread, onRewrite }: Props) {
+export function CommentBox({ project, frame, label, comments, agent, box, isOpen, onOpen, onClose, thread, onThread, onRewrite, hasOthers, onCompare }: Props) {
   const field = useRef<HTMLTextAreaElement>(null);
   const list = useRef<HTMLUListElement>(null);
   const own = comments.filter((comment) => comment.frame === frame);
@@ -76,6 +79,8 @@ export function CommentBox({ project, frame, label, comments, agent, box, isOpen
     if (isKept && element !== null) onRewrite();
     return isKept;
   };
+  const picked = pickOf(own, frame);
+  const choose = async () => setFailed(!(await (picked ? change(project, picked.n, "remove") : pick(project, frame))));
   const stopEditing = () => {
     setEditing(null);
     field.current?.focus({ preventScroll: true });
@@ -106,7 +111,7 @@ export function CommentBox({ project, frame, label, comments, agent, box, isOpen
                 <button type="button" className="row" onClick={() => onThread(comment === open ? null : n)} aria-expanded={comment === open}>
                   <i className={`dot ${stage}`} />
                   <span>
-                    <span title={said}>{said}</span>
+                    <span title={said}>{comment.pick ? "Picked" : said}</span>
                     {comment !== open && <small className={stage} title={line}>{line}</small>}
                   </span>
                 </button>
@@ -115,7 +120,7 @@ export function CommentBox({ project, frame, label, comments, agent, box, isOpen
                     {replies.map((reply, index) => <p key={index} className={reply.from}><b>{reply.from === "you" ? "You" : agent.name}</b> {reply.text}</p>)}
                     {(stage === "waiting" || stage === "working" || (stage === "done" && replies.length === 0)) && <small className={stage}>{line}</small>}
                     <div>
-                      <button type="button" onClick={() => setEditing(n)}>Edit</button>
+                      {!comment.pick && <button type="button" onClick={() => setEditing(n)}>Edit</button>}
                       <button type="button" onClick={() => { onThread(null); void alter(comment, "remove"); }}>Delete</button>
                     </div>
                   </div>
@@ -128,6 +133,12 @@ export function CommentBox({ project, frame, label, comments, agent, box, isOpen
       <div className="new">
         <button type="button" className="fold" onClick={() => (open ? onThread(null) : onOpen(false))} aria-label={open ? "Back to a new comment" : "Hide comments"} title={open ? "Back to a new comment (Esc)" : "Hide comments"}><Icon path={open ? "M9.5 4l-4 4 4 4" : "M4 6.5l4 4 4-4"} /></button>
         <textarea ref={field} rows={1} value={text} placeholder={hint} aria-label={hint} onChange={(event) => type(event.target.value)} onKeyDown={press} />
+        {!open && !text && hasOthers && (
+          <>
+            <button type="button" onClick={onCompare} aria-label="Compare with another design" title="Compare with another design"><Icon path="M2.5 3.5h4.2v9H2.5zM9.3 3.5h4.2v9H9.3z" /></button>
+            <button type="button" className={picked ? "picked" : ""} aria-pressed={picked !== undefined} onClick={() => void choose()} aria-label={picked ? "Picked. Take it back" : "Pick this one"} title={picked ? "Picked. Click to take it back" : `Pick this one. ${agent.name} goes on with it`}><Icon path="M3.2 8.6l3.1 3.1 6.5-7" /></button>
+          </>
+        )}
         <button type="submit" disabled={!text.trim()} aria-label={`Send to ${agent.name}`} title={`Send to ${agent.name} (Return)`}><Icon path="M8 13V3.5M3.8 7.4 8 3.2l4.2 4.2" /></button>
       </div>
       {failed && <small className="failed" role="alert">Not saved. Easel's server did not answer, try again</small>}

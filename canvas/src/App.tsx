@@ -4,7 +4,6 @@ import { Board } from "./Board.tsx";
 import { type Agent, count } from "./comments.ts";
 import type { Comment } from "./layout.ts";
 import { findOrigin } from "./origin.ts";
-import { Status } from "./Status.tsx";
 import { agentation, agentationRoots, goTo } from "./surface.ts";
 import { useProject } from "./useProject.ts";
 
@@ -65,10 +64,9 @@ export function App() {
   const agent: Agent = { name: canvas.agent || "The agent", isListening, isBusy: count(comments, "working") > 0 };
   return (
     <>
-      <Board key={`${id}/${shows}`} canvas={canvas} dataVersion={dataVersion} agent={agent} thread={thread} onThread={setThread} onRewrite={rewrite} />
+      <Board key={`${id}/${shows}`} canvas={canvas} dataVersion={dataVersion} agent={agent} thread={thread} onThread={setThread} onRewrite={rewrite} note={note?.text ?? null} onGo={go} />
       {/* It reads its comments once, so it starts over when one was changed outside it. */}
       <Agentation key={`${id}/${rewrites}`} endpoint={endpoint} onAnnotationAdd={added} copyToClipboard={false} />
-      <Status canvas={canvas} agent={agent} note={note?.text ?? null} onGo={go} />
     </>
   );
 }
