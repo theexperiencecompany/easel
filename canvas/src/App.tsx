@@ -14,12 +14,15 @@ const idInAddress = () => location.pathname.split("/")[2] ?? "";
 /** What lies over one project's canvas. */
 export function App() {
   const [id, setId] = useState(idInAddress);
+  // Counts how often the app asked for a project. It forgot what this page told it each time, also when it is the same project again.
+  const [shows, setShows] = useState(0);
   const { canvas, problem, dataVersion, note, setNote } = useProject(id);
 
   useEffect(() => {
     window.easelShow = (next) => {
       history.replaceState(null, "", `/canvas/${next}`);
       setId(next);
+      setShows((n) => n + 1);
     };
   }, []);
 
@@ -62,7 +65,7 @@ export function App() {
   const agent: Agent = { name: canvas.agent || "The agent", isListening, isBusy: count(comments, "working") > 0 };
   return (
     <>
-      <Board key={id} canvas={canvas} dataVersion={dataVersion} agent={agent} thread={thread} onThread={setThread} onRewrite={rewrite} />
+      <Board key={`${id}/${shows}`} canvas={canvas} dataVersion={dataVersion} agent={agent} thread={thread} onThread={setThread} onRewrite={rewrite} />
       {/* It reads its comments once, so it starts over when one was changed outside it. */}
       <Agentation key={`${id}/${rewrites}`} endpoint={endpoint} onAnnotationAdd={added} copyToClipboard={false} />
       <Status canvas={canvas} agent={agent} note={note?.text ?? null} onGo={go} />

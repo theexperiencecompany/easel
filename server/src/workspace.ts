@@ -91,7 +91,7 @@ export async function framePage(workspace: Workspace, project: Project, frame: s
   // The page asks for its styles once, so they must know a new design's classes before it loads.
   if (design) await workspace.compiler.styles.read(designFile(project, frame));
   const still = use === "still";
-  const built = design && use !== "live" && !alone ? await workspace.bundles.start(project, frame) : null;
+  const built = design && use !== "live" && !alone ? await (still ? workspace.bundles.start(project, frame) : workspace.bundles.quick(project, frame)) : null;
   const compiler = built ? workspace.still : compilerFor(workspace, frame);
   const code = compiler === workspace.still ? workspace.key + STILL_KEY : workspace.key;
   const settings = JSON.stringify({ project: project.id, frame, code, madeAt: Date.now(), still, quick: use === "quick", bundled: built !== null, publicFiles: `${compiler.base}public`, env: {}, // Each design has an address of its own. A browser gives one answer to all who ask for the same at once, and theirs can differ.

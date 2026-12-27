@@ -98,9 +98,11 @@ priv fn last_session(dir: str) -> Session needs { std.sys.Fs } {
 
 /// The project `easel open` asked for since the last look, or nothing.
 priv fn asked_for(dir: str) -> str needs { std.sys.Fs, Native } {
-    let id = (std.sys.Fs.read_text("$dir/open") ?? "").trim()
-    // Taken, so that asking for the same project again is news again.
-    if !id.is_empty() { done_with("$dir/open") }
+    // Taken away before it is read: what is asked for in between is in a new file, and the next news.
+    let taken = "$dir/open.taken"
+    std.sys.Fs.rename("$dir/open", taken) catch { _ => return "" }
+    let id = (std.sys.Fs.read_text(taken) ?? "").trim()
+    done_with(taken)
     id
 }
 

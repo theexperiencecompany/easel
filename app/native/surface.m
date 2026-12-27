@@ -17,6 +17,8 @@ static const double kGlide = 0.070, kGlideLeast = 0.15, kGlideFresh = 0.050, kGl
 static const double kNotch = 0.045;   // A mouse wheel moves in notches. Each is walked over about this long, or the canvas jumps.
 static const double kFlight = 0.38;   // Going somewhere by name takes this long.
 static const double kRest = 0.110;
+static const double kNoPicture = 0.4;  // Asked for and not drawn by now, something is wrong.
+enum { kMostRelinks = 5 };
 static const double kPatience = 0.004;
 enum { kReports = 32, kUntilShown = 3, kSheets = 3 };
 
@@ -77,6 +79,8 @@ enum { kBeforeLayout = 0, kAfterCommit = 2 };
     NSMutableArray<Sheet *> *_sheets;
     int _after;  // Frames drawn the plain way since the last one that went with the page.
     CFRunLoopRef _loop;
+    bool _watched;      // Someone looks soon whether a picture came.
+    int _relinks;       // In a row, without a picture.
     uint64_t _frame;
     double _movedAt;
     bool _rested;
@@ -138,7 +142,18 @@ enum { kBeforeLayout = 0, kAfterCommit = 2 };
 }
 - (void)viewDidMoveToWindow {
     [super viewDidMoveToWindow];
-    if (self.window) [self measure];
+    NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
+    [center removeObserver:self];
+    if (!self.window) return;
+    [self measure];
+    [center addObserver:self selector:@selector(screenChanged) name:NSWindowDidChangeScreenNotification object:self.window];
+    [center addObserver:self selector:@selector(screenChanged) name:NSApplicationDidChangeScreenParametersNotification object:nil];
+    [center addObserver:self selector:@selector(wake) name:NSWindowDidChangeOcclusionStateNotification object:self.window];
+}
+
+- (void)screenChanged {
+    [self measure];
+    [self relink];
 }
 
 - (void)measure {
@@ -166,6 +181,13 @@ enum { kBeforeLayout = 0, kAfterCommit = 2 };
 }
 
 - (EaselScene *)scene { return _scene; }
+
+- (bool)pageIsThere {
+    os_unfair_lock_lock(&_lock);
+    const bool there = same(_page, _camera);
+    os_unfair_lock_unlock(&_lock);
+    return there;
+}
 
 - (CGRect)open { return CGRectMake(self.covered.left, self.covered.top, self.bounds.size.width - self.covered.left, self.bounds.size.height - self.covered.top); }
 
@@ -223,6 +245,13 @@ static NSString *remembered(NSString *ident) { return [@"camera/" stringByAppend
     if (!same) _scene->focused = [name copy];
     os_unfair_lock_unlock(&g_pictures);
     if (!same) [self wake];
+}
+
+- (void)sayWhere {
+    os_unfair_lock_lock(&_lock);
+    _rested = false;
+    os_unfair_lock_unlock(&_lock);
+    [self wake];
 }
 
 - (void)goTo:(CGRect)rect { [self flyTo:[self fit:rect]]; }
@@ -422,10 +451,51 @@ static Report between(Report a, Report b, double at) {
     os_unfair_lock_lock(&_lock);
     _dirty = true;
     CFRunLoopRef loop = _loop;
+    const bool watched = _watched;
+    const uint64_t frame = _frame;
+    _watched = true;
     os_unfair_lock_unlock(&_lock);
+    if (!watched) later(kNoPicture, ^{ [self seeThatItDrewSince:frame]; });
     if (!loop) return;
     CFRunLoopPerformBlock(loop, kCFRunLoopDefaultMode, ^{ if (self->_link.paused) self->_link.paused = NO; });
     CFRunLoopWakeUp(loop);
+}
+
+// A link belongs to the display it was made on, and never calls again once that one is gone. Only the drawing thread calls this.
+- (void)link {
+    [_link invalidate];
+    _link = [[CAMetalDisplayLink alloc] initWithMetalLayer:(CAMetalLayer *)_layer];
+    _link.preferredFrameRateRange = CAFrameRateRangeMake(60, 120, 120);
+    _link.preferredFrameLatency = 1;
+    _link.delegate = self;
+    [_link addToRunLoop:NSRunLoop.currentRunLoop forMode:NSDefaultRunLoopMode];
+}
+
+- (void)relink {
+    os_unfair_lock_lock(&_lock);
+    CFRunLoopRef loop = _loop;
+    os_unfair_lock_unlock(&_lock);
+    if (loop) CFRunLoopPerformBlock(loop, kCFRunLoopDefaultMode, ^{ [self link]; });
+    [self wake];
+}
+
+// Nobody calls the drawing thread while the window is covered, and sometimes when they should.
+// The page waits for the camera to rest before it takes a click, so it hears where that is all the same.
+- (void)seeThatItDrewSince:(uint64_t)frame {
+    os_unfair_lock_lock(&_lock);
+    _watched = false;
+    const bool stuck = _dirty && _frame == frame && _scene;
+    if (!stuck) _relinks = 0;
+    // A flight nobody sees is over at once.
+    else if (_leftAt) { _camera = _to; _leftAt = 0; _rested = true; }
+    const Camera camera = _camera;
+    os_unfair_lock_unlock(&_lock);
+    if (!stuck) return;
+    [self restAt:camera];
+    if (!(self.window.occlusionState & NSWindowOcclusionStateVisible) || _relinks == kMostRelinks) return;
+    _relinks++;
+    note([NSString stringWithFormat:@"the canvas asked for a picture and none came, so it starts its display link again (%d)", _relinks]);
+    [self relink];
 }
 
 - (void)drawForever {
@@ -435,11 +505,7 @@ static Report between(Report a, Report b, double at) {
     // As audio does it: this much of every frame is ours, however busy the Mac is.
     thread_time_constraint_policy_data_t ours = {.period = (uint32_t)(8.33 * ms), .computation = (uint32_t)(2 * ms), .constraint = (uint32_t)(6 * ms), .preemptible = 1};
     thread_policy_set(mach_thread_self(), THREAD_TIME_CONSTRAINT_POLICY, (thread_policy_t)&ours, THREAD_TIME_CONSTRAINT_POLICY_COUNT);
-    _link = [[CAMetalDisplayLink alloc] initWithMetalLayer:(CAMetalLayer *)self.layer];
-    _link.preferredFrameRateRange = CAFrameRateRangeMake(60, 120, 120);
-    _link.preferredFrameLatency = 1;
-    _link.delegate = self;
-    [_link addToRunLoop:NSRunLoop.currentRunLoop forMode:NSDefaultRunLoopMode];
+    [self link];
     os_unfair_lock_lock(&_lock);
     _loop = CFRunLoopGetCurrent();
     os_unfair_lock_unlock(&_lock);

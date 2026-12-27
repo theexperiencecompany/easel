@@ -10,6 +10,7 @@
 void post(NSString *line);
 // Adds a line to ~/.easel/app.log.
 void note(NSString *line);
+void later(NSTimeInterval seconds, dispatch_block_t block);
 NSString *text_of(const uint8_t *bytes, size_t len);
 // Starts the server unless a start is under way.
 void start_server(void);

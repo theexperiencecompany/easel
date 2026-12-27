@@ -27,7 +27,7 @@ static const CGFloat kShotScale = 2;  // Unless the page asks for less.
 // been still for a moment, but never so long that the server gives up on them.
 static const NSTimeInterval kStill = 0.3, kLongestWait = 15;
 
-static void later(NSTimeInterval seconds, dispatch_block_t block) {
+void later(NSTimeInterval seconds, dispatch_block_t block) {
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(seconds * NSEC_PER_SEC)), dispatch_get_main_queue(), block);
 }
 
@@ -122,6 +122,7 @@ static const double kTurnsAway = 16;             // A hand that goes this far wh
 
 @interface EaselCanvas (Page)
 - (void)hear:(NSDictionary *)message;
+- (void)pageIsNew;
 @end
 
 @interface EaselPage () <WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler>
@@ -165,6 +166,7 @@ static const double kTurnsAway = 16;             // A hand that goes this far wh
 
 - (void)load {
     self.loaded = NO;
+    [self.canvas pageIsNew];
     [self.view loadRequest:[NSURLRequest requestWithURL:self.url cachePolicy:NSURLRequestReloadIgnoringLocalCacheData timeoutInterval:60]];
 }
 
@@ -353,7 +355,10 @@ NSString *const kPicturesOnly = @"picturesOnly";
     for (NSValue *box in self.boxes) ours |= CGRectContainsPoint(box.rectValue, p);
     Camera c = self.surface.camera;
     CGPoint on = {(p.x - c.x) / c.zoom, (p.y - c.y) / c.zoom};
-    for (NSValue *design in self.designs) ours |= CGRectContainsPoint(design.rectValue, on);
+    // Until the page has followed the canvas, a design in use lies elsewhere in it than one sees, and the click would miss. The canvas knows better.
+    const NSEventType type = NSApp.currentEvent.type;
+    const bool isPress = type == NSEventTypeLeftMouseDown || type == NSEventTypeRightMouseDown;
+    if (!isPress || self.surface.pageIsThere) for (NSValue *design in self.designs) ours |= CGRectContainsPoint(design.rectValue, on);
     return ours ? [super hitTest:point] : nil;
 }
 @end
@@ -425,11 +430,7 @@ static NSArray<NSValue *> *rects_of(NSArray *told) {
     if (self.web && [ident isEqualToString:self.ident]) return;
     self.ident = ident;
     [self loadViewIfNeeded];
-    self.glass.designs = self.glass.boxes = @[];
-    self.surface.slides = false;
-    self.told = NO;
-    self.early = nil;
-    self.glass.all = NO;
+    [self pageIsNew];
     if (self.web) return [self.web show:ident path:path];
     self.web = [[EaselPage alloc] initWithPath:path sleeps:YES];
     self.web.canvas = self;
@@ -438,6 +439,15 @@ static NSArray<NSValue *> *rects_of(NSArray *told) {
     [self viewDidLayout];
     [self.web load];
     [self serverChanged];
+}
+
+// Nothing the last page said holds any more.
+- (void)pageIsNew {
+    self.glass.designs = self.glass.boxes = @[];
+    self.glass.all = NO;
+    self.surface.slides = false;
+    self.told = NO;
+    self.early = nil;
 }
 
 // ---- what the page says
@@ -453,8 +463,11 @@ static NSArray<NSValue *> *rects_of(NSArray *told) {
             self.pictures.project = project;
         }
         [self.surface show:[[EaselScene alloc] initWith:m pictures:self.pictures] pictures:self.pictures remembering:project];
+        // A page that is new, also after it started over, does not know where the canvas is. Until it does it shows nothing and takes no click.
+        const bool first = !self.told;
         self.told = YES;
-        if (self.early && self.web.loaded) {
+        if (first) [self.surface sayWhere];
+        if (self.early) {
             NSString *early = self.early;
             self.early = nil;
             [self picked:early];
@@ -543,7 +556,8 @@ static CALayer *turn_layer(CALayer *in) {
 
 - (void)rested:(Camera)c {
     WKWebView *page = self.web.view;
-    if (!self.web.loaded) return;
+    // It hears as soon as it speaks, which is before WebKit calls it loaded.
+    if (!self.told) return;
     [self watchTurns];
     const NSUInteger turn = ++self.turn;
     self.turned = c;
@@ -563,8 +577,12 @@ static CALayer *turn_layer(CALayer *in) {
 
 - (void)picked:(NSString *)name {
     // The canvas is there before its page is. What was clicked by then is handed over when the page tells what it shows.
-    if (!self.web.loaded || !self.told) { self.early = name; return; }
-    [self.web.view evaluateJavaScript:[NSString stringWithFormat:@"window.easelPicked?.(%@)", name ? js_string(name) : @"null"] completionHandler:nil];
+    if (!self.told) { self.early = name; return; }
+    WKWebView *page = self.web.view;
+    [page evaluateJavaScript:[NSString stringWithFormat:@"window.easelPicked?.(%@)", name ? js_string(name) : @"null"] completionHandler:^(id types, NSError *e) {
+        // The click gave the keyboard to the canvas. A field that had it before looks as if it still did, and hears nothing.
+        if ([types isKindOfClass:NSNumber.class] && [types boolValue]) [page.window makeFirstResponder:page];
+    }];
 }
 
 - (void)measured:(Smoothness)how {

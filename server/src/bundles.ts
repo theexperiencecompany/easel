@@ -44,6 +44,15 @@ export class Bundles {
     return null;
   }
 
+  /** The same for someone who clicked and waits: what was built last, at once, also when something was saved since. The page starts over once the new one is there. */
+  async quick(project: Project, frame: string): Promise<string | null> {
+    const build = this.#open(project);
+    const design = build?.designs[frame];
+    if (!build || !design || build.packages !== this.#compiler.packages || build.plain.includes(frame) || !existsSync(path.join(Bundles.folder(project), design.file))) return this.start(project, frame);
+    void this.#fresh(project, frame).then((known) => (known ? undefined : this.#start(project))).catch((error: unknown) => console.error("After a click:", error));
+    return design.file;
+  }
+
   /** Builds anew at once what these files are part of: the pictures of it are asked for next. */
   saved(files: string[]) {
     for (const [id, build] of this.#builds) if (files.some((file) => build.files.some(([known]) => known === file))) this.#start(getProject(id)).catch((error: unknown) => console.error("After a save:", error));

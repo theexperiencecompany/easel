@@ -21,10 +21,14 @@ const ROOMY = 170;
 /** The designs that run, once this one does too. */
 const withLive = (name: string) => (before: string[]) => (before[0] === name ? before : [name, ...before.filter((other) => other !== name)].filter((each, index) => index < KEEP_LIVE || isPlaying(each)));
 const MOST_WANTED = 400;
+/** What this page draws for itself, over the canvas. */
+const OWN = "[data-feedback-toolbar], agentation-toolbar";
 /** With the app out of sight this long, nothing runs but what plays. */
 const HIDDEN_MS = 60_000;
 /** While pictures are taken the canvas changes many times a second. The app hears of it this often. */
 const TELL_MS = 350;
+/** The app hears this soon where the page wants the mouse. */
+const CLAIM_MS = 8;
 /** Above this a picture at the design's own size is not sharp any more. */
 const SHARP_FROM = 1.25;
 
@@ -101,9 +105,13 @@ export function Board({ canvas, dataVersion, agent, thread, onThread, onRewrite 
     window.easelRested = (at) => { moving(false); flushSync(() => setCamera(at)); };
     window.easelPicked = (name) => {
       setFocused(name);
-      if (!name || window.easelPicturesOnly) return;
-      clicked.current = name;
-      setLive(withLive(name));
+      if (name && !window.easelPicturesOnly) {
+        clicked.current = name;
+        setLive(withLive(name));
+      }
+      // For a design that was chosen already nothing changes, so its field is not focused by itself.
+      box.current?.querySelector<HTMLTextAreaElement>(".new textarea")?.focus({ preventScroll: true });
+      return name !== null && localStorage.getItem(FOLDED) === null;
     };
     window.easelModeChanged = () => {
       if (window.easelPicturesOnly) setLive([]);
@@ -119,20 +127,30 @@ export function Board({ canvas, dataVersion, agent, thread, onThread, onRewrite 
     }
   }), [canvas]);
 
-  // A comment is on one element, and a picture has none. So while commenting, the design under the pointer runs.
   useEffect(() => {
     if (!camera) return;
+    const designAt = ({ clientX, clientY }: MouseEvent) => {
+      const x = (clientX - camera.x) / camera.zoom, y = (clientY - camera.y) / camera.zoom;
+      for (const [name, rect] of placed.frames) if (x >= rect.x && y >= rect.y && x <= rect.x + rect.width && y <= rect.y + rect.height) return name;
+    };
+    // A comment is on one element, and a picture has none. So while commenting, the design under the pointer runs.
     let timer: ReturnType<typeof setTimeout>;
-    const over = ({ clientX, clientY }: PointerEvent) => {
+    const over = (event: PointerEvent) => {
       clearTimeout(timer);
       timer = setTimeout(() => {
-        if (!agentation().isOn) return;
-        const x = (clientX - camera.x) / camera.zoom, y = (clientY - camera.y) / camera.zoom;
-        for (const [name, rect] of placed.frames) if (x >= rect.x && y >= rect.y && x <= rect.x + rect.width && y <= rect.y + rect.height) return setLive(withLive(name));
+        const name = agentation().isOn && designAt(event);
+        if (name) setLive(withLive(name));
       }, WAKE_MS);
     };
+    // A design that is loading, also anew, lets a click through to this page. It is meant for that design all the same.
+    const through = (event: MouseEvent) => {
+      const isOurs = event.composedPath().some((each) => each instanceof Element && each.matches(OWN));
+      const name = isOurs || agentation().isOn ? undefined : designAt(event);
+      if (name) window.easelPicked?.(name);
+    };
     document.addEventListener("pointermove", over, true);
-    return () => { clearTimeout(timer); document.removeEventListener("pointermove", over, true); };
+    document.addEventListener("click", through);
+    return () => { clearTimeout(timer); document.removeEventListener("pointermove", over, true); document.removeEventListener("click", through); };
   }, [camera, placed]);
 
   useEffect(() => {
@@ -164,8 +182,8 @@ export function Board({ canvas, dataVersion, agent, thread, onThread, onRewrite 
       if (box.current && rect) {
         const at = onScreen(rect, camera);
         const { offsetWidth: width, offsetHeight: height } = box.current;
-        const x = Math.min(Math.max(at.x + (at.width - width) / 2, BOX_MARGIN), innerWidth - width - BOX_MARGIN);
-        const y = Math.min(Math.max(at.y + at.height + BOX_GAP, BOX_MARGIN), innerHeight - height - BOX_MARGIN);
+        const x = Math.min(Math.max(at.x + (at.width - width) / 2, covered("left") + BOX_MARGIN), innerWidth - width - BOX_MARGIN);
+        const y = Math.min(Math.max(at.y + at.height + BOX_GAP, covered("top") + BOX_MARGIN), innerHeight - height - BOX_MARGIN);
         box.current.style.transform = `translate(${Math.round(x)}px, ${Math.round(y)}px)`;
         // Its design is out of sight, so it would belong to nothing one can see.
         box.current.style.visibility = at.x > innerWidth || at.y > innerHeight || at.x + at.width < 0 || at.y + at.height < 0 ? "hidden" : "";
@@ -180,8 +198,9 @@ export function Board({ canvas, dataVersion, agent, thread, onThread, onRewrite 
     report();
     // Agentation moves its markers when the page scrolls, and to it this is a scroll.
     document.dispatchEvent(new Event("scroll"));
-    let soon: ReturnType<typeof setTimeout>;
-    const later = () => { clearTimeout(soon); soon = setTimeout(report, 60); };
+    // Within a frame, also while things keep changing: what opened can be clicked at once.
+    let soon: ReturnType<typeof setTimeout> | undefined;
+    const later = () => { soon ??= setTimeout(() => { soon = undefined; report(); }, CLAIM_MS); };
     const changes = new MutationObserver(later);
     for (const root of [document.body, ...agentationRoots()]) changes.observe(root, { subtree: true, childList: true, characterData: true, attributes: true, attributeFilter: ["class", "style"] });
     addEventListener("resize", later);
@@ -249,6 +268,9 @@ export function Board({ canvas, dataVersion, agent, thread, onThread, onRewrite 
     </>
   );
 }
+
+/** How much of the page lies under the app's sidebar or toolbar. */
+const covered = (side: "left" | "top") => Number.parseFloat(document.documentElement.style.getPropertyValue(`--covered-${side}`)) || 0;
 
 const NO_ROOM: Room = [0, 0, 0, 0];
 

@@ -33,7 +33,12 @@ export function CommentBox({ project, frame, label, comments, agent, box, isOpen
   const done = own.filter((comment) => stageOf(comment) === "done" && comment !== open);
   const shown = showsDone ? own : own.filter((comment) => !done.includes(comment));
 
-  useEffect(() => { if (isOpen) field.current?.focus({ preventScroll: true }); }, [isOpen, thread]);
+  useEffect(() => {
+    if (!isOpen || !field.current) return;
+    field.current.focus({ preventScroll: true });
+    // What is half typed goes on where it ended.
+    field.current.setSelectionRange(field.current.value.length, field.current.value.length);
+  }, [isOpen, thread]);
   useEffect(() => { if (thread === null) list.current?.scrollTo({ top: list.current.scrollHeight }); }, [shown.length, isOpen, thread]);
 
   const type = (next: string) => {

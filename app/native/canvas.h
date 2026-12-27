@@ -131,6 +131,8 @@ typedef struct { double fps, worst; int late, frames; double asked, made, chip; 
 - (void)zoomBy:(double)factor;
 - (void)pageTurnsTo:(Camera)camera;                // The same, while the page is being put on screen: the slide goes with it.
 - (void)pageIsAt:(Camera)camera;                   // The page over it is drawn for this camera now.
+- (bool)pageIsThere;                               // Whether the page is drawn for where the canvas is now.
+- (void)sayWhere;                                  // Says once more where it rests, to a page that is new.
 - (void)wake;                                      // Something looks different.
 @end
 

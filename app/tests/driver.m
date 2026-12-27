@@ -235,6 +235,7 @@ static Eye eye(void) { NSView *v = surface(); return v ? ((Eye(*)(id, SEL))objc_
 
 // What a hand does at (x, y), written as steps: p dx dy ms, z doublings ms, b dx dy doublings ms (both at once), w ms, f dx dy (a flick that runs out).
 // All the while, and for half a second after, the window is looked at: the mark in the live design has to stay where the ring around it says.
+static bool g_blind;
 static void play(double x, double y, NSArray<NSString *> *w, NSString *name) {
     enum { kPan = 1, kZoom = 2, kCoast = 4 };
     typedef struct { double dx, dy, zoom; int kind, pan, pinch; } Tick;
@@ -293,6 +294,7 @@ static void play(double x, double y, NSArray<NSString *> *w, NSString *name) {
         }
     });
     dispatch_resume(timer);
+    if (g_blind) return;
     const uint32_t number = (uint32_t)window().windowNumber;
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
         CaptureFn capture = (CaptureFn)dlsym(RTLD_DEFAULT, "CGWindowListCreateImage");
@@ -368,6 +370,7 @@ static void tree(NSView *v, int depth, int most) {
     if (depth < most) for (NSView *s in v.subviews) tree(s, depth + 1, most);
 }
 
+static NSString *g_last = @"nothing";
 static void run(NSString *line) {
     NSArray<NSString *> *w = [line componentsSeparatedByString:@" "];
     NSString *(^arg)(NSUInteger) = ^NSString *(NSUInteger i) { return i < w.count ? w[i] : @"0"; };
@@ -402,6 +405,7 @@ static void run(NSString *line) {
                                     windowNumber:window().windowNumber context:nil eventNumber:0 clickCount:0 pressure:0];
         for (NSTrackingArea *a in web(0).trackingAreas) if ([a.owner respondsToSelector:@selector(mouseMoved:)]) [(NSResponder *)a.owner mouseMoved:e];
     } else if ([what isEqual:@"click"]) {
+        g_last = [NSString stringWithFormat:@"%.0f %.0f %@", x, y, NSStringFromClass([window().contentView.superview hitTest:at(x, y)].class)];
         mouse(NSEventTypeMouseMoved, x, y, 0);
         mouse(NSEventTypeLeftMouseDown, x, y, 1);
         mouse(NSEventTypeLeftMouseUp, x, y, 1);
@@ -412,6 +416,11 @@ static void run(NSString *line) {
     } else if ([what isEqual:@"play"]) {
         // play <x> <y> <name> <steps>
         if (w.count > 4) play(x, y, [w subarrayWithRange:NSMakeRange(4, w.count - 4)], arg(3));
+    } else if ([what isEqual:@"hand"]) {
+        // The same, and nobody looks.
+        g_blind = true;
+        if (w.count > 3) play(x, y, [w subarrayWithRange:NSMakeRange(3, w.count - 3)], @"hand");
+        g_blind = false;
     } else if ([what isEqual:@"look-at"]) {
         // Puts the canvas where a test starts: look-at <x> <y> <zoom>
         ((void (*)(id, SEL, Eye))objc_msgSend)(surface(), NSSelectorFromString(@"flyTo:"), (Eye){x, y, arg(3).doubleValue});
@@ -439,6 +448,37 @@ static void run(NSString *line) {
             fprintf(stderr, "collect %d\n", [pool respondsToSelector:sel]);
             if ([pool respondsToSelector:sel]) ((void (*)(id, SEL))objc_msgSend)(pool, sel);
         }
+    } else if ([what isEqual:@"where"]) {
+        // where <design>: its middle in the window, how big it is there, and whether the canvas has the ring on it.
+        id scene = [surface() valueForKey:@"scene"], design = ((id (*)(id, SEL, id))objc_msgSend)(scene, NSSelectorFromString(@"designNamed:"), arg(1));
+        if (!design) { fprintf(stderr, "where %s none\n", arg(1).UTF8String); return; }
+        const CGRect r = *(CGRect *)((char *)(__bridge void *)design + ivar_getOffset(class_getInstanceVariable([design class], "rect")));
+        NSString *focused = object_getIvar(scene, class_getInstanceVariable([scene class], "focused"));
+        const Eye e = eye();
+        fprintf(stderr, "where %s %.1f %.1f %.1f %.1f %d\n", arg(1).UTF8String, e.x + CGRectGetMidX(r) * e.zoom, e.y + CGRectGetMidY(r) * e.zoom, r.size.width * e.zoom, r.size.height * e.zoom, [focused isEqual:arg(1)]);
+    } else if ([what isEqual:@"beat"]) {
+        // The longest the main thread did not answer since this was last asked, in ms.
+        static double most, asked;
+        static dispatch_source_t timer;
+        if (!timer) {
+            timer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, DISPATCH_TIMER_STRICT, dispatch_get_global_queue(QOS_CLASS_USER_INTERACTIVE, 0));
+            dispatch_source_set_timer(timer, DISPATCH_TIME_NOW, 10 * NSEC_PER_MSEC, 0);
+            dispatch_source_set_event_handler(timer, ^{
+                if (asked) return;
+                asked = CACurrentMediaTime();
+                dispatch_async(dispatch_get_main_queue(), ^{ most = MAX(most, CACurrentMediaTime() - asked); asked = 0; });
+            });
+            dispatch_resume(timer);
+        }
+        fprintf(stderr, "beat %.0f\n", most * 1000);
+        most = 0;
+    } else if ([what isEqual:@"under"]) {
+        // What the last click went to.
+        NSView *glass = nil;
+        for (NSView *v in surface().superview.subviews) if ([NSStringFromClass(v.class) isEqual:@"EaselGlass"]) glass = v;
+        NSMutableString *boxes = [NSMutableString new];
+        for (NSValue *b in [glass valueForKey:@"boxes"]) [boxes appendFormat:@" [%.0f %.0f %.0f %.0f]", b.rectValue.origin.x, b.rectValue.origin.y, b.rectValue.size.width, b.rectValue.size.height];
+        fprintf(stderr, "under %s claims%s\n", g_last.UTF8String, boxes.UTF8String);
     } else if ([what isEqual:@"rest"]) {
         // The pointer stays there, as the canvas itself is told.
         NSEvent *e = [NSEvent mouseEventWithType:NSEventTypeMouseMoved location:at(x, y) modifierFlags:0 timestamp:NSProcessInfo.processInfo.systemUptime

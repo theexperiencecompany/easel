@@ -1,6 +1,7 @@
 // Runs in every design before its code. Plain script, so nothing of the design can run first.
 (() => {
   const LONGEST_MS = 4000;
+  const QUICK_MS = 200;
   /** The longest that calls and pictures are waited for. */
   const CALLS_MS = 10_000;
   /** How soon an app asks again after a failure, at the latest. */
@@ -214,7 +215,8 @@
     return [...new Set(coming())];
   };
   __EASEL__.settle = async (quiet) => {
-    const late = await __EASEL__.rest(quiet, LONGEST_MS, LONGEST_MS, CALLS_MS);
+    // Someone who clicked does not wait for a clock to stop ticking, only for what still loads.
+    const late = await __EASEL__.rest(quiet, __EASEL__.quick ? QUICK_MS : LONGEST_MS, LONGEST_MS, __EASEL__.quick ? LONGEST_MS : CALLS_MS);
     if (!failed) tell({ type: "ready", late });
   };
 })();
