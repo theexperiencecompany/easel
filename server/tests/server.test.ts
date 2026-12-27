@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { test } from "node:test";
@@ -42,4 +43,20 @@ test("a glob becomes an import for each file, and the lines below it keep their 
   assert.equal(eager.split("\n").indexOf("rest"), 6);
   assert.match(write('import.meta.glob(["./art/*.webp"])'), /"\.\/art\/b\.webp": \(\) => import\("\/art\/b\.webp"\)/);
   assert.throws(() => write("import.meta.glob(name)"), /only plain text/);
+});
+
+test("a build of the packages never takes the files of another away", () => {
+  const dir = folder();
+  // Asked for the same, but the code read for more names differs in between.
+  const build = (code: string) => {
+    writeFileSync(path.join(dir, "code.ts"), code);
+    const wish = { folder: path.join(dir, "out/asked"), from: [import.meta.dirname], scan: [dir], wanted: { react: { names: ["useState"], whole: false } }, whole: [], ignore: [], standIns: {}, production: true };
+    return path.join(dir, "out", execFileSync(process.execPath, [path.join(import.meta.dirname, "../src/build-libraries.ts"), JSON.stringify(wish)], { encoding: "utf8" }));
+  };
+  const first = build("");
+  const files = readdirSync(first);
+  const second = build('import { createPortal } from "react-dom";');
+  assert.notEqual(first, second);
+  for (const file of files) assert.ok(existsSync(path.join(first, file)), file);
+  assert.equal(build('import { createPortal } from "react-dom";'), second);
 });

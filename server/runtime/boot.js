@@ -9,6 +9,10 @@
   const NEVER = "x-easel-never";
   /** The most that one look at the page counts for. */
   const LOOK_MS = 24;
+  // A component that sends people elsewhere would take its design off the canvas, and in a picture all its neighbours. Links the person clicks go to the browser.
+  window.navigation?.addEventListener("navigate", (event) => {
+    if (event.navigationType !== "reload" && !event.destination.sameDocument && !event.userInitiated && event.cancelable) event.preventDefault();
+  });
   const tell = (message) => parent.postMessage({ easel: true, frame: __EASEL__.frame, ...message }, location.origin);
 
   // Frames share an origin. Each gets its own storage, so one design's saved state never leaks into another.

@@ -28,7 +28,7 @@ export type LibraryBuild = {
 };
 
 /** Change this when build-libraries.ts builds differently, so nothing old is used. */
-const FORMAT = 5;
+const FORMAT = 6;
 const run = promisify(execFile);
 
 /**
@@ -110,13 +110,17 @@ export class Libraries {
     this.#missing = {};
     const first = this.#folder === "";
     const folder = path.join(STATE, "libraries", this.#lock, createHash("sha256").update(JSON.stringify(Object.entries(wanted).map(([name, { names, whole }]) => [name, whole, [...names].sort()]).sort())).digest("hex").slice(0, 12));
-    if (!existsSync(path.join(folder, "index.json"))) {
+    // What was built for the same wishes before, by the name it got.
+    const answer = `${folder}.built`;
+    let name = existsSync(answer) ? readFileSync(answer, "utf8") : "";
+    if (!name || !existsSync(path.join(path.dirname(folder), name, "index.json"))) {
       const build: LibraryBuild = { ...this.#settings, scan: first ? this.#settings.scan : [], folder, wanted };
-      await run(process.execPath, [path.join(import.meta.dirname, "build-libraries.ts"), JSON.stringify(build)], { maxBuffer: 1e8 });
+      ({ stdout: name } = await run(process.execPath, [path.join(import.meta.dirname, "build-libraries.ts"), JSON.stringify(build)], { maxBuffer: 1e8 }));
+      await writeFile(answer, name);
     }
-    await writeFile(path.join(STATE, "libraries", this.#lock, "latest"), path.basename(folder));
+    await writeFile(path.join(STATE, "libraries", this.#lock, "latest"), name);
     const before = this.#folder;
-    this.#open(path.basename(folder));
+    this.#open(name);
     if (!first && this.#folder !== before) this.#onRebuilt();
   }
 

@@ -6,7 +6,7 @@ import { heldMemory, resizeView, restartPage, snapPieces } from "./native.ts";
 type Item = { frame: string; path: string; url: string };
 /** `items` are components drawn together in a gallery page. Otherwise the job is one design with a page of its own. */
 type Job = { job: string; url: string; width: number; height: number | null; frame: string; path: string; items: Item[] | null; /** Every file the items are made of. */ needs: string[]; png: boolean };
-type Gallery = { load(items: Item[]): Promise<void>; preload(urls: string[]): void; draw(items: Item[]): Promise<number>; pieces(): { pieces: { frame: string; y: number; height: number }[]; redo: string[]; failed: Record<string, string> } };
+type Gallery = { load(items: Item[]): Promise<boolean>; preload?(urls: string[]): void; draw(items: Item[]): Promise<number>; pieces(): { pieces: { frame: string; y: number; height: number }[]; redo: string[]; failed: Record<string, string> } };
 /** By frame: the height of what was drawn, or why it was not. */
 type Results = Record<string, { height: number; late?: string[] } | { error: string }>;
 
@@ -44,7 +44,7 @@ export function startRenderer(root: HTMLElement) {
   async function run(job: Job) {
     let results: Results;
     try {
-      results = job.items ? await pages.whileOpen(() => drawTogether(pages, job, job.items ?? [])) : { [job.frame]: await drawAlone(pages, job) };
+      results = job.items ? await pages.whileOpen((isFirst) => drawTogether(pages, job, job.items ?? [], isFirst)) : { [job.frame]: await drawAlone(pages, job) };
     } catch (error) {
       pages.clear();
       const text = error instanceof Error ? error.message : String(error);
@@ -60,10 +60,11 @@ export function startRenderer(root: HTMLElement) {
   }
 }
 
-async function drawTogether(pages: Pages, { job, url, width, height, png, needs }: Job, items: Item[]): Promise<Results> {
+async function drawTogether(pages: Pages, { job, url, width, height, png, needs }: Job, items: Item[], isFirst: boolean): Promise<Results> {
   const started = performance.now();
   const frame = await pages.gallery(url, items.length);
-  pages.preload(url, needs);
+  // After a new build of the packages these are the addresses of the old one, and loading both is what must not happen.
+  if (isFirst) pages.preload(url, needs);
   const { __EASEL__: gallery } = frame.contentWindow as unknown as { __EASEL__: Gallery };
   // The largest JPEG is at 1x. Painting at 2x for it would take four times the memory for nothing.
   const scale = png ? 2 : 1;
@@ -74,7 +75,7 @@ async function drawTogether(pages: Pages, { job, url, width, height, png, needs 
   const queue = [items];
   for (let batch = queue.shift(); batch; batch = queue.shift()) {
     await size(frame, width, height ?? VIEW_HEIGHT, scale);
-    await timed("load", gallery.load(batch));
+    if (!(await timed("load", gallery.load(batch)))) throw new PageReloaded();
     const full = await timed("draw", gallery.draw(batch));
     const most = Math.min(MAX_HEIGHT, Math.max(COMPONENT_MOST, MAX_AREA / width));
     if (full > most && batch.length > 1) {
@@ -156,7 +157,11 @@ function answer(frame: HTMLIFrameElement, type: "ready" | "gallery"): Promise<{ 
   });
 }
 
-class PageReloaded extends Error {}
+/** Times a batch is tried when its page keeps starting over. */
+const ATTEMPTS = 5;
+class PageReloaded extends Error {
+  override message = "The page started over again and again while this was drawn";
+}
 
 /** The page being drawn in. Designs get a new one each. Components share a gallery page while it stays the same one. */
 class Pages {
@@ -171,15 +176,16 @@ class Pages {
     this.#root = root;
   }
 
-  /** Runs `work`, and once more when the page it was drawing in started over: a save, or a new package, reloads it. */
-  async whileOpen<T>(work: () => Promise<T>): Promise<T> {
-    const attempt = () => Promise.race([work(), new Promise<never>((_resolve, reject) => { this.#onReload = reject; })]).finally(() => { this.#onReload = null; });
-    try {
-      return await attempt();
-    } catch (error) {
-      if (!(error instanceof PageReloaded)) throw error;
-      this.clear();
-      return attempt();
+  /** Runs `work`, and again when the page it was drawing in started over: a save, or a new package, reloads it. At first several can follow each other. */
+  async whileOpen<T>(work: (isFirst: boolean) => Promise<T>): Promise<T> {
+    const attempt = (isFirst: boolean) => Promise.race([work(isFirst), new Promise<never>((_resolve, reject) => { this.#onReload = reject; })]).finally(() => { this.#onReload = null; });
+    for (let left = ATTEMPTS; ; left--) {
+      try {
+        return await attempt(left === ATTEMPTS);
+      } catch (error) {
+        this.clear();
+        if (!(error instanceof PageReloaded) || left <= 1) throw error;
+      }
     }
   }
 
@@ -194,13 +200,20 @@ class Pages {
     const { error } = await answer(frame, "gallery");
     if (error) throw new Error(error);
     this.#gallery = { url, frame, uses };
+    // Before anything on it fails because it is going away.
+    frame.contentWindow?.addEventListener("pagehide", () => {
+      if (this.#gallery?.frame !== frame) return;
+      this.#gallery = null;
+      this.#onReload?.(new PageReloaded());
+    }, { once: true });
     return frame;
   }
 
   preload(url: string, needs: string[]) {
     if (this.#gallery?.url !== url) return;
-    const { __EASEL__: gallery } = this.#gallery.frame.contentWindow as unknown as { __EASEL__: Gallery };
-    gallery.preload(needs);
+    // It may be starting over at this very moment.
+    const { __EASEL__: gallery } = this.#gallery.frame.contentWindow as unknown as { __EASEL__?: Gallery };
+    gallery?.preload?.(needs);
   }
 
   /** Starts loading a design under what is drawn now, unless it does already. */
@@ -240,8 +253,10 @@ class Pages {
   }
 
   clear() {
-    this.#gallery?.frame.remove();
+    const gallery = this.#gallery;
+    // First forgotten, so its leaving is not taken for a page that started over.
     this.#gallery = null;
+    gallery?.frame.remove();
     // What is left loads for a job of its own.
     for (const each of [...this.#root.children]) if (![...this.#designs.values()].some(({ frame }) => frame === each)) each.remove();
   }

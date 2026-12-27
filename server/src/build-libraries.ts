@@ -1,4 +1,5 @@
-import { mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { existsSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { builtinModules } from "node:module";
 import path from "node:path";
 import { init, parse } from "es-module-lexer";
@@ -79,9 +80,19 @@ const bundle = await rolldown({
 await bundle.write({ dir: draft, format: "esm", entryFileNames: "[name].js", chunkFileNames: "c-[hash].js", sourcemap: false, minify: { compress: true, mangle: false, codegen: { removeWhitespace: true } } });
 await bundle.close();
 writeFileSync(path.join(draft, "index.json"), JSON.stringify(index));
-rmSync(build.folder, { recursive: true, force: true });
-mkdirSync(path.dirname(build.folder), { recursive: true });
-renameSync(draft, build.folder);
+// Named by what is in it, and never replaced: pages keep its files for good, and those of another build have other names.
+const content = createHash("sha256");
+for (const file of readdirSync(draft).sort()) content.update(file).update(readFileSync(path.join(draft, file)));
+const name = content.digest("hex").slice(0, 12);
+const folder = path.join(path.dirname(build.folder), name);
+try {
+  renameSync(draft, folder);
+} catch (error) {
+  // Another build of the same was quicker.
+  if (!existsSync(path.join(folder, "index.json"))) throw error;
+  rmSync(draft, { recursive: true, force: true });
+}
+process.stdout.write(name);
 
 function add(name: string, names: string[], whole = false) {
   const entry = (wanted[name] ??= { names: [], whole: false });

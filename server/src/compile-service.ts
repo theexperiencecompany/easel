@@ -107,7 +107,13 @@ async function handle(req: IncomingMessage, res: ServerResponse) {
 }
 
 async function api(req: IncomingMessage, res: ServerResponse, project: Project, [action = "", name = ""]: string[]) {
-  if (action === "why") return json(res, 200, { error: await (await open(project.root)).compiler.problem(sourceFile(project, name, readCanvas(project).frames[name])) });
+  if (action === "why") {
+    const workspace = await open(project.root);
+    const { adapter, compiler } = workspace;
+    // The page components are drawn together on is no design of its own. It is made of what surrounds them.
+    if (name === GALLERY) return json(res, 200, { error: (await workspace.still.problem(adapter.providers)) ?? (await workspace.still.problem(adapter.knowledge)) });
+    return json(res, 200, { error: await compiler.problem(sourceFile(project, name, readCanvas(project).frames[name])) });
+  }
   if (action !== "catalog") throw new UserError(404, "Not found");
   const { folder = ".", variations = 4 } = (await body(req)) as { folder?: string; variations?: number };
   return json(res, 200, await makeCatalog(await open(project.root), folder, variations));

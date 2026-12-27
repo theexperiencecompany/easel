@@ -19,8 +19,8 @@ declare global {
     settle(quiet: number): Promise<void>;
     /** In a gallery: starts loading what is drawn next. */
     preload?(urls: string[]): void;
-    /** In a gallery: resolves once the code of these is there. */
-    load?(items: Item[]): Promise<void>;
+    /** In a gallery: resolves once the code of these is there. False when the page has to start over to draw it. */
+    load?(items: Item[]): Promise<boolean>;
     /** In a gallery: draws these components and resolves with the page's full height. */
     draw?(items: Item[]): Promise<number>;
     /** In a gallery: where each one is, once the page has that height. */
@@ -102,7 +102,17 @@ export function gallery(Providers: ComponentType<{ children: ReactNode }>) {
     document.head.append(...links);
   };
 
-  __EASEL__.load = async (items: Item[]) => void (await Promise.allSettled(items.map(({ url }) => import(url))));
+  // The packages can be built anew while a page is open. What it loads after that brings a second React, and nothing draws with two.
+  const builds = new Set<string>();
+  const note = (entries: PerformanceEntryList) => { for (const { name } of entries) { const build = name.match(/\/lib\/(\w+\/\w+)\//)?.[1]; if (build) builds.add(build); } };
+  const loads = new PerformanceObserver((list) => note(list.getEntries()));
+  loads.observe({ type: "resource", buffered: true });
+
+  __EASEL__.load = async (items: Item[]) => {
+    await Promise.allSettled(items.map(({ url }) => import(url)));
+    note(loads.takeRecords());
+    return builds.size <= 1;
+  };
 
   __EASEL__.draw = async (items: Item[]) => {
     for (const { root, place } of places) { root.unmount(); place.remove(); }
